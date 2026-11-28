@@ -5419,6 +5419,7 @@ console（首次生效一行、每 5 分鐘一行 beat）：
 - **a0 虛擬動物**：併在 W56 既有的 `IsoWorld` ClassPatch，`updateThread()V` offset 255 唯一的 `invokestatic AnimalZones.updateVirtualAnimals()V`（前面 `"Update VA"` profile→`astore_2`，後面 `aload_2`；全 jar 只有這裡呼叫）同形改道 `MdcAnimalProbes.updateVirtualAnimals()V`，`expectedHits` 1。每次照原版呼叫並量 µs；心跳時在主執行緒掃一次 `AnimalManagerWorker.loadedCells`：cell 數、有虛擬動物或足跡的 chunk 數、虛擬動物數、其中遷徙群組沒有定義的（idle，原版 `VirtualAnimal.update` 第一行就 return）與有定義的（moving）、足跡數，附 JVM uptime，看規模是否隨開服時間長大。
 - **F1 液體容器**：新 ClassPatch `FluidContainerUpdateSystem`，`updateSimulation()V` offset 19 唯一的 `invokevirtual EntityBucket.getEntities()`（前面 `aload_0`→`getfield fluidContainerEntities`，後面 `astore_2`）同形改道 `MdcAnimalProbes.fluidEntities(EntityBucket)ImmutableArray`，`expectedHits` 1。回傳原版同一個陣列，記 bucket 大小；每次讀一次 `ClimateManager.getPrecipitationIntensity() > 0` 記有降水的幀數 `precipFrames`；每 64 次掃一次陣列數 rainCatcher > 0 的實體，其中再數符合原版 `updateEntity` 汽油蒸發分支條件（`canPlayerEmpty()`、非空、主液體是 `Petrol`）的數量，並量這次唯讀掃描的 µs（迴圈對 rainCatcher ≤ 0 的實體什麼都不做，所以這個比例就是索引能省的部分）。非空與主液體不呼叫 `FluidContainer.isEmpty()`／`getPrimaryFluid()`：它們經 `getAmount()` 在快取失效時會 `recalculateCaches()`，寫回快取、各 `FluidInstance` 的比例並呼叫實體的 `onFluidContainerUpdate()`；探針改用 VarHandle 讀 `FluidContainer.fluids`，只呼叫 `FluidInstance.getAmount()`／`getFluid()` 與 `FluidContainer.getCapacity()`（本體只有 getfield）自己算，規則照原版 `recalculateCaches`：各液體量由尾到頭加總（和原版的 float 結果逐位相同），`容量 − 總量 < 0.001` 時總量夾成容量（所以容量 0 的容器有量也算空），總量為 0 視為空；主液體取第一個、後面的量嚴格大於才換。handle 取不到時不數汽油容器，心跳的 `petrolRcAvg`／`petrolRcMax` 印 `n/a`。`updateEntity` 只有蒸發與集雨兩個分支，集雨要有降水，所以 `precipFrames` 與汽油容器數決定「沒下雨時只處理裝汽油的集雨容器」值不值得做。
 - **sim 動物降頻候選**：不加手術，W89 的 `IdleVehicleThrottle.add`（[2cx](#2cx)）入口對每隻 `IsoAnimal` 呼叫 `MdcAnimalProbes.sim`，之後照 W89 原路徑放進 bucket（不改 W89 對車的任何行為）。只在主執行緒、每 16 幀抽一幀：「沒人收得到」＝每條連線 `!RelevantTo(x, y, (getRelevantRange()−2)×10 + 16)`（原版送出半徑再加 16 格）；「沒在移動」＝狀態是 `AnimalIdleState`、沒有路徑、沒在做行為、沒被驚動、沒有回應中的聲音、不在車上、沒被抱或牽、沒被吸引、沒在打架、沒著火、活著、不在鉤子上、不是剛從 meta 轉回。記兩者同時成立的比例 `wouldPct`，以及其中懷孕且壓力 > 80 的平均隻數 `pregStress`。
+- W111（[2ds](#2ds)）起 F1 的改道目標換成 `MdcFluidDrySkip.entities`，由它在 try 外轉呼叫 `MdcAnimalProbes.fluidEntities`，探針的行為與計數不變。
 
 **模式與 kill switch**：`-Dmdc.animalProbes=2|observe`（程式預設；`on` 與未知值也當 observe）、`0|off`，需重啟。只在伺服器生效。原版呼叫都不在 try 內（例外照原版上拋）；探針自己的例外（含首次生效、心跳、格式化與日誌鏈）只記 anomalies，前 5 次各記一行例外類別與訊息（`anomaly #<n> <F1|sim|scan|beat> <類別>: <訊息>`），不外拋（RuntimeException／LinkageError；Error 如 OOM／SOE 照常外拋，不被吞）。sim 在兩個判斷都完成後才計入 `animals`，例外不會讓 `wouldPct` 偏低。off 原樣轉呼叫、不計數、不記 log。
 
@@ -5988,6 +5989,99 @@ console（首次生效一行、每 5 分鐘一行 beat，用自己的計時，W5
 - 沒驗：enforce 沒有實機驗證；欄位找不到那條路沒有行為測試，只有 SmokeCheck 的欄位前提。
 
 **退場**：官方讓客戶端不回送伺服器同步來的鎖、或伺服器不轉發相同內容時撤刀；SmokeCheck 的 SHA 鎖或欄位前提轉紅時重估。
+
+<a id="2ds"></a>
+## 2ds. 沒下雨時跳過集雨容器（W111，server，預設 observe）
+
+**問題**：`FluidContainerUpdateSystem.updateSimulation` 每幀把液體容器 bucket 的全部 entity 交給 `updateEntity`。沒有降水時，原版對「快取沒失效、不含 Petrol」的容器只有純讀（`getRainCatcher`、`isEmpty`、`getPrimaryFluid` 等），不寫欄位、不呼叫回呼；真正做事的只有快取失效的（`getAmount` 重算快取並呼叫實體的 `onFluidContainerUpdate`）與含汽油的（蒸發、`sync`）。服主提供的正式服數字是乾燥幀這個迴圈約 2.5 ms（JFR）、W95 探針（[2dd](#2dd)）自己的唯讀全掃約 2.2–3.3 ms（我們沒複核），時間幾乎都花在逐件讀乾淨容器。
+
+**做法**：helper `zombie/entity/MdcFluidDrySkip` 維護集合 S＝bucket 成員中「`cacheInvalidated` 為真，或 `fluids` 內有任一 instance 是 Petrol」的 entity（保守版，不照抄原版的 `isEmpty`／主液體判斷），每件記下它在原陣列的位置；乾燥幀把 S 依原陣列位置排序（bucket 序）後組成重用的 `ImmutableArray`（巢狀 `$View`）交給原版迴圈，雨雪幀整輪交原陣列。S 的來源：
+- `FluidContainer` 7 個方法頭 `touch`：寫 `cacheInvalidated=true` 的 6 個方法（`invalidateColor`、`setCapacity`、`adjustAmount`、`adjustSpecificFluidAmount`、`addFluid(FluidInstance,F)`、`removeFluid(FZ,FluidConsume)`）與直接 `fluids.add` 的 `load`。主執行緒且 entity 是 bucket 成員才加入。掛在方法頭比 putfield 早、範圍也大（例如 `adjustAmount` 在容器空時不設旗標也會記下），只多不少，多的下一輪 prune 掉。
+- bucket 原版 `addListener` 的新成員事件（`EntityBucket` 不動手術；原版 `addListener` 不防重，helper 自己記已掛過的 bucket）。
+- `GameEntity.addComponent` 頭部 `onAddComponent`：`Engine.processing` 期間替換成員的 `FluidContainer` 時 bucket 更新會被合併、listener 收不到事件，這裡補上。原版已知路徑不會這樣走，Lua mod 可以（例如在 system update 內跑的配方 OnCreate）。
+- 迴圈中新進 S（短路徑輪的原版迴圈進行中，回呼連鎖改到別的容器）：計 `loopAdds`；`$View.get` 記下迴圈目前讀到第幾件，新成員在原陣列排在目前這件之後（原版當幀稍後會輪到它）時「切後綴」：精簡陣列還沒讀的部分換成原陣列從目前這件之後的整段，原版迴圈每圈重讀 `size`，接下來逐件就是原版（切一次計一次 `cuts`，這一輪之後再新進的只計 `loopAdds`）；排在前面的原版當幀也不會再跑，不動，留到下一幀。同一輪查位置超過 16 次就不查、直接切（切了也與原版等價），避免回呼大量改容器時每次都線性搜尋。迴圈中查到的位置只用來決定切不切，不寫回 S（下一輪 on 與 observe 要重找的件數才一樣）；目前這件已不在原陣列（迴圈中 bucket 被增刪，或拋例外後被移出）時，這一輪不再跟，之後新進的只計數。
+- 每輪先 prune（不再是成員、或不再符合上述條件的移除），再驗每件記的位置：失效或還不知道（新進的；listener 收到的新成員先拿原陣列最後一格當提示，已經先經 `addComponent`／`touch` 登記、位置還不知道的也補上這個提示）才在原陣列 `indexOf` 重找（計 `relocs`），找不到（還沒進原陣列）的這輪不交、留在 S；過半就不排序、直接照過半處理，否則依位置排序組陣列。單輪重找超過 64 件時照過半處理（計 `bigRounds`、退避）。
+- 第一輪、過半退避之後、雨轉乾與背景事件之後重建：雨轉乾與背景事件先照原版跑一輪（settle），下一輪才全掃重建（重建時位置照原陣列順序一起記下）。
+- 稽核：每 `auditEvery`（預設 64）個一般乾燥輪（不含重建、settle、過半與退避、雨、背景事件輪）全掃一次，成員中該留而不在 S 的計 `mismatches` 並補進 S；observe 只計數，on 先停用、再記 MISMATCH 與 DISABLED 兩行，本次啟動永久回原版。
+- 退回原陣列的情況：有降水（`ClimateManager.getPrecipitationIntensity() > 0`，同原版判斷，NaN 視為乾）；背景執行緒改到 engine 內的容器（`offThread`，當輪回原陣列、settle 一輪後重建；寫入落在主執行緒選完之後時，當輪照交精簡陣列，下一輪才退回）；S 超過 bucket 的一半、或單輪重找位置超過 64 件（`bigRounds`，停止記錄，接下來 64 個乾燥輪直接交原陣列、不掃描，之後才重建，常駐過半時全掃攤到每 64 輪一次；退避長度固定，與 `auditEvery` 無關）；欄位反射取不到（`reflect`，停用）；helper 自己的 `RuntimeException`／`LinkageError`（停用）。停用是同步的：多個執行緒同時停用時只有第一個寫原因、印 `DISABLED`，稽核輸掉的只記 MISMATCH；停用依序寫原因、發布已停用、關記錄，重建輪「未停用才開記錄」與停用用同一把鎖，所以停用後不會再被重建打開記錄；停用的執行緒只關旗標、不碰 S 與精簡陣列，由停用後第一次進入口的主執行緒清一次（入口處沒有迴圈在跑）。停用後照樣每 5 分鐘心跳。
+
+手術（11 個新命中點，都是既有形態，沒有 early-return）：
+- `FluidContainerUpdateSystem.updateSimulation ()V`（W95 既有 ClassPatch）：offset 19 的 `getEntities` 改道目標由 `MdcAnimalProbes.fluidEntities` 換成 `MdcFluidDrySkip.entities(EntityBucket)`，後者在 try 外先呼叫 `MdcAnimalProbes.fluidEntities`（W95 探針照舊每輪跑、例外原樣上拋）；三個 `RETURN` 前加 `TailCall afterLoop`（量迴圈耗時；上一輪沒走到 afterLoop 時計 `aborted`）。`expectedHits` 1 → 4。
+- `FluidContainer`（新 ClassPatch）7 個方法頭 `HeadCall touch`，各 1。
+- `GameEntity.addComponent (Lzombie/entity/Component;)Z`（W35／W69 既有 ClassPatch）頭部 `HeadCall onAddComponent`（aload_0／aload_1），1。
+
+主類別的 static init 不做反射：`cacheInvalidated`／`fluids` 的反射放在巢狀 `$Fields`（取不到時 `reflect=n/a`、入口停用），listener 是 `$Listener`，交給迴圈的陣列是 `$View`；`touch` 的快速路徑（`recording` 為 false）不碰 `$Fields`。
+
+**實作與設計稿的差異**：
+- 停用不清 S 與精簡陣列，由停用後第一次進入口時清（原版迴圈正在跑時清了會少跑後面的容器；背景執行緒停用時也不能碰主執行緒的結構）。
+- 過半那一輪不清 `offThread`，下一輪照背景事件處理；過半後退避 64 個乾燥輪再重建（設計稿是下一輪就重建，常駐過半時每兩輪全掃一次）。退避原本跟著 `auditEvery`，`auditEvery=1` 時又退化成每兩輪全掃重建，所以改成固定長度。
+- 交給迴圈的順序是 bucket 序（設計稿是 S 的迭代序）；迴圈中新進 S 的「切後綴」是設計稿沒有的；`loopAdds`、`cuts`、`relocs` 是新欄位。
+- `DISABLED` 帶例外的 `toString` 與第一個 stack frame。
+
+**已知不等價**：
+1. 短路徑輪交給迴圈的是原陣列依 bucket 序的子序列，迴圈中新進 S 且原版當幀會輪到的，從那一刻起整段改跑原陣列，所以處理的先後、回呼連鎖改到的容器在當幀或下一幀重算，都與原版相同（含兩個都已在 S 的成員彼此透過回呼影響）。剩下的差異：(a) 原版迴圈進行中 bucket 陣列本身被增刪（原版迴圈讀到的是即時陣列，精簡陣列是這輪開始時組的；原版已知路徑在 system update 期間的成員變動會延到 system 跑完，推測只有 Lua mod 直接改 bucket 才會）；(b) 原版迴圈拋例外中斷時，沒走到 afterLoop，到下一輪入口之前 `touch` 都會被當成「迴圈中」：這段時間（`aborted` 增加的那一輪）`loopAdds`、`cuts` 不可信，S 與下一輪的選擇不受影響（下一輪入口先清迴圈狀態）。
+2. 背景執行緒改 engine 內的容器（原版本身就是資料競爭）：當輪或下一輪退回原陣列、settle 後重建；極窄時間窗內可能漏到下次稽核。
+3. 病態容器（`fluids` 空但 `amountCache` 非 0）原版每幀在 `getPrimaryFluid` 拋例外，本刀會跳過不拋。推測正式服沒有這種容器，沒查；observe 期間原版迴圈照跑，有的話 console 會看到。
+4. 稽核輪與重建輪多一次全掃（看 `scanUsAvg`）。
+5. 瞬時漏掛（漏記的容器在下次稽核前被別的讀者清乾淨）稽核抓不到，後果是該容器重算延後到那個讀者；持續性漏掛 `auditEvery` 個一般乾燥輪內必抓（常駐過半、一直退避時不稽核）。
+6. on 的短路徑迴圈進行中，背景執行緒剛好在 helper 內拋例外而停用：停用後不再記錄，當幀之後被回呼改到、原版當幀還會輪到的冷容器不會切後綴，要到下一幀（已回原陣列）才處理，差一幀。要背景例外與回呼連鎖同時發生才會觸發。
+
+console（首次生效一行、每 5 分鐘一行 beat、第一筆 MISMATCH、停用一行）：
+
+```text
+[MinidoracatJavaPatch][FluidDrySkip] active mode=<模式> auditEvery=<n> bucket=<n>
+[MinidoracatJavaPatch][FluidDrySkip] beat mode=<模式> rounds=<n> dry=<乾燥幀> rain=<降水幀> short=<走短路徑的乾燥幀> bucketAvg=<n> activeAvg=<交給迴圈的平均件數> activeMax=<n> skippedAvg=<n> loopUsAvg=<短路徑輪 µs>/<其他乾燥輪 µs>/<雨輪 µs> selectUsAvg=<µs> scanUsAvg=<µs> rebuilds=<n> bigRounds=<n> audits=<n> mismatches=<n> touches=<n> compAdds=<n> bucketAdds=<n> loopAdds=<n> cuts=<n> relocs=<n> offThread=<n> aborted=<n> disabled=<no|原因> reflect=<ok|n/a> anomalies=<n> sDirty=<n> sPetrol=<n> sTop=<類別:件數,…|->
+[MinidoracatJavaPatch][FluidDrySkip] BIG active=<n> bucket=<n> cause=<half|reloc> dirty=<n> petrol=<n> top=<類別:件數,…>
+[MinidoracatJavaPatch][FluidDrySkip] MISMATCH mode=<模式> misses=<n> round=<n> bucket=<n>
+[MinidoracatJavaPatch][FluidDrySkip] DISABLED reason=<audit|reflect>
+[MinidoracatJavaPatch][FluidDrySkip] DISABLED reason=<listener|exception|touch|addComponent> <例外 toString> at <第一個 stack frame>
+```
+
+beat 欄位：`short` 是走短路徑的乾燥輪（observe 是「on 會走」的輪數），`activeAvg`／`activeMax`／`skippedAvg` 只算這些輪，`activeAvg` 是選出的件數，不含切後綴後多跑的件數；`loopUsAvg` 三段依序是短路徑輪、其他乾燥輪（settle、退避、過半、背景事件）、雨輪的原版迴圈平均耗時；`selectUsAvg` 是 prune＋驗位置＋排序組陣列的平均耗時，算的是短路徑輪與 `bigRounds`（過半那輪也付了選擇成本）；`scanUsAvg` 是重建與稽核全掃的平均耗時；`loopAdds` 是短路徑輪迴圈中新進 S 的次數（observe 也計）；`cuts` 是切後綴的次數（只有 on；切一次計一次，一輪最多一次，之後新進的只計 `loopAdds`）；`relocs` 是在原陣列重找位置的件數（新進 S 的、位置因 bucket 增刪而失效的）；`bigRounds` 含單輪重找超過 64 件的輪；`disabled` 是停用原因（`audit`、`reflect`、`<位置>_<例外類別>`）；`sDirty`／`sPetrol`／`sTop` 是心跳當下 S 的組成：只因快取髒（不含汽油）的件數、含汽油的件數、entity 類別件數前 3 名（S 空時 `-`；退避中 S 是空的）。`mismatches`、`aborted`、`anomalies` 從開機累計，其他欄位是這 5 分鐘的窗。
+
+BIG 行：每次啟動前 3 次過半或重找過多（`cause=half`／`reloc`）各印一行，在清 S 之前記下 S 的組成，欄位同心跳的 `sDirty`／`sPetrol`／`sTop`；`active` 是選出的件數（`reloc` 時是當下 S 的件數）。只讀欄位，不呼叫會重算快取的方法。常駐過半時用它看常駐成員是誰（例如原版迴圈不會清的髒容器、車輛油箱），判斷這刀有沒有收益。
+
+**開關**：`-Dmdc.fluidDrySkip=0|off`、`2|observe`（預設，未知值也當 observe）、`1|on`；`-Dmdc.fluidDrySkip.auditEvery=<N>`（預設 64）；需重啟，只在伺服器主執行緒生效。off 不掛 listener、不記錄，入口直接回原陣列、afterLoop 不做事。observe 照樣維護 S、組陣列與稽核，但一律回原陣列。
+
+**observe 的成本**：observe 照跑原版全量迴圈，另外多付每個一般乾燥輪的 `selectUsAvg`、重建與稽核的全掃（`scanUsAvg ×（rebuilds＋audits）`）、以及 `touch`／listener 的記錄。這些都在 beat 裡直接讀得到；正式服的實際數字沒量。
+
+**判讀**：
+- 乾燥幀省下的時間約為 `short/dry ×（observe 的 loopUsAvg 第一段 − on 的 loopUsAvg 第一段）`，再扣掉攤到每個乾燥輪的選擇成本 `selectUsAvg ×（short＋bigRounds）/ dry` 與分攤的全掃 `scanUsAvg ×（rebuilds＋audits）/ dry`。雨雪幀不省（`rain` 是比例）。
+- `activeAvg /（activeAvg＋skippedAvg）` 是短路徑輪選出來交給迴圈的比例（不含切後綴後多跑的件數）；`bigRounds` 多表示常駐過半或 bucket 大量換位置，這時幾乎都在退避、省不到。
+- 切 on 的建議門檻：`mismatches=0`、`anomalies=0`、`reflect=ok`、`bigRounds≈0`、`rebuilds` 遠小於 `dry`、`activeAvg` 遠低於 `bucketAvg`、`offThread` 來源查清楚。
+- observe 的 `loopAdds` 只表示短路徑輪迴圈中有容器被回呼改到，不一定會切（排在目前這件之前的不切），不影響等價；不為 0 時先查是哪個 mod 的回呼在改別的容器。
+- on 的 `cuts`／`short` 只是切換頻率（切了以後跑的後段可能很長，也可能是空的），實際收益看 `loopUsAvg` 第一段與 `selectUsAvg`，不從這個比例單獨下結論。
+- observe 的 `mismatches=0` 只是每 `auditEvery` 個一般乾燥輪抽一次全掃的結果，瞬時漏掛抓不到；切 on 主要看實機 E2E 跑 on＋`auditEvery=1`（每輪稽核）、SmokeCheck 的普查（mutator、寫入點、`fluids` 外流）與 observe 的 `loopAdds`。
+
+**守門與驗證**：
+- SmokeCheck 原版前提普查（各配負對照）：
+  - `cacheInvalidated` 全 jar 8 處寫入都在 `FluidContainer`，寫 true 的恰是上面 6 個方法、寫 false 的只有 `reset`／`recalculateCaches(ZZ)`（負對照：把 `reset` 改成寫 true）。
+  - `FluidContainer` 對 `ArrayList`／`List`／`Collection`／`Collections`／`ListIterator` 加元素或整批改寫（`add`／`addAll`／`addFirst`／`addLast`／`set`／`replaceAll`／`fill`／`copy`）只有 `addFluid(FluidInstance,F)` 1 處、`load` 2 處，另一處是 `DoTooltip` 把 `fluids` 抄進暫存清單；nest member `FluidContainer$1` 一處都沒有（它沒掛 `touch`）。負對照：`reset` 多一個 `List.addLast`；`Collections.fill`／`addAll` 寫進 `fluids`；`$1` 多一個對 `fluids` 的 `ArrayList.add`。
+  - `fluids` 不外流：用資料流（追到定點）追 `FluidContainer`（含 `$1`）每個 `getfield fluids` 的值，連同它的視圖（接收者是 `fluids` 的 `iterator`／`listIterator`／`subList`／`stream` 等回傳值）、存進區域變數再讀出的、`dup`／`checkcast` 後的；交給方法時「owner.方法描述#位置」要在白名單裡（`ArrayList` 的 `size`／`get`／`getFirst`／`isEmpty`／`iterator`／`add`／`remove(Object)`／`clear` 的接收者、`addAll`／`ArrayList(Collection)` 的參數、`Iterator` 的 `hasNext`／`next`），另允許 null 與型別比較、`pop`，其他（return、存欄位或陣列、throw、`invokedynamic`、白名單外的方法）都算外流；另檢查原版實際用到的恰是白名單。負對照：插 `dup`＋`putstatic`；加 6 個方法分別回傳 `subList`／`listIterator`／`iterator`、`iterator` 存區域變數後 `remove`、`Collections.fill`／`Collections.addAll` 寫進 `fluids`，6 個都要抓到。
+  - `PUTFIELD FluidInstance.fluid` 全 jar 只在 `FluidInstance` 的 `Alloc`／`copy`／`load`／`reset`，已在容器裡的 instance 不會不經 `touch` 換成汽油（負對照：`FluidContainer.reset` 多一個寫入）。
+  - `FluidContainer` 沒有子類別、nest 只有 `$1`；`Component.setOwner` 非 null 的呼叫全 jar 只在 `GameEntity.addComponent`（負對照：`ComponentContainer` 的 `setOwner(null)` 改成 `setOwner(this)`）。
+- 原版本體 SHA 鎖（`FLUID_DRY_SKIP_LOCKED`，各配負對照）：`GameEntity.addComponent`／`isValidEngineEntity`／`hasComponents`／`getBucketBits`／`getFluidContainer`、`Component.getGameEntity`／`isValid`、`EntityBucket.addListener`／`updateMembership`／`getEntities`、`FluidContainerUpdateSystem.isValidEntity`、`FluidContainer.getAmount`／`recalculateCaches()`／`isMultiTileMoveable`、`ImmutableArray.get`／`size`／`indexOf(Object,Z)`、`Array.indexOf(Object,Z)`／`get`／`add`／`truncate`／`clear`／`resize`（W95 的 `ANIMAL_PROBES_LOCKED` 已鎖 `updateSimulation`／`updateEntity` 與 FluidContainer 的讀取方法）。
+- 手術後：`updateSimulation` 只差改道與三個 `afterLoop`、其餘方法不變；`FluidContainer` 七個方法頭恰 aload_0→touch、其他方法不變；`addComponent` 頭恰 aload_0／aload_1→onAddComponent。
+- helper 契約：`entities` 呼叫 `fluidEntities` 恰 1 次且不在 try 內、整個 helper 不直接呼叫 `getEntities` 也不呼叫會重算快取的 `isEmpty`／`getPrimaryFluid`／`getAmount`；主類別、`$Listener`、`$View` 的 `DebugLog.log` 都在 try 內、handler 恰為 `RuntimeException`＋`LinkageError`（負對照：`touch` 的 catch 放寬成 `Throwable`）。
+- `MdcFluidDrySkipTest`（`build.ps1` [9zzr/10]，七個 JVM）：
+  - vanilla（classpath 不含 `dist\java`）自驗 fixture 與原版前提：真 `FluidContainer`（private 建構子）、真 `Fluid.Water`／`Petrol`、真 `FamilyBucket`；乾燥幀髒容器重算一次、汽油蒸發並 `sync`、乾淨水與空容器欄位不變、`rainCatcher=0` 的髒容器不重算、雨幀加水。
+  - observe 與 on：同 JVM 雙胞胎，A 是 child-first loader 從 jar 載入的原版 `FluidContainerUpdateSystem`、B 是手術後版本，逐幀比每個容器的回呼與 sync 次數、快取、每個 `FluidInstance` 的種類、量與比例（float 逐位），以下各組全部相同：
+    - 高常駐隨機：300 個容器（含 `isMeta()` 為真的成員、真 `InventoryItem` 成員）× 4000 幀（每 500 幀最後 70 幀下雨，共 560 幀），鏡像操作 7998 次（加減液體、`Empty`、`Transfer`、容量、`rainCatcher`、`canPlayerEmpty`、存 j 讀進 i 的真 `save`→`load`、移出與加入 bucket、合併事件下經真 `addComponent` 換容器、`addedToEngine` 與室外切換、裝備／卸下 `InventoryItem`、不在 bucket 的容器加料）；on 的乾燥幀 2439／3440 走短路徑、平均交給迴圈 72 件對 bucket 平均 198 件、`bigRounds=16`、`relocs=667`；`load` 把 Petrol 讀進原本不在 S 的容器 21 次。
+    - 低常駐隨機：同規模，流體 16 種裡 1 種 Petrol、`rainCatcher=0` 佔 10%、不切 `canPlayerEmpty`／`addedToEngine`；乾燥幀 3433／3440 走短路徑、平均 17 件對 bucket 225 件、`bigRounds=0`。
+    - 同幀連鎖：100 個容器 × 1500 幀，4 個汽油容器的 `sync` 回呼把汽油倒進排在它前面（3003 次）或後面（2997 次）的容器，`loopAdds=6000`（observe 也計）；on 的 `cuts=1312`、observe 的 `cuts=0`，兩模式的 `relocs` 都是 5178。
+    - 定點連鎖（同樣逐幀比雙胞胎）：(1) A、C 的回呼都改 B（共用目標，B 排在中間），B 的 `sync` 次數原版與手術後都是 30；(2) 40 個容器，前 16 個是 8 對，每對兩件都在 S，X 同步時往 Y 加水（X 在 Y 前、後各四對）；(3) 30 個冷容器全排在源頭之後、(4) 全排在源頭之前（查位置超過 16 次直接切）：各切 20 次、一幀最多切 1 次；(5) 200 個容器、汽油源排最後，一幀內把汽油倒進前面 65 個冷容器：下一輪 on 與 observe 都要重找 65 件、照過半處理（兩模式都是 `short=1`、`bigRounds=1`；on 查 16 次後切 1 次）。
+    - 真 `Engine`：兩個 `new Engine()`、`addSystem`、`addEntity`，跑真 `Engine.updateSimulation` 1200 幀；觸發者的 `onFluidContainerUpdate` 回呼輪流替換別的成員的容器（排在前 285 次、後 315 次，替換容器的一半含汽油）與 `engine.addEntity` 新 entity（600 個，原版延遲到 system 跑完才加入 bucket），`compAdds`、`bucketAdds` 都有走到；on 的 `cuts=303`，兩模式的 `relocs` 都是 3516。
+    - 手動變異驗證過（不在建置裡）：拿掉排序（交給迴圈改回 S 的迭代序），連鎖、定點 (2)、Engine 三組變紅（狀態不同）；切後綴改回「只把新成員接到尾端」，定點 (1) 狀態不同（B 的 `sync` 原版 1 次、手術後 0 次），另有連鎖與定點 (3)(4) 的 `cuts` 斷言變紅（連鎖大雙胞胎與 Engine 那組狀態仍相同，靠定點組抓）；迴圈中查到的位置寫回 S，on 的定點 (5) 變紅（`short=3 bigRounds=0`）；目前這件找不到時照樣繼續跟，onpoint P17b 變紅。
+    - observe 另驗繞過掛點弄髒時 `mismatches=1`、不停用、照回原陣列。
+  - onaudit1（on、`auditEvery=1`，實機 E2E 的驗收組態）：高常駐與低常駐隨機雙胞胎逐幀相同、`mismatches=0`（每個一般乾燥輪都稽核：高常駐 `audits=2434`、低常駐 3425）；高常駐 `rebuilds=21`、`bigRounds=16`，都不超過乾燥輪 3440/32（退避跟著 `auditEvery` 時是 401／395，手動變異驗證過會紅）；BIG 行格式相符、`bigRounds=16` 只印 3 行；沒有 MISMATCH／DISABLED。
+  - onpoint（on、`auditEvery=4`）：S 的進出（addFluid 掛點、重算後 prune、含 Petrol 留著、listener 新成員（先經 `addComponent` 登記、位置未知的，listener 補上末格提示，下一輪 `relocs` 不增加）、合併事件換容器、移出 bucket）、過半退避 64 輪不掃描後才重建、持續過半（60% 髒且 `rainCatcher=0`）200 輪每輪都回原陣列且全掃不超過 5 次（實際 4 次），BIG 行在清 S 之前記下組成（只因髒 6 件、汽油 0 件、`Obj:6`）且只印 3 行、雨幀與雨轉乾 settle、背景執行緒改成員（在選擇之前，以及用屏障讓寫入落在選擇之後）、上一輪沒走到 afterLoop 計 `aborted`、反射弄髒與反射塞 Petrol 被稽核抓到並停用（MISMATCH 與 DISABLED 兩行寫出時已停用）、停用後一律回原陣列且照樣心跳、停用後精簡陣列撐過 afterLoop、由下一次入口清且只清一次、重複停用不蓋原因；位置因 bucket 增刪失效後仍依原陣列順序（`relocs=5`）；單輪新進 70 件位置未知超過 64 時退避、重建後照常；迴圈真的拋例外後，下一輪之前的修改記成 `loopAdds`、下一輪計 `aborted` 且照常選擇；拋錯的那件接著被移出 bucket、再改 20 件時，第一件就停止跟（只加 `loopAdds`、`cuts` 不變），下一輪依原陣列順序交這 20 件；迴圈還沒讀第一件就有新進 S 的，精簡陣列整段換成原陣列；目前這件記的位置失效但重找得到時，保留已讀的、從重找到的位置之後接上；背景先停用、稽核後到時只記 MISMATCH、不印 `DISABLED reason=audit`、原因不被蓋；背景停用與主執行緒稽核同時開跑 300 次，每次恰一行 `DISABLED`、心跳的原因與印出的相同；背景停用與主執行緒重建同時開跑 300 次，每次停用後都不在記錄、之後改容器不進 S。
+  - off：不掛 listener、S 空、不記錄。
+  - logthrow：日誌鏈拋 `RuntimeException` 時入口照常回傳、記 `anomalies`、停用路徑照樣停用、下一次心跳讀得到停用原因；MISMATCH 那一行拋 `OutOfMemoryError` 時照常外拋，外拋時已停用；首次生效那一行拋 `OutOfMemoryError` 也照常外拋。
+- 測試 JVM 沒有遊戲資料夾時 `SandboxOptions` 初始化會失敗：測試把 `ZomboidFileSystem` 的 base 與 workdir 指到一個空暫存目錄，`SandboxOptions` 用預設值初始化（Lua 設定檔讀不到會印一段 stack trace，不影響結果）。
+
+**部署**：manifest 新增 4 個 helper class（`zombie/entity/MdcFluidDrySkip.class`、`MdcFluidDrySkip$Fields.class`、`MdcFluidDrySkip$Listener.class`、`MdcFluidDrySkip$View.class`）與 1 個 patched class（`zombie/entity/components/fluids/FluidContainer.class`），`FluidContainerUpdateSystem.class`、`GameEntity.class` 換新。只進伺服器包。
+
+**退場**：`-Dmdc.fluidDrySkip=off` 即回原版。撤刀步驟：刪 `FluidContainer` ClassPatch 與 `addComponent` 的 `HeadCall onAddComponent`；`updateSimulation` 的改道目標改回 `MdcAnimalProbes.fluidEntities`、刪三個 `TailCall afterLoop`、`expectedHits` 4 → 1；`build.ps1` helper 清單刪 `MdcFluidDrySkip` 的 4 個 class、刪 [9zzr/10] 步驟；SmokeCheck 刪 W111 段落與 `FLUID_DRY_SKIP_LOCKED`，W95 的手術後檢查改回只比改道。SmokeCheck 普查或 SHA 鎖變紅時先重新核對有沒有新的 mutator，不改斷言讓它變綠。
 
 ---
 

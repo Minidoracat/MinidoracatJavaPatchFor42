@@ -184,6 +184,10 @@ $helperEntries = @(
     'zombie/mdc/BodyLastStateGate.class',
     'zombie/characters/animals/MdcAnimalProbes.class',
     'zombie/characters/animals/MdcAnimalProbes$Fluids.class',
+    'zombie/entity/MdcFluidDrySkip.class',
+    'zombie/entity/MdcFluidDrySkip$Fields.class',
+    'zombie/entity/MdcFluidDrySkip$Listener.class',
+    'zombie/entity/MdcFluidDrySkip$View.class',
     'zombie/mdc/TeleportWatch.class',
     'zombie/mdc/TeleportWatch$State.class',
     'zombie/network/MdcSteamIpBan.class',
@@ -1088,6 +1092,23 @@ java -Xverify:all -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.TrailerAnimalDef
 Assert-Ok "TrailerAnimalDeferTest（on，出貨組態）"
 java -Xverify:all "-Dmdc.trailerAnimalDefer=off" -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.TrailerAnimalDeferTest off
 Assert-Ok "TrailerAnimalDeferTest（off，kill switch，原版負對照）"
+
+Write-Host "[9zzr/10] 沒下雨時跳過集雨容器（W111）：vanilla 自驗原版前提（真 FluidContainer、乾燥幀只有髒容器重算與汽油蒸發）；jar 原版與手術後 updateSimulation 的雙胞胎（高常駐與低常駐隨機操作各 300 個容器 × 4000 幀、同幀回呼連鎖、五組定點連鎖、真 Engine 回呼換容器與加 entity）每幀每個容器逐位相同（on、observe；on＋auditEvery=1 再跑高低常駐、退避不跟著縮短、BIG 行）；S 的進出、bucket 序與位置失效重找、過半與重找過多退避、雨幀與背景退回原陣列、稽核抓繞過掛點的髒容器與 Petrol 後停用（先停用再記、同時停用只印一次、停用與重建互搶不重開記錄）、停用後第一個入口清一次並照常心跳、迴圈拋例外後的殘留；off 不掛 listener、不記錄；日誌鏈拋例外不外拋、OutOfMemoryError 照常外拋..."
+$dsCp = "$R\work\out;$R\dist\java;$TJ"
+java -Xverify:all -cp "$R\work\out;$TJ" zombie.entity.MdcFluidDrySkipTest vanilla
+Assert-Ok "MdcFluidDrySkipTest（vanilla，jar 原版前提）"
+java -Xverify:all -cp $dsCp zombie.entity.MdcFluidDrySkipTest observe
+Assert-Ok "MdcFluidDrySkipTest（observe，出貨組態，雙胞胎）"
+java -Xverify:all "-Dmdc.fluidDrySkip=on" -cp $dsCp zombie.entity.MdcFluidDrySkipTest on
+Assert-Ok "MdcFluidDrySkipTest（on，雙胞胎）"
+java -Xverify:all "-Dmdc.fluidDrySkip=on" "-Dmdc.fluidDrySkip.auditEvery=1" -cp $dsCp zombie.entity.MdcFluidDrySkipTest onaudit1
+Assert-Ok "MdcFluidDrySkipTest（onaudit1，on＋每輪稽核，E2E 驗收組態）"
+java -Xverify:all "-Dmdc.fluidDrySkip=on" "-Dmdc.fluidDrySkip.auditEvery=4" -cp $dsCp zombie.entity.MdcFluidDrySkipTest onpoint
+Assert-Ok "MdcFluidDrySkipTest（onpoint，S 進出與稽核停用）"
+java -Xverify:all "-Dmdc.fluidDrySkip=off" -cp $dsCp zombie.entity.MdcFluidDrySkipTest off
+Assert-Ok "MdcFluidDrySkipTest（off，kill switch）"
+java -Xverify:all "-Dmdc.fluidDrySkip=on" -cp $dsCp zombie.entity.MdcFluidDrySkipTest logthrow
+Assert-Ok "MdcFluidDrySkipTest（logthrow，日誌拋例外不外拋、Error 外拋）"
 
 Write-Host "[10/10] entity removal 尺度 benchmark（時間只報告，不設機器相依閾值）..."
 java -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.FastIdentityArrayRemovalBenchmark

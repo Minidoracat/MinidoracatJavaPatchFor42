@@ -9618,7 +9618,39 @@ public final class SmokeCheck {
             {"zombie/iso/weather/ClimateManager", "getPrecipitationIntensity", "()F", "76ef2a89be20e37b51d2a91b50a4da16798aa14bd8e7a6d9a5e024a77c786846"},
     };
 
-    /** W92（2da）／W93（2db）／W94（2dc）／W95（2dd）：原版前提、同形手術、helper 契約。任一前提變紅＝先重新分析等價或撤刀，不改斷言讓它變綠。 */
+    /**
+     * W111（2ds）：S 的入口（addComponent、bucket listener）、成員判斷、原版迴圈每件判斷與 View 覆寫所依賴的原版本體
+     * （W95 的 ANIMAL_PROBES_LOCKED 已鎖 updateSimulation／updateEntity 與幾個 FluidContainer 讀取者，這裡不重複）。
+     */
+    static final String[][] FLUID_DRY_SKIP_LOCKED = {
+            {"zombie/entity/GameEntity", "addComponent", "(Lzombie/entity/Component;)Z", "b88c5caff19e69f14a2780866ee9de22d94fe1e8a6c96f5cb310c14573eebdc3"},
+            {"zombie/entity/GameEntity", "isValidEngineEntity", "()Z", "1fb5b6c8decc22132f6d3943f664db07d10f7f859079fb816ec926d17d4da9c0"},
+            {"zombie/entity/GameEntity", "hasComponents", "()Z", "eb961a9b00f04671ffd7a52bd0efc7e60124a9b98f0f62d960050690dc5c3ecb"},
+            {"zombie/entity/GameEntity", "getBucketBits", "()Lzombie/entity/util/BitSet;", "50dcf836c474c2648b799416ec61da73e26ae8244ffa4b34fc7a28ca4600624f"},
+            {"zombie/entity/GameEntity", "getFluidContainer", "()Lzombie/entity/components/fluids/FluidContainer;", "16d876e215bd09411c77ae47ecaa5ba8afcc4c0206032201cbe31ca470a4a67e"},
+            {"zombie/entity/Component", "getGameEntity", "()Lzombie/entity/GameEntity;", "99a2ceda3736e0063a463a69191078873a9b79b56652ee819b0b4007763471aa"},
+            {"zombie/entity/Component", "isValid", "()Z", "6a8d8a3dce6f8cb4b392fe22d7b4520eba6f7c5ef35b43e9260ae99d67b2bee9"},
+            {"zombie/entity/EntityBucket", "addListener", "(ILzombie/entity/IBucketListener;)V", "2f10abef5bf6656674809e96c3b6e4d26448460c7310c84cd517378e9f8c55a5"},
+            {"zombie/entity/EntityBucket", "updateMembership", "(Lzombie/entity/GameEntity;)V", "b1acc29ff98da50baca82fab1455ee2a36f5921b6aceafc2edfa94554fb95937"},
+            {"zombie/entity/EntityBucket", "getEntities", "()Lzombie/entity/util/ImmutableArray;", "bac72a6776ae73069793e31cddeb7316204ff816778715cf9f6574c9827d8de2"},
+            {"zombie/entity/components/fluids/FluidContainerUpdateSystem", "isValidEntity", "(Lzombie/entity/GameEntity;)Z", "028c2753eee4f84266f1507aee26319401783812aa77ff8d27533d925b00beab"},
+            {"zombie/entity/components/fluids/FluidContainer", "getAmount", "()F", "71ef26bb4dbabc4f57f52dffa3eab90b93dbfaf9ce8436399f4b3106e695ac0a"},
+            {"zombie/entity/components/fluids/FluidContainer", "recalculateCaches", "()V", "5eeed7068b518765298d7531bc703f0a94fe354ec63d2f9225aca38ae61b8876"},
+            {"zombie/entity/components/fluids/FluidContainer", "isMultiTileMoveable", "()Z", "9b7dda6f202ba52a9fd2c02ba980671514ee54aaffbd79fe1c605319e8623e71"},
+            // View 覆寫 get 記游標、pick／follow 用 indexOf 找原版位置：原版迴圈每圈 invokevirtual get／size
+            {"zombie/entity/util/ImmutableArray", "get", "(I)Ljava/lang/Object;", "a360d515cc6c767b8450730f4c793a3a7c507515c0c1f656ab20790ef557a7d2"},
+            {"zombie/entity/util/ImmutableArray", "size", "()I", "e5ad25523e38866f49830a7c36101ab63ab524fee4c4e4c5902727113729c996"},
+            {"zombie/entity/util/ImmutableArray", "indexOf", "(Ljava/lang/Object;Z)I", "7761bf791c70cfae0e05fed85ac70528ed87795d71881a46f1ffd7efebdd0ae0"},
+            // ImmutableArray 委派的本體、helper 組 OUT（add／truncate／clear）與切後綴時直接用到的 Array 方法
+            {"zombie/entity/util/Array", "indexOf", "(Ljava/lang/Object;Z)I", "35f7cf5a43a3a8b6d11065e9de2345356c348effcc1b65ce9472478512ae110b"},
+            {"zombie/entity/util/Array", "get", "(I)Ljava/lang/Object;", "d055e39bd0adcb21372240a9930965cc65ecf16b3044426b14fd162e3a6156b2"},
+            {"zombie/entity/util/Array", "add", "(Ljava/lang/Object;)V", "5c9f64cdfe2fada4a96984ca796555c80b76275ed666281db0058311c94e6a20"},
+            {"zombie/entity/util/Array", "truncate", "(I)V", "00360a3070db9976db39ab2e6f33bf7e01d4e55a1daf203541391cec878507d7"},
+            {"zombie/entity/util/Array", "clear", "()V", "6a5f496cf74e2e6ab34f00270ac4ff2c7edb753e7053198f49434c8a86e2159b"},
+            {"zombie/entity/util/Array", "resize", "(I)[Ljava/lang/Object;", "954d0548997ec5ac8872196ca16db70e21331cb2dec5ed3921d9b1d1d0408dae"},
+    };
+
+    /** W92（2da）／W93（2db）／W94（2dc）／W95（2dd）／W111（2ds）：原版前提、同形手術、helper 契約。任一前提變紅＝先重新分析等價或撤刀，不改斷言讓它變綠。 */
     static int checkAnimalCuts(Path jar, Path distJava) throws Exception {
         int failed = 0;
         JarIndex index = JarIndex.load(jar);
@@ -9799,11 +9831,16 @@ public final class SmokeCheck {
                 countExactCalls(vSim, Opcodes.INVOKEVIRTUAL, bucket, "getEntities", entDesc) == 1 && ge != null
                         && isField(prevReal(ge), Opcodes.GETFIELD, fus, "fluidContainerEntities", "L" + bucket + ";")
                         && isVar(nextReal(ge), Opcodes.ASTORE, 2));
+        String drySkip = "zombie/entity/MdcFluidDrySkip";
+        String afterLoopDesc = "(L" + fus + ";)V";
         String simExpected = methodText(vSim).replace("INVOKEVIRTUAL " + bucket + ".getEntities " + entDesc,
-                "INVOKESTATIC " + probes + ".fluidEntities (L" + bucket + ";)Lzombie/entity/util/ImmutableArray;");
-        failed += check("W95 手術後：updateSimulation 唯一的 getEntities 同形改道 MdcAnimalProbes.fluidEntities，其餘指令與 frames 不變；"
-                        + "FluidContainerUpdateSystem 其餘方法不變",
-                !simExpected.equals(methodText(vSim)) && simExpected.equals(methodText(method(distJava, fus, "updateSimulation", "()V")))
+                        "INVOKESTATIC " + drySkip + ".entities (L" + bucket + ";)Lzombie/entity/util/ImmutableArray;")
+                .replace("\n    RETURN\n", "\n    ALOAD 0\n    INVOKESTATIC " + drySkip + ".afterLoop " + afterLoopDesc + "\n    RETURN\n");
+        MethodNode pSim = method(distJava, fus, "updateSimulation", "()V");
+        failed += check("W95／W111 手術後：updateSimulation 唯一的 getEntities 同形改道 MdcFluidDrySkip.entities（W111 起由它轉呼叫 MdcAnimalProbes.fluidEntities）、"
+                        + "三個 RETURN 前各 aload_0→afterLoop，其餘指令與 frames 不變；FluidContainerUpdateSystem 其餘方法不變",
+                countOpcode(vSim, Opcodes.RETURN) == 3 && !simExpected.equals(methodText(vSim)) && simExpected.equals(methodText(pSim))
+                        && tailCallOk(pSim, drySkip, "afterLoop", afterLoopDesc)
                         && otherMethodsSame(jar, distJava, fus, "updateSimulation", "()V"));
         MethodNode hVa = method(distJava, probes, "updateVirtualAnimals", "()V");
         MethodNode hFluid = method(distJava, probes, "fluidEntities", "(L" + bucket + ";)Lzombie/entity/util/ImmutableArray;");
@@ -9854,7 +9891,404 @@ public final class SmokeCheck {
         }
         failed += check("W92–W95 日誌 handler 型別鎖負對照：AnimalLoopSoundGate.log 的 catch 放寬成 Throwable、收窄成只有 RuntimeException 都會紅",
                 mutable && logHandlerViolations(widened).length() > 0 && logHandlerViolations(narrowed).length() > 0);
+
+        // ---- W111 ----
+        // 前提：FluidContainer 的 cacheInvalidated 只在 FluidContainer 自己寫（private、nest 只有 $1），寫 true 的 6 個方法＋直接 fluids.add 的 load 都掛 touch；
+        // fluids 只在 addFluid／load 加 instance；沒有子類別；Component 掛上 entity 只經 GameEntity.addComponent（setOwner 普查）。
+        ClassNode vFc = classNodeFromJar(jar, fcCls);
+        Set<String> dirtyTrue = fcCacheWriters(vFc, Opcodes.ICONST_1);
+        Set<String> dirtyFalse = fcCacheWriters(vFc, Opcodes.ICONST_0);
+        Set<String> dirtyOther = fcCacheWriters(vFc, -1);
+        Map<String, Integer> listAdds = fcListAdds(vFc);
+        String fl = "zombie/entity/components/fluids/";
+        Set<String> wantTrue = Set.of("invalidateColor()V", "setCapacity(F)V", "adjustAmount(F)V", "adjustSpecificFluidAmount(L" + fl + "Fluid;F)V",
+                "addFluid(L" + fl + "FluidInstance;F)V", "removeFluid(FZL" + fl + "FluidConsume;)L" + fl + "FluidConsume;");
+        Set<String> owners = setOwnerSites(index.classes().values());
+        int cacheWrites = 0;
+        for (ClassNode cn : index.classes().values()) {
+            for (MethodNode m : cn.methods) {
+                for (AbstractInsnNode in : m.instructions) {
+                    if (in instanceof FieldInsnNode fi && fi.getOpcode() == Opcodes.PUTFIELD && fi.owner.equals(fcCls) && fi.name.equals("cacheInvalidated")) {
+                        cacheWrites++;
+                    }
+                }
+            }
+        }
+        failed += check("W111 vanilla 前提：cacheInvalidated 全 jar " + cacheWrites + " 處寫入都在 FluidContainer，寫 true 的恰是掛 touch 的 6 個方法、寫 false 的只有 reset／recalculateCaches"
+                        + "（true=" + dirtyTrue + " false=" + dirtyFalse + " other=" + dirtyOther + "）",
+                cacheWrites == 8 && dirtyTrue.equals(wantTrue) && dirtyOther.isEmpty() && dirtyFalse.equals(Set.of("reset()V", "recalculateCaches(ZZ)V")));
+        ClassNode fcMut = classNodeFromJar(jar, fcCls);
+        MethodNode fcReset = declaredMethod(fcMut, "reset", "()V");
+        boolean fcMutable = false;
+        for (AbstractInsnNode in : fcReset == null ? List.<AbstractInsnNode>of() : List.of(fcReset.instructions.toArray())) {
+            if (in instanceof FieldInsnNode fi && fi.name.equals("cacheInvalidated") && prevReal(in).getOpcode() == Opcodes.ICONST_0) {
+                fcReset.instructions.set(prevReal(in), new InsnNode(Opcodes.ICONST_1));
+                fcMutable = true;
+            }
+        }
+        failed += check("W111 普查負對照：reset 改成寫 cacheInvalidated=true → 寫 true 的方法集合不再等於掛 touch 的 6 個",
+                fcMutable && !fcCacheWriters(fcMut, Opcodes.ICONST_1).equals(wantTrue));
+        Map<String, Integer> wantAdds = Map.of("addFluid(L" + fl + "FluidInstance;F)V#ArrayList.add", 1, "load(Ljava/nio/ByteBuffer;I)V#ArrayList.add", 2,
+                "DoTooltip(Lzombie/ui/ObjectTooltip;Lzombie/ui/ObjectTooltip$Layout;)V#ArrayList.addAll", 1);
+        failed += check("W111 vanilla 前提：FluidContainer 只在 addFluid(FluidInstance,F)（1 處）與 load（2 處）對 ArrayList／List／Collection／Collections／ListIterator 加元素"
+                        + "（add／addAll／addFirst／addLast／set／replaceAll／fill／copy），另一處是 DoTooltip 把 fluids 抄進暫存清單（addAll）（" + listAdds + "）",
+                listAdds.equals(wantAdds));
+        ClassNode fcAddMut = classNodeFromJar(jar, fcCls);
+        MethodNode fcAddReset = declaredMethod(fcAddMut, "reset", "()V");
+        if (fcAddReset != null) {
+            fcAddReset.instructions.insert(new MethodInsnNode(Opcodes.INVOKEINTERFACE, "java/util/List", "addLast", "(Ljava/lang/Object;)V", true));
+        }
+        failed += check("W111 普查負對照：reset 多一個 List.addLast → ArrayList 加元素普查變紅", fcAddReset != null && !fcListAdds(fcAddMut).equals(wantAdds));
+        // fluidsFlow 放行 ArrayList.add 當接收者（只看值往哪流）：寫入點普查也要涵蓋唯一的 nest member $1，它不得對 fluids 加元素（$1 沒有掛 touch）
+        ClassNode vFc1 = classNodeFromJar(jar, fcCls + "$1");
+        Map<String, Integer> listAdds1 = fcListAdds(vFc1);
+        failed += check("W111 vanilla 前提：FluidContainer$1 沒有對 ArrayList／List／Collection／Collections／ListIterator 加元素（" + listAdds1 + "）", listAdds1.isEmpty());
+        ClassNode fc1Mut = classNodeFromJar(jar, fcCls + "$1");
+        MethodNode am = new MethodNode(Opcodes.ACC_STATIC, "mdc$add", "(L" + fcCls + ";Ljava/lang/Object;)V", null, null);
+        am.instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        am.instructions.add(new FieldInsnNode(Opcodes.GETFIELD, fcCls, "fluids", "Ljava/util/ArrayList;"));
+        am.instructions.add(new VarInsnNode(Opcodes.ALOAD, 1));
+        am.instructions.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/util/ArrayList", "add", "(Ljava/lang/Object;)Z", false));
+        am.instructions.add(new InsnNode(Opcodes.POP));
+        am.instructions.add(new InsnNode(Opcodes.RETURN));
+        am.maxStack = 2;
+        am.maxLocals = 2;
+        fc1Mut.methods.add(am);
+        Map<String, Integer> neg1Adds = fcListAdds(fc1Mut);
+        failed += check("W111 普查負對照：$1 多一個對 fluids 的 ArrayList.add → $1 寫入點普查變紅（" + neg1Adds + "）",
+                neg1Adds.containsKey("mdc$add(L" + fcCls + ";Ljava/lang/Object;)V#ArrayList.add"));
+        Set<String> fluidsUsed = new java.util.TreeSet<>();
+        Set<String> fluidsEsc = fluidsFlow(fluidsUsed, vFc, classNodeFromJar(jar, fcCls + "$1"));
+        failed += check("W111 vanilla 前提：FluidContainer 讀出的 fluids（含 iterator 等視圖、存進區域變數再讀出的）只交給白名單裡的 java/util 方法與位置，"
+                        + "不 return、不存欄位、不傳給遊戲方法、不當 Collections 的寫入目的地（" + fluidsEsc + "）", fluidsEsc.isEmpty());
+        failed += check("W111 vanilla 前提：原版實際用到的「方法#位置」恰為白名單（白名單沒有多餘項）（" + fluidsUsed + "）", fluidsUsed.equals(FLUIDS_USES));
+        ClassNode fcEscMut = classNodeFromJar(jar, fcCls);
+        boolean escMutable = false;
+        for (MethodNode m : fcEscMut.methods) {
+            for (AbstractInsnNode in : m.instructions.toArray()) {
+                if (!escMutable && in instanceof FieldInsnNode fi && fi.getOpcode() == Opcodes.GETFIELD && fi.name.equals("fluids")) {
+                    InsnList leak = new InsnList();
+                    leak.add(new InsnNode(Opcodes.DUP));
+                    leak.add(new FieldInsnNode(Opcodes.PUTSTATIC, "zombie/mdc/Leak", "fluids", "Ljava/util/ArrayList;"));
+                    m.instructions.insert(in, leak);
+                    escMutable = true;
+                }
+            }
+        }
+        failed += check("W111 外流檢查負對照：第一個 getfield fluids 後插 dup＋putstatic → 外流檢查變紅", escMutable && !fluidsEscapes(fcEscMut).isEmpty());
+        ClassNode fcNeg = classNodeFromJar(jar, fcCls);
+        String fcDesc = "Ljava/util/ArrayList;";
+        String[] negNames = {"mdc$subList", "mdc$listIterator", "mdc$iterator", "mdc$iteratorLocal", "mdc$fill", "mdc$addAll"};
+        for (String neg : negNames) {
+            boolean ret = !neg.equals("mdc$iteratorLocal") && !neg.equals("mdc$fill") && !neg.equals("mdc$addAll");
+            MethodNode nm = new MethodNode(Opcodes.ACC_PUBLIC, neg, ret ? "()Ljava/lang/Object;" : "()V", null, null);
+            InsnList il = nm.instructions;
+            il.add(new VarInsnNode(Opcodes.ALOAD, 0));
+            il.add(new FieldInsnNode(Opcodes.GETFIELD, fcCls, "fluids", fcDesc));
+            switch (neg) {
+                case "mdc$subList" -> {
+                    il.add(new InsnNode(Opcodes.ICONST_0));
+                    il.add(new InsnNode(Opcodes.ICONST_0));
+                    il.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/util/ArrayList", "subList", "(II)Ljava/util/List;", false));
+                }
+                case "mdc$listIterator" -> il.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/util/ArrayList", "listIterator", "()Ljava/util/ListIterator;", false));
+                case "mdc$iterator" -> il.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/util/ArrayList", "iterator", "()Ljava/util/Iterator;", false));
+                case "mdc$iteratorLocal" -> {
+                    il.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/util/ArrayList", "iterator", "()Ljava/util/Iterator;", false));
+                    il.add(new VarInsnNode(Opcodes.ASTORE, 1));
+                    il.add(new VarInsnNode(Opcodes.ALOAD, 1));
+                    il.add(new MethodInsnNode(Opcodes.INVOKEINTERFACE, "java/util/Iterator", "remove", "()V", true));
+                }
+                case "mdc$fill" -> {
+                    il.add(new InsnNode(Opcodes.ACONST_NULL));
+                    il.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/util/Collections", "fill", "(Ljava/util/List;Ljava/lang/Object;)V", false));
+                }
+                default -> {
+                    il.add(new InsnNode(Opcodes.ICONST_0));
+                    il.add(new TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/Object"));
+                    il.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/util/Collections", "addAll", "(Ljava/util/Collection;[Ljava/lang/Object;)Z", false));
+                    il.add(new InsnNode(Opcodes.POP));
+                }
+            }
+            il.add(new InsnNode(ret ? Opcodes.ARETURN : Opcodes.RETURN));
+            nm.maxStack = 4;
+            nm.maxLocals = 2;
+            fcNeg.methods.add(nm);
+        }
+        Set<String> negEsc = fluidsEscapes(fcNeg);
+        List<String> negMissed = new ArrayList<>();
+        for (String neg : negNames) {
+            if (negEsc.stream().noneMatch(s -> s.startsWith("FluidContainer." + neg + "("))) {
+                negMissed.add(neg);
+            }
+        }
+        failed += check("W111 外流檢查負對照：回傳 subList／listIterator／iterator、iterator 存區域變數後 remove、Collections.fill／addAll 寫進 fluids → 6 個都變紅"
+                + "（漏抓 " + negMissed + "）", negMissed.isEmpty());
+        Map<String, Integer> negAdds = fcListAdds(fcNeg);
+        failed += check("W111 普查負對照：Collections.fill／addAll 寫進 fluids → ArrayList 加元素普查變紅（" + negAdds.keySet().stream().filter(k -> k.startsWith("mdc$")).toList() + "）",
+                negAdds.containsKey("mdc$fill()V#Collections.fill") && negAdds.containsKey("mdc$addAll()V#Collections.addAll"));
+        Set<String> fluidWriters = fluidInstanceWriters(index.classes().values());
+        Set<String> wantFluidWriters = Set.of("FluidInstance.Alloc(L" + fl + "Fluid;)L" + fl + "FluidInstance;", "FluidInstance.copy()L" + fl + "FluidInstance;",
+                "FluidInstance.load(Ljava/nio/ByteBuffer;I)L" + fl + "FluidInstance;", "FluidInstance.reset()V");
+        failed += check("W111 vanilla 前提：PUTFIELD FluidInstance.fluid 全 jar 只在 FluidInstance 的 Alloc／copy／load／reset（新 instance 或讀檔，"
+                        + "不會讓已在容器裡的 instance 換成汽油而不經 touch）（" + fluidWriters + "）", fluidWriters.equals(wantFluidWriters));
+        ClassNode fcFluidMut = classNodeFromJar(jar, fcCls);
+        MethodNode fcFluidReset = declaredMethod(fcFluidMut, "reset", "()V");
+        if (fcFluidReset != null) {
+            InsnList put = new InsnList();
+            put.add(new InsnNode(Opcodes.ACONST_NULL));
+            put.add(new InsnNode(Opcodes.ACONST_NULL));
+            put.add(new FieldInsnNode(Opcodes.PUTFIELD, fl + "FluidInstance", "fluid", "L" + fl + "Fluid;"));
+            fcFluidReset.instructions.insert(put);
+        }
+        Set<String> fluidWritersMut = new java.util.TreeSet<>(fluidWriters);
+        fluidWritersMut.addAll(fluidInstanceWriters(List.of(fcFluidMut)));
+        failed += check("W111 普查負對照：FluidContainer.reset 多一個 PUTFIELD FluidInstance.fluid → 寫入點普查變紅",
+                fcFluidReset != null && !fluidWritersMut.equals(wantFluidWriters));
+        failed += check("W111 vanilla 前提：FluidContainer 沒有子類別、nest 只有 $1；Component.setOwner(非 null) 全 jar 只在 GameEntity.addComponent（" + owners + "）",
+                index.subtypes().getOrDefault(fcCls, List.of()).isEmpty() && List.of(fcCls + "$1").equals(vFc.nestMembers)
+                        && nonNullOwners(owners).equals(List.of("zombie/entity/GameEntity.addComponent(Lzombie/entity/Component;)Z")));
+        ClassNode ccMut = classNodeFromJar(jar, "zombie/entity/ComponentContainer");
+        boolean ccMutable = false;
+        for (MethodNode m : ccMut.methods) {
+            for (AbstractInsnNode in : m.instructions.toArray()) {
+                if (in instanceof MethodInsnNode mi && mi.name.equals("setOwner") && prevReal(in).getOpcode() == Opcodes.ACONST_NULL) {
+                    m.instructions.set(prevReal(in), new org.objectweb.asm.tree.VarInsnNode(Opcodes.ALOAD, 0));
+                    ccMutable = true;
+                }
+            }
+        }
+        failed += check("W111 普查負對照：ComponentContainer 的 setOwner(null) 改成 setOwner(aload_0) → 普查多出非 null 呼叫點",
+                ccMutable && !nonNullOwners(setOwnerSites(List.of(ccMut))).isEmpty());
+        failed += shaLocks(jar, "W111", FLUID_DRY_SKIP_LOCKED);
+        String touchDesc = "(L" + fcCls + ";)V";
+        String[] touched = {"invalidateColor", "()V", "setCapacity", "(F)V", "adjustAmount", "(F)V", "adjustSpecificFluidAmount", "(L" + fl + "Fluid;F)V",
+                "addFluid", "(L" + fl + "FluidInstance;F)V", "removeFluid", "(FZL" + fl + "FluidConsume;)L" + fl + "FluidConsume;", "load", "(Ljava/nio/ByteBuffer;I)V"};
+        boolean touchShape = true;
+        for (int i = 0; i < touched.length; i += 2) {
+            MethodNode p = method(distJava, fcCls, touched[i], touched[i + 1]);
+            touchShape &= headCallSlotsOk(p, drySkip, "touch", touchDesc, 0)
+                    && methodText(p).equals("    ALOAD 0\n    INVOKESTATIC " + drySkip + ".touch " + touchDesc + "\n"
+                    + methodText(methodFromJar(jar, fcCls, touched[i], touched[i + 1])));
+        }
+        failed += check("W111 手術後：FluidContainer 七個方法頭恰 aload_0→touch，其餘指令不變；FluidContainer 其他方法不變",
+                touchShape && otherMethodsSame(jar, distJava, fcCls, touched));
+        String ent = "zombie/entity/GameEntity";
+        String addDesc = "(Lzombie/entity/Component;)Z";
+        String onAddDesc = "(L" + ent + ";Lzombie/entity/Component;)V";
+        MethodNode pAddComp = method(distJava, ent, "addComponent", addDesc);
+        failed += check("W111 手術後：GameEntity.addComponent 頭部 aload_0／aload_1→onAddComponent，其餘指令不變",
+                headCallSlotsOk(pAddComp, drySkip, "onAddComponent", onAddDesc, 0, 1)
+                        && methodText(pAddComp).equals("    ALOAD 0\n    ALOAD 1\n    INVOKESTATIC " + drySkip + ".onAddComponent " + onAddDesc + "\n"
+                        + methodText(methodFromJar(jar, ent, "addComponent", addDesc))));
+        ClassNode dsNode = classNode(distJava, drySkip);
+        MethodNode hEnt = declaredMethod(dsNode, "entities", "(L" + bucket + ";)Lzombie/entity/util/ImmutableArray;");
+        String feDesc = "(L" + bucket + ";)Lzombie/entity/util/ImmutableArray;";
+        failed += check("W111 helper 契約：entities 呼叫 MdcAnimalProbes.fluidEntities 恰 1 次且不在 try 內（探針照舊每輪跑、例外原樣上拋）；整個 helper 不直接呼叫 getEntities，"
+                        + "也不呼叫 FluidContainer.isEmpty／getPrimaryFluid／getAmount（不重算快取）",
+                hEnt != null && countExactCalls(hEnt, Opcodes.INVOKESTATIC, probes, "fluidEntities", feDesc) == 1
+                        && callsInTry(hEnt, Opcodes.INVOKESTATIC, probes, "fluidEntities", feDesc) == 0
+                        && classWideCalls(dsNode, Opcodes.INVOKESTATIC, probes, "fluidEntities", feDesc) == 1
+                        && classWideCalls(dsNode, Opcodes.INVOKEVIRTUAL, bucket, "getEntities", entDesc) == 0
+                        && classWideCalls(dsNode, Opcodes.INVOKEVIRTUAL, fcCls, "isEmpty", "()Z") == 0
+                        && classWideCalls(dsNode, Opcodes.INVOKEVIRTUAL, fcCls, "getPrimaryFluid", "()L" + fl + "Fluid;") == 0
+                        && classWideCalls(dsNode, Opcodes.INVOKEVIRTUAL, fcCls, "getAmount", "()F") == 0);
+        String dsLog = logHandlerViolations(dsNode) + logHandlerViolations(classNode(distJava, drySkip + "$Listener"))
+                + logHandlerViolations(classNode(distJava, drySkip + "$View"));
+        failed += check("W111 helper 契約：每個 DebugLog.log 都在 try 內、handler 恰為 RuntimeException＋LinkageError，主類別、$Listener、$View 沒有 Throwable／Error／catch-all" + dsLog,
+                dsLog.isEmpty());
+        ClassNode dsWidened = classNode(distJava, drySkip);
+        MethodNode dsTouch = declaredMethod(dsWidened, "touch", touchDesc);
+        boolean dsMutable = dsTouch != null && !dsTouch.tryCatchBlocks.isEmpty();
+        if (dsMutable) {
+            dsTouch.tryCatchBlocks.forEach(t -> t.type = "java/lang/Throwable");
+        }
+        failed += check("W111 例外型別鎖負對照：touch 的 catch 放寬成 Throwable 會紅", dsMutable && !logHandlerViolations(dsWidened).isEmpty());
         return failed;
+    }
+
+    /** W111：FluidContainer 內對 ArrayList／List／Collection／Collections／ListIterator 加元素或整批改寫的呼叫，鍵為「方法#owner簡名.呼叫名」。 */
+    static Map<String, Integer> fcListAdds(ClassNode fc) {
+        Set<String> owners = Set.of("java/util/ArrayList", "java/util/List", "java/util/Collection", "java/util/Collections", "java/util/ListIterator");
+        Set<String> names = Set.of("add", "addAll", "addFirst", "addLast", "set", "replaceAll", "fill", "copy");
+        Map<String, Integer> out = new java.util.TreeMap<>();
+        for (MethodNode m : fc.methods) {
+            for (AbstractInsnNode in : m.instructions) {
+                if (in instanceof MethodInsnNode mi && owners.contains(mi.owner) && names.contains(mi.name)) {
+                    out.merge(m.name + m.desc + "#" + mi.owner.substring(mi.owner.lastIndexOf('/') + 1) + "." + mi.name, 1, Integer::sum);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** W111：PUTFIELD FluidInstance.fluid 所在的方法（簡短類名.方法名描述）。 */
+    static Set<String> fluidInstanceWriters(Collection<ClassNode> classes) {
+        Set<String> out = new java.util.TreeSet<>();
+        for (ClassNode cn : classes) {
+            for (MethodNode m : cn.methods) {
+                for (AbstractInsnNode in : m.instructions) {
+                    if (in instanceof FieldInsnNode fi && fi.getOpcode() == Opcodes.PUTFIELD && fi.owner.equals("zombie/entity/components/fluids/FluidInstance")
+                            && fi.name.equals("fluid")) {
+                        out.add(cn.name.substring(cn.name.lastIndexOf('/') + 1) + "." + m.name + m.desc);
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    /** W111：Component.setOwner(GameEntity) 的呼叫點，引數是 aconst_null 的加註「(null)」。 */
+    static Set<String> setOwnerSites(Collection<ClassNode> classes) {
+        Set<String> out = new java.util.TreeSet<>();
+        for (ClassNode cn : classes) {
+            for (MethodNode m : cn.methods) {
+                for (AbstractInsnNode in : m.instructions) {
+                    if (in instanceof MethodInsnNode mi && mi.name.equals("setOwner") && mi.desc.equals("(Lzombie/entity/GameEntity;)V")) {
+                        out.add(cn.name + "." + m.name + m.desc + (prevReal(in).getOpcode() == Opcodes.ACONST_NULL ? "(null)" : ""));
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    static List<String> nonNullOwners(Set<String> sites) {
+        return sites.stream().filter(s -> !s.endsWith("(null)")).toList();
+    }
+
+    /**
+     * W111：fluids 交給 java/util 時允許的「owner.方法描述#位置」（位置 0＝接收者；靜態方法從 0 數參數），照原版 FluidContainer 實際用法列。
+     * 只有讀取、原版本來就有掛 touch 的改寫（add／remove／clear 在七個 mutator 內，另有普查）與抄出去（addAll、ArrayList 建構子的參數）。
+     */
+    static final Set<String> FLUIDS_USES = Set.of(
+            "java/util/ArrayList.<init>(Ljava/util/Collection;)V#1",
+            "java/util/ArrayList.add(Ljava/lang/Object;)Z#0",
+            "java/util/ArrayList.addAll(Ljava/util/Collection;)Z#1",
+            "java/util/ArrayList.clear()V#0",
+            "java/util/ArrayList.get(I)Ljava/lang/Object;#0",
+            "java/util/ArrayList.getFirst()Ljava/lang/Object;#0",
+            "java/util/ArrayList.isEmpty()Z#0",
+            "java/util/ArrayList.iterator()Ljava/util/Iterator;#0",
+            "java/util/ArrayList.remove(Ljava/lang/Object;)Z#0",
+            "java/util/ArrayList.size()I#0",
+            "java/util/Iterator.hasNext()Z#0",
+            "java/util/Iterator.next()Ljava/lang/Object;#0");
+    /** 接收者是 fluids 時，回傳值仍是 fluids 的視圖（照樣追蹤）。 */
+    static final Set<String> FLUIDS_VIEWS = Set.of("iterator", "listIterator", "subList", "stream", "parallelStream", "spliterator", "reversed",
+            "descendingIterator");
+
+    static Set<String> fluidsEscapes(ClassNode... nodes) throws Exception {
+        return fluidsFlow(new java.util.TreeSet<>(), nodes);
+    }
+
+    /**
+     * W111：FluidContainer（與 nest）每個 getfield fluids 讀出的值被誰消費（SourceInterpreter 資料流，追到定點）。追蹤的值：getfield fluids、
+     * 接收者被追蹤時的視圖方法回傳值（{@link #FLUIDS_VIEWS}）、存進區域變數再讀出的、dup、checkcast。方法呼叫要在 {@link #FLUIDS_USES}，
+     * 另允許 null／型別比較與 pop；其他（return、存欄位、陣列、throw、invokedynamic、非白名單呼叫）都列出。{@code used} 收集實際用到的「方法#位置」。
+     */
+    static Set<String> fluidsFlow(Set<String> used, ClassNode... nodes) throws Exception {
+        String fc = "zombie/entity/components/fluids/FluidContainer";
+        Set<String> out = new java.util.TreeSet<>();
+        for (ClassNode cn : nodes) {
+            for (MethodNode m : cn.methods) {
+                Set<AbstractInsnNode> taint = new HashSet<>();
+                for (AbstractInsnNode in : m.instructions) {
+                    if (in instanceof FieldInsnNode fi && fi.getOpcode() == Opcodes.GETFIELD && fi.owner.equals(fc) && fi.name.equals("fluids")) {
+                        taint.add(in);
+                    }
+                }
+                if (taint.isEmpty()) {
+                    continue;
+                }
+                org.objectweb.asm.tree.analysis.Frame<org.objectweb.asm.tree.analysis.SourceValue>[] frames =
+                        new org.objectweb.asm.tree.analysis.Analyzer<>(new org.objectweb.asm.tree.analysis.SourceInterpreter()).analyze(cn.name, m);
+                AbstractInsnNode[] insns = m.instructions.toArray();
+                Set<String> esc = new java.util.TreeSet<>();
+                Set<String> uses = new java.util.TreeSet<>();
+                boolean grew = true;
+                while (grew) {
+                    grew = false;
+                    esc.clear();
+                    uses.clear();
+                    for (int i = 0; i < insns.length; i++) {
+                        org.objectweb.asm.tree.analysis.Frame<org.objectweb.asm.tree.analysis.SourceValue> f = frames[i];
+                        AbstractInsnNode in = insns[i];
+                        int op = in.getOpcode();
+                        if (f == null || op < 0) {
+                            continue;
+                        }
+                        if (op == Opcodes.ALOAD && tainted(f.getLocal(((VarInsnNode) in).var), taint)) {
+                            grew |= taint.add(in);
+                        }
+                        int consumed = switch (op) {
+                            case Opcodes.INVOKEVIRTUAL, Opcodes.INVOKEINTERFACE, Opcodes.INVOKESPECIAL ->
+                                    org.objectweb.asm.Type.getArgumentTypes(((MethodInsnNode) in).desc).length + 1;
+                            case Opcodes.INVOKESTATIC -> org.objectweb.asm.Type.getArgumentTypes(((MethodInsnNode) in).desc).length;
+                            case Opcodes.INVOKEDYNAMIC -> org.objectweb.asm.Type.getArgumentTypes(((InvokeDynamicInsnNode) in).desc).length;
+                            case Opcodes.PUTFIELD, Opcodes.IF_ACMPEQ, Opcodes.IF_ACMPNE, Opcodes.SWAP, Opcodes.DUP_X1, Opcodes.AALOAD -> 2;
+                            case Opcodes.AASTORE, Opcodes.DUP_X2, Opcodes.DUP2_X1 -> 3;
+                            case Opcodes.ARETURN, Opcodes.ATHROW, Opcodes.ASTORE, Opcodes.PUTSTATIC, Opcodes.CHECKCAST, Opcodes.INSTANCEOF,
+                                    Opcodes.IFNULL, Opcodes.IFNONNULL, Opcodes.MONITORENTER, Opcodes.MONITOREXIT, Opcodes.POP, Opcodes.DUP,
+                                    Opcodes.GETFIELD, Opcodes.ARRAYLENGTH, Opcodes.DUP2, Opcodes.POP2 -> 1;
+                            default -> 0;
+                        };
+                        for (int k = 0; k < consumed && k < f.getStackSize(); k++) {
+                            if (!tainted(f.getStack(f.getStackSize() - 1 - k), taint)) {
+                                continue;
+                            }
+                            String bad = null;
+                            if (in instanceof MethodInsnNode mi) {
+                                int pos = consumed - 1 - k;
+                                String key = mi.owner + "." + mi.name + mi.desc + "#" + pos;
+                                uses.add(key);
+                                if (!FLUIDS_USES.contains(key)) {
+                                    bad = key;
+                                } else if (pos == 0 && op != Opcodes.INVOKESTATIC && FLUIDS_VIEWS.contains(mi.name)) {
+                                    grew |= taint.add(in);
+                                }
+                            } else if (op == Opcodes.ASTORE || op == Opcodes.DUP || op == Opcodes.CHECKCAST) {
+                                grew |= taint.add(in);
+                            } else if (op != Opcodes.IFNULL && op != Opcodes.IFNONNULL && op != Opcodes.INSTANCEOF && op != Opcodes.IF_ACMPEQ
+                                    && op != Opcodes.IF_ACMPNE && op != Opcodes.POP) {
+                                bad = org.objectweb.asm.util.Printer.OPCODES[op];
+                            }
+                            if (bad != null) {
+                                esc.add(cn.name.substring(cn.name.lastIndexOf('/') + 1) + "." + m.name + m.desc + "@" + i + ":" + bad);
+                            }
+                        }
+                    }
+                }
+                out.addAll(esc);
+                used.addAll(uses);
+            }
+        }
+        return out;
+    }
+
+    static boolean tainted(org.objectweb.asm.tree.analysis.SourceValue v, Set<AbstractInsnNode> taint) {
+        for (AbstractInsnNode s : v.insns) {
+            if (taint.contains(s)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** W111：FluidContainer 內寫 cacheInvalidated 的方法（name+desc），依寫入前的常數分 ICONST_1／ICONST_0／其他（-1）。 */
+    static Set<String> fcCacheWriters(ClassNode fc, int constOp) {
+        Set<String> out = new java.util.TreeSet<>();
+        for (MethodNode m : fc.methods) {
+            for (AbstractInsnNode in : m.instructions) {
+                if (in instanceof FieldInsnNode fi && fi.getOpcode() == Opcodes.PUTFIELD && fi.owner.equals(fc.name) && fi.name.equals("cacheInvalidated")) {
+                    int v = prevReal(in).getOpcode();
+                    if (v == constOp || (constOp == -1 && v != Opcodes.ICONST_0 && v != Opcodes.ICONST_1)) {
+                        out.add(m.name + m.desc);
+                    }
+                }
+            }
+        }
+        return out;
     }
 
     /** 直接宣告實作 iface 的類別。 */

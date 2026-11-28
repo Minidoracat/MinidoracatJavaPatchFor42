@@ -1513,6 +1513,11 @@ public final class PatchConfig {
         geRemove.redirects.add(new Patcher.Site(Opcodes.INVOKESTATIC, "zombie/entity/GameEntityManager",
                 "UnregisterEntity", "(Lzombie/entity/GameEntity;Z)V", "zombie/entity/MdcEntityIdGuard", "unregister"));
         geRemove.expectedHits = 1;
+        // W111（2ds）：addComponent 頭部記下換上 FluidContainer 的 entity（Engine.processing 期間 bucket 事件被合併、listener 收不到）。
+        Patcher.MethodOps geAddComp = gameEntity.method("addComponent", "(Lzombie/entity/Component;)Z");
+        geAddComp.headCall = new Patcher.HeadCall("zombie/entity/MdcFluidDrySkip", "onAddComponent",
+                "(Lzombie/entity/GameEntity;Lzombie/entity/Component;)V", new int[]{0, 1});
+        geAddComp.expectedHits = 1;
         patches.add(gameEntity);
         Patcher.ClassPatch usingSystem = new Patcher.ClassPatch("zombie/entity/UsingPlayerUpdateSystem");
         Patcher.MethodOps usingUpdate = usingSystem.method("update", "()V");
@@ -1816,16 +1821,32 @@ public final class PatchConfig {
         soundRelevant.expectedHits = 1;
         patches.add(soundManager);
 
-        // ---- W95 F1 液體容器探針（docs/patches.md 2dd）----
+        // ---- W95 F1 液體容器探針（docs/patches.md 2dd）＋ W111 沒下雨時跳過集雨容器（2ds）----
         // updateSimulation 唯一的 invokevirtual EntityBucket.getEntities()（javap offset 19，前面 aload_0→getfield fluidContainerEntities，
-        // 後面 astore_2）同形改道 MdcAnimalProbes.fluidEntities：回傳原版同一個陣列，記 bucket 大小、抽樣數 rainCatcher > 0。
-        // FluidContainerUpdateSystem 原本沒有 ClassPatch。純觀測；與 a0、sim 共用 -Dmdc.animalProbes。
+        // 後面 astore_2）同形改道 W111 MdcFluidDrySkip.entities：它先照原樣呼叫 W95 MdcAnimalProbes.fluidEntities（探針不變），
+        // 乾燥幀 on 時只回「快取髒或含 Petrol」的成員。三個 RETURN（offset 6／30／119）前 TailCall afterLoop 量迴圈耗時。
+        // -Dmdc.fluidDrySkip 0|off/1|on/2|observe（預設）；探針仍用 -Dmdc.animalProbes。
+        String drySkip = "zombie/entity/MdcFluidDrySkip";
         Patcher.ClassPatch fluidSystem = new Patcher.ClassPatch("zombie/entity/components/fluids/FluidContainerUpdateSystem");
         Patcher.MethodOps fluidUpdate = fluidSystem.method("updateSimulation", "()V");
         fluidUpdate.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/entity/EntityBucket", "getEntities",
-                "()Lzombie/entity/util/ImmutableArray;", "zombie/characters/animals/MdcAnimalProbes", "fluidEntities"));
-        fluidUpdate.expectedHits = 1;
+                "()Lzombie/entity/util/ImmutableArray;", drySkip, "entities"));
+        fluidUpdate.tailCall = new Patcher.TailCall(drySkip, "afterLoop", "(Lzombie/entity/components/fluids/FluidContainerUpdateSystem;)V");
+        fluidUpdate.expectedHits = 4;   // 改道 1＋三個 RETURN
         patches.add(fluidSystem);
+        // W111：FluidContainer 會設 cacheInvalidated=true 或加流體的七個方法（putfield 普查 6 個＋load 直接 fluids.add）頭部記下 entity。
+        Patcher.ClassPatch fluidContainer = new Patcher.ClassPatch("zombie/entity/components/fluids/FluidContainer");
+        String fcDesc = "(Lzombie/entity/components/fluids/FluidContainer;)V";
+        for (String[] m : new String[][]{{"invalidateColor", "()V"}, {"setCapacity", "(F)V"}, {"adjustAmount", "(F)V"},
+                {"adjustSpecificFluidAmount", "(Lzombie/entity/components/fluids/Fluid;F)V"},
+                {"addFluid", "(Lzombie/entity/components/fluids/FluidInstance;F)V"},
+                {"removeFluid", "(FZLzombie/entity/components/fluids/FluidConsume;)Lzombie/entity/components/fluids/FluidConsume;"},
+                {"load", "(Ljava/nio/ByteBuffer;I)V"}}) {
+            Patcher.MethodOps touch = fluidContainer.method(m[0], m[1]);
+            touch.headCall = new Patcher.HeadCall(drySkip, "touch", fcDesc);
+            touch.expectedHits = 1;
+        }
+        patches.add(fluidContainer);
 
         // ---- W96 步行瞬移觀測與踢人（docs/patches.md 2de）----
         // AntiCheatSpeed.validate(UdpConnection, INetworkPacket) 頭部 aload_1／aload_2→TeleportWatch.begin：記下送出這包的連線與封包（全 jar 只有
