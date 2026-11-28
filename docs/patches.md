@@ -6078,6 +6078,11 @@ BIG 行：每次啟動前 3 次過半或重找過多（`cause=half`／`reloc`）
   - off：不掛 listener、S 空、不記錄。
   - logthrow：日誌鏈拋 `RuntimeException` 時入口照常回傳、記 `anomalies`、停用路徑照樣停用、下一次心跳讀得到停用原因；MISMATCH 那一行拋 `OutOfMemoryError` 時照常外拋，外拋時已停用；首次生效那一行拋 `OutOfMemoryError` 也照常外拋。
 - 測試 JVM 沒有遊戲資料夾時 `SandboxOptions` 初始化會失敗：測試把 `ZomboidFileSystem` 的 base 與 workdir 指到一個空暫存目錄，`SandboxOptions` 用預設值初始化（Lua 設定檔讀不到會印一段 stack trace，不影響結果）。
+- 實機 E2E（專用伺服器＋一個客戶端，24 條檢查）：戶外擺集雨桶、飼料槽與 5 個鍋子（其中 2 個裝汽油），天氣鎖成乾 60 秒 → 雨 60 秒 → 乾 60 秒，再做撿起放下、互倒、清空，以及傳送離開等 chunk 卸載後再回來。
+  - off 3 輪、observe 1 輪、on（預設稽核）1 輪、on＋`auditEvery=1` 2 輪，情境都通過；汽油蒸發與接雨的速率，observe／on 對 off 平均的偏差都在 1% 內（off 各輪之間也在 1% 內）；`mismatches=0`、沒有 MISMATCH／DISABLED、`loopAdds=0`、`offThread=0`。
+  - on＋`auditEvery=1` 的兩輪：乾燥輪 2287／2293 之中 2221／2227 輪走短路徑，`rebuilds=3`、`bigRounds=1`。唯一一次過半在開服最初幾幀：bucket 只有 1～2 件，剛載入都是髒的。
+  - 退避還跟著 `auditEvery` 的前一版，在同一個組態量到 2275 個乾燥輪 `short=650`、`rebuilds=813`、`bigRounds=812`（容器狀態仍與 off 一致），退避因此改成固定 64 輪。之後用「退避 1 輪＋BIG 行」的診斷版重跑一輪只過半 2 次，沒有重現那麼長的循環；各輪開服載入的容器不同，那一輪為什麼持續過半沒有查清。observe 與 on（預設稽核）那兩輪是前一版跑的，兩版只差退避長度與 BIG／組成輸出。
+  - 這個世界的 bucket 只有 11～35 件、每輪選擇成本約 10 µs，量不出省了多少；收益要看正式服 observe 的心跳。
 
 **部署**：manifest 新增 4 個 helper class（`zombie/entity/MdcFluidDrySkip.class`、`MdcFluidDrySkip$Fields.class`、`MdcFluidDrySkip$Listener.class`、`MdcFluidDrySkip$View.class`）與 1 個 patched class（`zombie/entity/components/fluids/FluidContainer.class`），`FluidContainerUpdateSystem.class`、`GameEntity.class` 換新。只進伺服器包。
 
