@@ -5187,7 +5187,7 @@ console（開服讀地圖時一行）：
 <a id="2cw"></a>
 ## 2cw. PVP=false 時玩家死亡不歸給玩家（W88，server，預設 on）
 
-**原版缺陷**：`IsoGameCharacter.DoDeath` 只要死者的 `attackedBy` 是 `IsoPlayer`（並且在伺服器、死者是 `IsoPlayer`）就呼叫 `PVPLogTool.logKill`：pvp.txt 記 `[IMPORTANT] Kill: "A" … killed "B" …`，`AnnounceDeath=true` 時全服聊天公告 `Kill: "A" killed "B"`，`PVPLogToolChat=true` 時管理員頻道也一行，完全不看 `PVP` 選項。`attackedBy` 沒有時效，只會被下一個攻擊者蓋掉（受火傷時清成 null），伺服器上血量歸零時 `die()` 把它當凶手傳給 `Kill`。被車碰到時 `onHitByVehicle` 先把 `attackedBy` 設成那台車的網路控制者（駕駛，或推、碰那台車的人），之後才檢查 PVP；伺服器每個 tick 對遠端玩家跑這段碰撞，不寫 log。所以 `PVP=false` 的伺服器上，被隊友的車擦過、之後才失溫或餓死的玩家，會被公告成被隊友殺死。正式服（`PVP=false`）2026-11-01 一位玩家在暴風雪中失溫死亡（核心體溫 21.1 °C），全服聊天公告成被隊友擊殺；當時 pvp.txt 現存的 17 筆 Kill 行全是這種誤報，有的兩人相距 4,000 格。
+**原版缺陷**：`IsoGameCharacter.DoDeath` 只要死者的 `attackedBy` 是 `IsoPlayer`（並且在伺服器、死者是 `IsoPlayer`）就呼叫 `PVPLogTool.logKill`：pvp.txt 記 `[IMPORTANT] Kill: "A" … killed "B" …`，`AnnounceDeath=true` 時全服聊天公告 `Kill: "A" killed "B"`，`PVPLogToolChat=true` 時管理員頻道也一行，完全不看 `PVP` 選項。`attackedBy` 沒有時效，只會被下一個攻擊者蓋掉（非玩家角色受火傷時清成 null，玩家受火傷不清），伺服器上血量歸零時 `die()` 把它當凶手傳給 `Kill`。被車碰到時 `onHitByVehicle` 先把 `attackedBy` 設成那台車的網路控制者（駕駛，或推、碰那台車的人），之後才檢查 PVP；伺服器每個 tick 對遠端玩家跑這段碰撞，不寫 log。所以 `PVP=false` 的伺服器上，被隊友的車擦過、之後才失溫或餓死的玩家，會被公告成被隊友殺死。正式服（`PVP=false`）2026-11-01 一位玩家在暴風雪中失溫死亡（核心體溫 21.1 °C），全服聊天公告成被隊友擊殺；當時 pvp.txt 現存的 17 筆 Kill 行全是這種誤報，有的兩人相距 4,000 格。
 
 **修補**：`PVP=false` 時，死者是非動物的玩家、`attackedBy` 是 `IsoPlayer` 的死亡改走原版的 non pvp 分支：user.txt 記 `user <名> died at (x,y,z) (non pvp)`，`AnnounceDeath=true` 時聊天公告 `<名> is dead.`，不寫 pvp.txt、不發管理員頻道。動物類別也繼承 `IsoPlayer`，`attackedBy` 是動物時一樣處理（原版伺服器上沒找到把動物設成玩家 `attackedBy` 的路徑，這是 MOD 才可能走到的分支；動物沒有帳號名，log 行的攻擊者名稱是原版預設值）。`PVP=true`、死者是殭屍或動物、`attackedBy` 不是玩家時照原版。`PVP` 選項每次死亡時讀，`changeoption PVP` 立刻生效。
 
