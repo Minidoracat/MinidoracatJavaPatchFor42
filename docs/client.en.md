@@ -79,6 +79,8 @@ package (the one that only came with `uninstall.bat`).
 | `client-fixes-compat` | Only the vehicle fixes (vehicle animation speed-up, the three teleport fixes, vehicle under the floor, car doors that will not open after walking away with the engine running), for use next to mods that replace the other classes (for example PZ_Optimization); excludes the other variants |
 | `profiler` | DevProfiler for mod developers (Java → Lua call timing, CSV/JFR export); its UI is the separate mod `MinidoracatDevProfilerFor42` |
 
+<a id="mods-that-replace-game-classes"></a>
+
 **Mods that replace game classes.** Some mods replace game classes: they put `.class` files into the game folder, or,
 like PZ_Optimization from 42.22 on, use a Java agent (launch option `-javaagent:pzopt/agent/pzopt-agent.jar`, which
 replaces the classes under `pzopt/overrides/`). If one of them replaces a class this package patches, our patch for
@@ -114,6 +116,34 @@ Item `5` of the main menu changes the game memory limit, the same as on Windows 
 Without the command: download the `-macOS.zip` (check it with `shasum -a 256`), double-click it to extract it, open Terminal, type `bash ` (with a space), drag `Install-Patches.command` from the extracted folder into the window and press Return; the menus are the same as on Windows. Double-clicking `Install-Patches.command` does not work because macOS blocks scripts that are not notarized.
 
 The installer runs with the Java that comes with the game, finds `Project Zomboid.app` through Steam (or asks you to drag it in, or reads `PZ_APP`), copies the same `MinidoracatClientPatches.jar` into `Project Zomboid.app/Contents/Java/.mdc-patches` and adds one `-javaagent:` option to `JVMOptions` in `Project Zomboid.app/Contents/Info.plist`. The Mac launcher loads a Java agent directly, so there is no loader DLL. The game starts with a 3 GB Java memory limit (`-Xmx3072m`), which is not enough on a server with many mods (the game closes a few minutes after joining with `OutOfMemoryError`); when the limit is below the recommendation for your Mac (8 GB with 32 GB of RAM or more, 6 GB with 16 GB, 4 GB with 12 GB; only 8 GB was tested in the real game), the installer asks whether to raise it. Apart from that memory limit, only the one launch-option line of `Info.plist` changes, and removing everything (menu `3`) gives back the original file byte for byte; a memory limit you raised stays, because it is the game's own setting. A Steam update or "Verify integrity of game files" may put back the original `Info.plist` (and the 3 GB limit); the status then shows "installed but not active" and installing again turns the patches back on and asks about memory again. Tested on an Apple silicon Mac, natively and as the Intel (x86_64) build under Rosetta 2; not yet on an Intel Mac.
+
+<a id="linux"></a>
+
+**Linux (native Steam client, manual install).** There is no Linux installer; the native Linux Steam launcher can load the Java agent from the `-macOS.zip` release package directly (tested with 0.3.8 on x86-64 Linux and Project Zomboid 42.22.2). Quit the game before starting.
+
+1. Download `MinidoracatClientPatches-<game version>-<package version>-macOS.zip` and `SHA256SUMS.txt` from the [latest release](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest). Run `sha256sum MinidoracatClientPatches-<game version>-<package version>-macOS.zip` and compare it with the ZIP's entry in `SHA256SUMS.txt` before extracting. In Steam, choose **Manage → Browse local files**, open the lowercase `projectzomboid` folder containing `ProjectZomboid64.json`, and compare `sha256sum projectzomboid.jar` there with `jq -r .jarSha256 manifest.json` in the extracted folder. Continue only if the two hashes match.
+2. In the extracted folder, use `jq` to generate the installation record for the modules you will load. For less than 32 GB of RAM, use `client-fixes-lowmem` in **both** the command and the launcher option below. For vehicle fixes only, or if you run PZ_Optimization or another mod that replaces game classes, use `client-fixes-compat` in both places; the manual install skips the installer's conflict check, and with `client-fixes-standard` next to PZ_Optimization, 10 classes are not patched and the main menu shows `CHECK FAILED` (see [Mods that replace game classes](#mods-that-replace-game-classes)).
+
+   ```sh
+   jq -e --arg variant client-fixes-standard '{
+     schemaVersion, packageVersion, jarSha256,
+     agent: {path: ".mdc-patches/MinidoracatClientPatches.jar", sha256: .agent.sha256},
+     modules: [.modules[] | select(.id == "core" or .id == $variant) | {id, name, version, requires}]
+   } | select(.schemaVersion == 2 and (.modules | length) == 2)' manifest.json > state.json
+   ```
+
+3. After the command succeeds, create `.mdc-patches` inside the lowercase `projectzomboid` folder and copy `MinidoracatClientPatches.jar` and the generated `state.json` into it.
+4. Back up `ProjectZomboid64.json`. Add this line immediately after the opening `[` of its top-level `"vmArgs"` array, before the existing options:
+
+   ```json
+   "-javaagent:.mdc-patches/MinidoracatClientPatches.jar=modules=core,client-fixes-standard",
+   ```
+
+Start the game from Steam. The main-menu overlay should list `core` and your client fixes. In `~/Zomboid/console.txt`, look for `[MinidoracatPatches]` with `compatible=true` and the two `installed=` lines. If the agent reports `ARMED` but the menu says `CHECK FAILED`, the next line in the overlay gives the reason.
+
+Updating: for a new package version, quit the game, download and verify the new archive (step 1), then replace `MinidoracatClientPatches.jar` and regenerate `state.json` from the new `manifest.json` (steps 2 and 3; keeping an old `state.json` with a new jar fails with `patch file mismatch`). Where the overlay's errors say `use the patch manager`, a manual install does that by redoing steps 2 and 3. After a game update, the patches switch themselves off until a matching package is released.
+
+Uninstalling: quit the game and remove the added launcher line **first**, then remove the two files you copied into `.mdc-patches`. A Steam update or file verification can reset `ProjectZomboid64.json`; check `projectzomboid.jar` against `manifest.json` again before re-enabling the patch.
 
 Build the package yourself with `build-client.ps1` (it also needs MinGW-w64 gcc, for the small agent loader DLL, and Git for Windows' bash, to test the macOS launcher script); installer tests:
 `powershell -NoProfile -ExecutionPolicy Bypass -File patcher/tests-client-installer/Run-InstallerTests.ps1`
