@@ -1,6 +1,6 @@
-# TIS 回報草稿：回收的殭屍物件帶著上一輪的網路擁有者，新生成的殭屍有些所有客戶端都看不到（未送出）
+# TIS 回報：回收的殭屍物件帶著上一輪的網路擁有者，新生成的殭屍有些所有客戶端都看不到（2026-12-01 已回帖）
 
-- 狀態：草稿，尚未回報。本服修補為 W80（[docs/patches.md 2co](../patches.md#2co)，預設 on，`-Dmdc.zombieReuseOwner=off` 回原版）。
+- 狀態：2026-12-01 已在別人開的串 [#103087](https://theindiestone.com/forums/topic/103087-42222-invisible-zombies-after-repeated-spawning-and-killing-with-horde-manager-mp/) 回帖，補上成因、修法與 42.22.2 原版實機結果（不載 MOD，10 輪裡帶著舊擁有者生成的 20 隻有 18 隻兩個客戶端都看不到）；貼出的內容比本檔短，本檔保留當時的完整分析。本服修補為 W80（[docs/patches.md 2co](../patches.md#2co)，預設 on，`-Dmdc.zombieReuseOwner=off` 回原版）。
 - 事件：2026-10-26 測試 Quest MOD 的屍潮（伺服器用 `addZombiesInOutfitArea` 生成）時，每一場都有幾隻殭屍兩個客戶端都看不到、清不完，伺服器上卻在、而且有擁有者；擁有權換給另一位玩家時，伺服器印 `moveZombie: There are no zombies in nz.zombies.`，殭屍接著出現。正式服這行平時被 JavaPatch 抑噪 #5 丟掉；唯一沒過濾的一輪（9/28 20:53～9/29 00:05，約 47 人）在 22:23～00:00 有 1,353 行。
 - 資料來源：42.21.0 jar（sha256 `e1a69eb7…`）的 javap、42.17.0／42.20.4／42.21.0 反編譯快照（下文只寫類別與方法名稱，不貼原始碼）、本機專用伺服器＋兩個客戶端的 E2E 三輪：原版 `quest-hzloop-1026e`、W80 on `quest-hzloop-w80on-1026a`、W80 off `quest-hzloop-w80off-1026a`。
 - 已確認：(1) 42.17.0、42.20.4、42.21.0 的回收流程都不清擁有者：`IsoZombie.resetForReuse()` 與整個 `VirtualZombieManager`（含 `createZombieOutsideWorld` 的重用分支）都沒有呼叫 `setOwner`／`setOwnerPlayer`；(2) 伺服器端生成真殭屍的路徑（人口管理、`createhorde` 指令、Lua 的 `addZombiesInOutfitArea` 等）都經 `createRealZombieAlways` → `createZombieOutsideWorld` 從同一個回收池取物件；(3) 伺服器只把殭屍送給擁有清單裡有牠的連線，或轉送擁有者送來的更新（`NetworkZombiePacker.postupdate`、`getZombieData`），所以不在任何清單裡的殭屍沒有人收到；(4) E2E：原版 32 隻裡生成時帶擁有者的 15 隻兩端都沒看到、`nil` 的 17 隻都看到，那行 12 次；W80 on 40 隻生成時全是 `nil`、兩端全部看到；W80 off 生成時帶擁有者的 16 隻有 15 隻兩端都沒看到。
