@@ -1,0 +1,5 @@
+name=Repro 102213 (IsoRoom.hasLightSwitches NPE)
+id=Repro102213
+description=Debug-only reproduction for forum topic 102213. Adds the debug scenario "Repro 102213 - stale player-built room". Vanilla API only, no dependencies.
+modversion=1.0
+versionMin=42.0
