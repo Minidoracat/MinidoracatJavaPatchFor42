@@ -8,7 +8,7 @@ import java.util.Locale;
  * Linux 原生 Steam 客戶端實作（…/ProjectZomboid/projectzomboid）。
  */
 final class LinuxPlatform implements Platform {
-    /** 暫定與 Windows ProjectZomboid64.json 相同的 -Xmx3072m，待取得真 Linux 版遊戲檔後校正。 */
+    /** 遊戲原版 ProjectZomboid64.json 的 -Xmx3072m（patcher/tests-installer-java/ProjectZomboid64.json.42.22.2-linux）；--memory-mb 不得低於它。 */
     static final int VANILLA_MEMORY_MB = 3072;
 
     private static final Nouns NOUNS = new Nouns(

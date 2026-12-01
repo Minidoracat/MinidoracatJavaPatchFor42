@@ -94,4 +94,4 @@ bash -c "$(curl -fsSL https://github.com/Minidoracat/MinidoracatJavaPatchFor42/r
 
 移除：結束遊戲，**先移除剛加入的啟動參數**，再刪除複製到 `.mdc-patches` 的兩個檔案。Steam 更新或「驗證遊戲檔案的完整性」可能會還原 `ProjectZomboid64.json`；重新啟用前請再次比對 `projectzomboid.jar` 與 `manifest.json` 的雜湊值。
 
-也可以用 `build-client.ps1` 自行建置（另外需要 MinGW-w64 gcc，用來編譯小小的 agent 載入器 DLL；以及 Git for Windows 的 bash，用來測 macOS 的啟動腳本）。安裝器測試：`powershell -NoProfile -ExecutionPolicy Bypass -File patcher/tests-client-installer/Run-InstallerTests.ps1`（Project Zomboid 的 JVM 執行中不要跑）。
+也可以用 `build-client.ps1` 自行建置（另外需要 MinGW-w64 gcc，用來編譯小小的 agent 載入器 DLL；以及 Git for Windows 的 bash，用來測 macOS 與 Linux 的啟動腳本、打包 Linux 的 tar.gz）。安裝器測試：`powershell -NoProfile -ExecutionPolicy Bypass -File patcher/tests-client-installer/Run-InstallerTests.ps1`（Project Zomboid 的 JVM 執行中不要跑）。

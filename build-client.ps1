@@ -1068,6 +1068,297 @@ if ((Get-FileHash -LiteralPath (Join-Path $macApp 'Contents/Info.plist')).Hash -
 }
 Write-Host 'macOS 端到端 OK：安裝 → 相對路徑 -javaagent ARMED → runtime 認得安裝紀錄 → 移除後 Info.plist 逐位元組相同'
 
+# ---------- Linux 套件：同一顆 agent jar，安裝器同樣用 Java（mdc-installer.jar）＋ Install-Patches.sh。
+$linuxCommand = "$R\deploy-client\linux\Install-Patches.sh"
+if ([System.IO.File]::ReadAllText($linuxCommand).Contains("`r")) { throw 'Install-Patches.sh 有 CR：Linux 的 bash 會把它當成指令的一部分（檢查 .gitattributes 的 eol=lf）' }
+& $BASH -n $linuxCommand
+Assert-Ok 'bash -n Install-Patches.sh'
+
+$pkgLinux = Join-Path $DIST 'pkg-linux'
+if (Test-Path -LiteralPath $pkgLinux) { Remove-Item -LiteralPath $pkgLinux -Recurse -Force }
+New-Item -ItemType Directory -Path $pkgLinux | Out-Null
+Copy-Item -LiteralPath $agentJar, $macInstallerJar, $linuxCommand -Destination $pkgLinux
+Write-Utf8 "$pkgLinux\manifest.json" (($macManifest | ConvertTo-Json -Depth 12) + "`n")
+if ((Get-FileHash -LiteralPath "$pkgLinux\$AGENT_JAR_NAME" -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath "$pkg\$AGENT_JAR_NAME" -Algorithm SHA256).Hash) {
+    throw 'Windows 與 Linux 套件的 agent jar 不同'
+}
+$tarNameLinux = "MinidoracatClientPatches-$GAME_VERSION-$PACKAGE_VERSION-Linux.tar.gz"
+$linuxOneLineUrl = 'https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/download/install-linux.sh'
+$instructionsLinuxEn = @"
+Minidoracat Client Patches $PACKAGE_VERSION for Linux / Project Zomboid $GAME_VERSION
+(繁體中文說明：README-INSTALL.zh-TW.txt)
+
+WHAT THIS IS
+Unofficial client-side fixes that only change the game on your own computer. Since 42.22 the
+game jar is signed, so the fixes are applied by a small Java agent while the game loads:
+the installer copies $AGENT_JAR_NAME into projectzomboid/.mdc-patches
+and adds one launch option (-javaagent:...) to projectzomboid/ProjectZomboid64.json.
+projectzomboid.jar itself is not modified.
+$fixListEn
+Only the native Linux build is supported. If Steam runs the Windows build through Proton,
+open Project Zomboid > Properties > Compatibility and uncheck "Force the use of a specific
+Steam Play compatibility tool" so Steam downloads the native Linux build first.
+Tested on x86-64 Linux (Ubuntu 24.04); Steam Deck and other distributions use the same steps
+but have not been tested yet.
+
+INSTALL (easiest: one line in a terminal)
+Do not run this as root or with sudo (the installer refuses with code 7 so the files stay
+owned by your user and Steam can still update the game).
+1. Quit the game.
+2. Open a terminal.
+3. Paste this line and press Enter:
+   bash -c "`$(curl -fsSL $linuxOneLineUrl)"
+   It downloads the newest package, checks its SHA-256, finds the game through Steam and
+   opens the installer's menu. The menu follows your system language (Chinese or
+   English); press L to switch.
+4. Type 1 and press Enter (install or update patches), then 1 again (client fixes).
+5. When asked for the version, just press Enter: the recommended one is picked.
+6. If it asks about the game's memory limit, press Enter to raise it (see MEMORY below).
+7. When asked to confirm, type Y and press Enter; when it is done, press Enter, then
+   type 0 and Enter to exit.
+8. Start the game from Steam as usual.
+If you only see a line starting with "curl:", the download did not work: check your
+connection and paste the line again. To remove the patches or see the status later,
+paste the same line again.
+
+INSTALL WITH THIS TAR.GZ (without pasting a command)
+Do not run this as root or with sudo (the installer refuses with code 7).
+1. Quit the game.
+2. Extract $tarNameLinux into a new folder:
+   tar -xzf $tarNameLinux
+   Keep all the files together.
+3. In that folder, run:
+   bash Install-Patches.sh
+   The installer finds the game through Steam by itself (set PZ_DIR to the game folder if
+   the game is not in a Steam library, or paste the path when prompted).
+4. Type 1 and press Enter (install or update patches).
+5. Type 1 and press Enter (client fixes).
+6. When asked for the version, just press Enter: the recommended one is picked for your
+   computer (its memory, and whether another mod already replaces game classes).
+7. If it asks about the game's memory limit, press Enter to raise it (see MEMORY below).
+8. When asked to confirm, type Y and press Enter.
+9. When it says it is done, press Enter, then type 0 and Enter to exit.
+10. Start the game from Steam as usual.
+The menus follow your system language (Chinese or English); press L in the main menu to switch.
+
+MEMORY
+The game starts with a 3 GB Java memory limit (-Xmx3072m in ProjectZomboid64.json). On a
+server with many mods that may not be enough: the game gets laggy, and in bad cases it
+closes (OutOfMemoryError in the console). When the limit is lower than recommended for
+your computer, the installer asks whether to raise it: 8 GB on a PC with 32 GB of RAM or more,
+6 GB with 16 GB or more, 4 GB with 12 GB or more (the same values as the macOS version;
+only 8 GB was tested in the real game, on macOS). It is the game's own setting: removing the
+patches keeps it, and a Steam update or "Verify integrity of game files" puts 3 GB back
+(installing again asks again). If you put -Xmx in the game's Steam launch options
+yourself, that value wins over ProjectZomboid64.json.
+To change the limit later (recommended value, your own value in MB, or back to the
+default 3 GB), run the installer and choose 5 in the main menu. It works with or
+without the patches installed and takes effect the next time the game starts.
+
+GAME UPDATES
+You do not have to remove the patches before a game update. Every time the game starts,
+the patches check projectzomboid.jar and switch themselves off when it is not the exact
+version they were built for, so after an update the game simply runs without them. A
+Steam update or "Verify integrity of game files" may also put back the original
+ProjectZomboid64.json, which drops the launch option (the installer's status then says
+"installed but not active"; installing again puts it back). When a package for the new game
+version is out, install it the same way; the old one does not need to be removed first.
+Do not delete the .mdc-patches folder by hand: while ProjectZomboid64.json still has the launch
+option, the game does not start without that file. If that happened, run the installer
+and choose 3 (remove everything), or let Steam verify the game files.
+To remove everything at any time: quit the game, paste the one-line command again (or run
+Install-Patches.sh the same way as above), type 3 and Enter, then Y and Enter.
+
+OTHER MODS THAT REPLACE GAME CLASSES
+Some mods put .class files into the game. Since 42.22 such files make the game throw a
+SecurityException on their own, with or without this package; the installer warns when
+it finds them. When one of them replaces a class this package patches, the installer
+stops with code 7 and changes nothing. Do not delete just the files it lists: that mod's
+other files still need them. To keep that mod, install the compatible version (vehicle
+fixes only); the installer recommends it when another mod is in the way.
+
+SAFETY
+- The installer only works on the exact game version it was built for: it checks the
+  SHA-256 of your projectzomboid.jar and of the patch file before writing them, and the
+  patch file checks projectzomboid.jar again at every game start.
+- It only changes its own files (the .mdc-patches folder), its own launch option in
+  ProjectZomboid64.json and, when you agree, the -Xmx memory limit; the rest of
+  ProjectZomboid64.json stays byte for byte as it was, and removing everything gives back
+  the original file (with the memory limit you chose). Unknown or modified files are never
+  overwritten or deleted. If an install or removal is interrupted, run it again.
+- The one-line command runs install-linux.sh from this project's GitHub release page, so
+  using it means trusting this repository and GitHub. Its SHA-256 check catches broken or
+  mismatched downloads, not a compromised repository. To read the script first, run
+  curl -fsSL $linuxOneLineUrl | less, or use this tar.gz instead.
+- Check your download: compare the SHA-256 of $tarNameLinux with SHA256SUMS.txt on the
+  release page (terminal: sha256sum $tarNameLinux).
+- Source code and technical details: $repoUrl
+
+=====================================================================
+Advanced
+
+Modules
+$modulesEn
+
+Boundaries
+- Manages only our own patches; it never removes other authors' tools.
+- Never run as root or with sudo; the installer refuses with code 7.
+- The installer (mdc-installer.jar) runs with the Java that comes with the game.
+  Command line: bash Install-Patches.sh [menu|status|install|quick|uninstall]
+  [--modules id,...] [--all] [--non-interactive] [--memory-mb N] [--lang zh|en]. The
+  one-line command opens the menu; words after it go to the installer the same way
+  (bash -c "`$(curl ...)" status). Set PZ_DIR to the game folder path when the
+  game is not in a Steam library.
+- Changes ProjectZomboid64.json only by adding or removing its own -javaagent option and,
+  when you agree, the -Xmx value (the option goes first in top-level vmArgs, so this
+  package starts before other agents). Other Java agents (-javaagent, -agentlib,
+  -agentpath) stay, but changing the same class as another agent is not supported: a class
+  that was changed before this package sees it is skipped ([mdc-agent] NOT APPLIED in the
+  console), and changes another agent makes after this package cannot be detected.
+- The console (Zomboid/console.txt) shows [mdc-agent] ARMED when the patches are active
+  and [mdc-agent] DISARMED (with the reason) when they switched themselves off.
+- Never remove patches while the game is running; the installer refuses (code 4).
+- Nothing is uploaded. Profiler captures stay in Zomboid/Lua/MinidoracatDevProfiler/captures/.
+"@
+$instructionsLinuxZh = @"
+Minidoracat Client Patches $PACKAGE_VERSION Linux 版 / PZ $GAME_VERSION
+(English: README-INSTALL.txt)
+
+【這是什麼】
+只改你自己電腦上的遊戲，修三個問題、減輕兩個效能問題。42.22 起遊戲 jar 有簽章，修補改由一個小小的
+Java agent 在遊戲載入時套上：安裝器把 $AGENT_JAR_NAME 放進 projectzomboid/.mdc-patches，
+並在 projectzomboid/ProjectZomboid64.json 頂層 vmArgs 最前面加一條啟動參數（-javaagent:...）。projectzomboid.jar 本身不會被改。
+$fixListZh
+只支援 Linux 原生版：如果 Steam 是用 Proton 跑 Windows 版，請先在「內容 → 相容性」取消勾選強制使用相容性工具，
+等 Steam 下載 Linux 原生版後再安裝。
+在 x86-64 Linux（Ubuntu 24.04）上測試過；Steam Deck 與其他發行版步驟相同，但還沒有實測。
+
+【怎麼安裝（最簡單：在終端機貼一行）】
+不要用 root 或 sudo 執行（安裝器會以 code 7 拒絕，避免檔案變成 root 擁有導致 Steam 無法更新遊戲）。
+1. 結束遊戲。
+2. 打開終端機。
+3. 貼上這一行，按 Enter：
+   bash -c "`$(curl -fsSL $linuxOneLineUrl)"
+   它會下載最新的安裝包、比對 SHA-256、透過 Steam 找到遊戲，再開安裝器的選單。
+   選單跟著系統的語言；按 L 可切換中文／英文。
+4. 輸入 1 按 Enter（安裝或更新修補），再輸入 1 按 Enter（客戶端修復）。
+5. 選版本時直接按 Enter，程式會依你的電腦自動選好。
+6. 問到遊戲記憶體上限時，直接按 Enter 就會調到建議值（見下面【記憶體】）。
+7. 問「確定要安裝嗎？」時，輸入 Y 按 Enter；看到安裝完成後按 Enter，再輸入 0 按 Enter 離開。
+8. 照平常從 Steam 開遊戲。
+只看到一行 curl: 開頭的英文，就是沒下載成功：檢查網路後再貼一次。之後要移除或看狀態，再貼一次同一行就好。
+
+【用這個 tar.gz 安裝（不想貼指令時）】
+不要用 root 或 sudo 執行（安裝器會以 code 7 拒絕）。
+1. 結束遊戲。
+2. 用 tar -xzf $tarNameLinux 解到新資料夾（檔案要放在一起，不要只拉出其中一個）。
+3. 在該資料夾執行：
+   bash Install-Patches.sh
+   程式會自己透過 Steam 找到遊戲；遊戲不在 Steam 資料庫裡時，可以用 PZ_DIR 環境變數指定遊戲資料夾，
+   找不到時也會請你貼上路徑。
+4. 輸入 1 按 Enter（安裝或更新修補）。
+5. 輸入 1 按 Enter（客戶端修復）。
+6. 選版本時直接按 Enter，程式會依你的電腦自動選好。
+7. 問到遊戲記憶體上限時，直接按 Enter 就會調到建議值（見下面【記憶體】）。
+8. 問「確定要安裝嗎？」時，輸入 Y 按 Enter。
+9. 看到安裝完成後按 Enter，再輸入 0 按 Enter 離開。
+10. 照平常從 Steam 開遊戲。
+選單語言跟著系統的語言；主選單按 L 可切換中文／英文。
+
+【記憶體】
+遊戲預設最多只用 3 GB Java 記憶體（ProjectZomboid64.json 的 -Xmx3072m），MOD 多的伺服器可能不夠用：
+不夠時遊戲會變卡，嚴重時閃退（console 出現 OutOfMemoryError）。目前上限低於這台電腦的建議值時，安裝器會問要不要調高：
+記憶體 32 GB 以上建議 8 GB、16 GB 以上建議 6 GB、12 GB 以上建議 4 GB（和 macOS 版相同；只有 8 GB 實測過，而且是在 macOS 版）。
+這是遊戲本身的設定：移除修補時不會改回；Steam 更新或「驗證遊戲檔案的完整性」會回到 3 GB，到時再安裝一次會再問。
+你自己在 Steam 的遊戲啟動選項寫了 -Xmx 的話，以啟動選項為準。
+之後要改上限（建議值、自己輸入 MB 數，或恢復預設 3 GB），執行安裝器、在主選單選 5；有沒有裝修補都能改，下次開遊戲生效。
+
+【遊戲更新】
+遊戲更新前不用先移除修補。每次開遊戲時修補都會比對 projectzomboid.jar，不是建置時那一版就自己停用，遊戲照原版跑。
+Steam 更新或「驗證遊戲檔案的完整性」也可能把 ProjectZomboid64.json 換回原版，啟動參數就跟著不見
+（這時安裝器的狀態會顯示「已安裝但沒有啟用」，再安裝一次就會補回去）。
+等對應新版的修補包發布後，照上面的步驟安裝即可，不用先移除舊的。
+不要自己刪掉 .mdc-patches 資料夾：ProjectZomboid64.json 還有啟動參數時，少了那個檔案遊戲會開不起來。
+已經發生的話，執行安裝器選 3（全部移除），或用 Steam 驗證遊戲檔案的完整性。
+想全部移除時：結束遊戲，再貼一次同一行指令（或照上面用 Install-Patches.sh），
+輸入 3 按 Enter，再輸入 Y 按 Enter 確認。
+
+【和其他替換遊戲 class 的 MOD 一起用】
+有些 MOD 會把 .class 檔放進遊戲裡。42.22 起這類檔案本身就會讓遊戲丟 SecurityException（有沒有裝本包都一樣），
+安裝器看到時會提醒。它替換的 class 正好是本包要修補的時，安裝器會以 code 7 停止，不改任何檔案。
+不要只刪除它列出的檔案，那個 MOD 的其他檔案還需要它們。要保留那個 MOD，就裝相容版（只含車輛的修補）；
+有別的 MOD 擋著時，安裝器會建議你選它。
+
+【安全驗證】
+- 安裝器只接受對應版本的遊戲：寫入前會比對 projectzomboid.jar 與修補檔的 SHA-256；修補檔每次開遊戲也會再比對一次 jar。
+- 只動自己的檔案（.mdc-patches 資料夾）、ProjectZomboid64.json 裡自己那一條啟動參數，以及你同意時的 -Xmx 記憶體上限；
+  ProjectZomboid64.json 其他內容逐位元組保持原樣，全部移除後就是原本的檔案（記憶體上限維持你選的值）。
+  不明或變造的檔案不會被自動覆蓋或刪除。安裝或移除中斷時，再執行一次即可。
+- 一行指令執行的是本專案 GitHub 發布頁上的 install-linux.sh，用它就是信任這個 repo 和 GitHub。
+  它比對 SHA-256 只能擋下載損壞或版本不同步，擋不了 repo 被盜用。想先看內容：curl -fsSL $linuxOneLineUrl | less，或改用這個 tar.gz。
+- 下載後可比對 $tarNameLinux 的 SHA-256 與發布頁的 SHA256SUMS.txt
+  （終端機：sha256sum $tarNameLinux）。
+- 原始碼與技術說明：$repoUrl
+
+=====================================================================
+以下是給開發者與進階使用者的說明，一般玩家不用看。
+
+模組說明
+$modulesZh
+
+安全邊界
+- 只管理自家 patch，不移除其它作者的工具。
+- 不可用 root 或 sudo 執行，安裝器會以代碼 7 拒絕。
+- 安裝器（mdc-installer.jar）用遊戲自帶的 Java 執行。命令列：bash Install-Patches.sh [menu|status|install|quick|uninstall]
+  [--modules id,...] [--all] [--non-interactive] [--memory-mb N] [--lang zh|en]。一行指令會開選單，
+  後面加的參數也會原樣交給安裝器（bash -c "`$(curl ...)" status）。遊戲不在 Steam 資料庫裡時，用 PZ_DIR 指定遊戲資料夾的路徑。
+- 只在 ProjectZomboid64.json 頂層 vmArgs 最前面加或拿掉自己那一條 -javaagent（比其他 agent 先啟動），以及你同意時改 -Xmx 的值；不改遊戲 JAR。
+  其他 Java agent（-javaagent、-agentlib、-agentpath）照樣保留，但不支援和它們修改同一個 class：在本包之前就被改過的 class
+  不換（console 印 [mdc-agent] NOT APPLIED）；別的 agent 在本包之後才改的，本包偵測不到。
+- console（Zomboid/console.txt）印 [mdc-agent] ARMED＝修補已啟用；[mdc-agent] DISARMED（附原因）＝修補自己停用、照原版跑。
+- 遊戲執行中不得移除修補，安裝器會拒絕（代碼 4）。
+
+資料僅保存本機：Zomboid/Lua/MinidoracatDevProfiler/captures/。
+本包不含自動 log 上傳、正式服監控或玩家回報收集。
+"@
+Write-Utf8 "$pkgLinux\README-INSTALL.txt" $instructionsLinuxEn
+Write-Utf8 "$pkgLinux\README-INSTALL.zh-TW.txt" $instructionsLinuxZh
+
+# 端到端：Linux 版面的遊戲（42.22.2 原版 ProjectZomboid64.json＋建置基準 jar）上安裝 → 照啟動器的方式（工作目錄 projectzomboid、
+# 用 json 裡的相對路徑參數）載入 agent 必須 ARMED → 遊戲裡的 MdcPatchRuntime 認得安裝紀錄 → 全部移除後 ProjectZomboid64.json 逐位元組回原樣
+$linuxGameDir = Join-Path $R 'work/linux-layout-game/ProjectZomboid'
+if (Test-Path -LiteralPath (Split-Path $linuxGameDir)) { Remove-Item -LiteralPath (Split-Path $linuxGameDir) -Recurse -Force }
+$linuxRoot = Join-Path $linuxGameDir 'projectzomboid'
+New-Item -ItemType Directory -Path $linuxRoot -Force | Out-Null
+Copy-Item -LiteralPath $JAR -Destination "$linuxRoot\projectzomboid.jar"
+[System.IO.File]::WriteAllBytes("$linuxRoot\ProjectZomboid64", [byte[]]@(0))
+[System.IO.File]::WriteAllBytes("$linuxRoot\pzexe.jar", [byte[]]@(0))
+$vanillaLinuxJson = "$R\patcher\tests-installer-java\ProjectZomboid64.json.42.22.2-linux"
+Copy-Item -LiteralPath $vanillaLinuxJson -Destination "$linuxRoot\ProjectZomboid64.json"
+& $JAVA -jar $macInstallerJar install --non-interactive --lang en --game-dir $linuxRoot --package-dir $pkgLinux --modules 'profiler,client-fixes-standard'
+Assert-Ok 'linux installer install (e2e)'
+$linuxJsonObj = Get-Content -LiteralPath "$linuxRoot\ProjectZomboid64.json" -Raw | ConvertFrom-Json
+$linuxVmArgs = @($linuxJsonObj.vmArgs)
+$linuxAgentOptions = @($linuxVmArgs | Where-Object { $_ -like '-javaagent:*' })
+$expectedLinuxArg = "-javaagent:.mdc-patches/$AGENT_JAR_NAME=modules=$($e2eModules -join ',')"
+if ($linuxAgentOptions.Count -ne 1 -or $linuxVmArgs.Count -eq 0 -or $linuxVmArgs[0] -ne $expectedLinuxArg) {
+    throw "Linux 安裝器寫的啟動參數不對：$($linuxVmArgs -join ' | ')"
+}
+$mergedLinux = Join-Path $DIST 'agentcheck-linux-layout.txt'
+Write-Utf8 $mergedLinux (($mergedLines -join "`n") + "`n")
+Push-Location -LiteralPath $linuxRoot
+try { & $JAVA -Xverify:all $linuxVmArgs[0] -cp "$AGENT_CHECK;projectzomboid.jar" AgentLoadCheck $mergedLinux armed }
+finally { Pop-Location }
+Assert-Ok 'AgentLoadCheck armed (linux layout, relative -javaagent)'
+& $JAVA -cp "$OUT;$DIST\checks\profiler;$TJ" zombie.mdc.MdcStateAcceptCheck $linuxRoot "$linuxRoot\.mdc-patches\$AGENT_JAR_NAME" ($e2eModules -join ',')
+Assert-Ok 'MdcStateAcceptCheck (linux layout)'
+& $JAVA -jar $macInstallerJar uninstall --non-interactive --all --lang en --game-dir $linuxRoot --package-dir $pkgLinux
+Assert-Ok 'linux installer uninstall (e2e)'
+if ((Get-FileHash -LiteralPath "$linuxRoot\ProjectZomboid64.json").Hash -ne (Get-FileHash -LiteralPath $vanillaLinuxJson).Hash -or (Test-Path -LiteralPath "$linuxRoot\.mdc-patches")) {
+    throw 'Linux 全部移除後 ProjectZomboid64.json 沒有回到原檔，或 .mdc-patches 還在'
+}
+Write-Host 'Linux 端到端 OK：安裝 → 相對路徑 -javaagent ARMED → runtime 認得安裝紀錄 → 移除後 ProjectZomboid64.json 逐位元組相同'
+
 Write-Host '[8/8] 打包（不發布、不安裝）'
 $outDir = Join-Path $R 'output'
 New-Item -ItemType Directory -Path $outDir -Force | Out-Null
@@ -1111,8 +1402,26 @@ Assert-Ok 'bash -n install-mac.sh'
 Assert-Ok 'command-test.sh'
 $zipMac = Join-Path $outDir $zipNameMac
 Copy-Item -LiteralPath $zipMacDist, $bootstrapDist -Destination $outDir -Force
+# Linux 一行指令（install-linux.sh）和它要下載的 tar.gz 出自同一次建置：先放在 $DIST、測過才複製到 output
+$tarLinuxDist = Join-Path $DIST $tarNameLinux
+if (Test-Path -LiteralPath $tarLinuxDist) { Remove-Item -LiteralPath $tarLinuxDist -Force }
+& $BASH -c 'set -o pipefail; cd "$1" && tar --sort=name --mtime="2000-01-01 00:00:00Z" --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX -cf - . | gzip -n > "$2"' _ $pkgLinux.Replace('\', '/') $tarLinuxDist.Replace('\', '/')
+Assert-Ok 'tar.gz Linux'
+$tarLinuxSha = (Get-FileHash -LiteralPath $tarLinuxDist -Algorithm SHA256).Hash.ToLowerInvariant()
+$bootLinux = [System.IO.File]::ReadAllText("$R\deploy-client\linux\install-online.sh").Replace('@PACKAGE_VERSION@', $PACKAGE_VERSION).Replace('@ZIP_NAME@', $tarNameLinux).Replace('@ZIP_SHA256@', $tarLinuxSha).Replace('@GAME_VERSION@', $GAME_VERSION)
+if ($bootLinux -match '@[A-Z0-9_]+@' -or $bootLinux.Contains("`r") -or $tarLinuxSha -notmatch '^[0-9a-f]{64}$') { throw 'install-linux.sh：佔位符沒填完、有 CR，或 tar.gz 的 SHA 格式不對' }
+$bootLinuxDist = Join-Path $DIST 'install-linux.sh'
+Write-Utf8 $bootLinuxDist $bootLinux
+& $BASH -n $bootLinuxDist
+Assert-Ok 'bash -n install-linux.sh'
+& $BASH "$R\patcher\tests-installer-java\linux-test.sh" (Join-Path $R 'work/lt').Replace('\', '/') $pkgLinux.Replace('\', '/') $bootLinuxDist.Replace('\', '/') $tarLinuxDist.Replace('\', '/')
+Assert-Ok 'linux-test.sh'
+$tarLinux = Join-Path $outDir $tarNameLinux
+Copy-Item -LiteralPath $tarLinuxDist, $bootLinuxDist -Destination $outDir -Force
 Write-Host "完成：$zip"
 Write-Host "完成：$zipMac"
+Write-Host "完成：$tarLinux"
 Write-Host "完成：$(Join-Path $outDir 'install-mac.sh')（zip SHA256 $zipMacSha）"
+Write-Host "完成：$(Join-Path $outDir 'install-linux.sh')（tar.gz SHA256 $tarLinuxSha）"
 Write-Host "完成：$(Join-Path $outDir 'install-windows.ps1')（zip SHA256 $zipSha）"
-Write-Host "未壓縮套件：$pkg、$pkgMac"
+Write-Host "未壓縮套件：$pkg、$pkgMac、$pkgLinux"

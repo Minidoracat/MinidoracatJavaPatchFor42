@@ -82,8 +82,33 @@ public final class PatchInstallerTest {
             </dict>
             </plist>
             """;
-    // synthetic：以本機 Windows 版 ProjectZomboid64.json 改 LF、library path 改 linux64/；拿到真 Linux 檔後會換掉
-    static final String VANILLA_JSON = """
+    // 42.22.2 Linux depot 108603（manifest 7642676132386718371）的 projectzomboid/ProjectZomboid64.json 原樣：CRLF、tab 縮排、
+    // 結尾有換行（和 ProjectZomboid64.json.42.22.2-linux 逐位元組相同）
+    static final String LINUX_JSON = """
+            {
+            \t"mainClass": "zombie/gameStates/MainScreenState",
+            \t"classpath": [
+            \t\t".",
+            \t\t"projectzomboid.jar"
+            \t],
+            \t"vmArgs": [
+            \t\t"-Djava.awt.headless=true",
+            \t\t"--enable-native-access=ALL-UNNAMED",
+            \t\t"--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED",
+            \t\t"-Xmx3072m",
+            \t\t"-Dzomboid.steam=1",
+            \t\t"-Dzomboid.znetlog=1",
+            \t\t"-Djava.library.path=natives/",
+            \t\t"-Djava.security.egd=file:/dev/./urandom",
+            \t\t"-XX:+UseZGC",
+            \t\t"-XX:-OmitStackTraceInFastThrow"
+            \t]
+            }
+            """.replace("\n", "\r\n");
+    // 同一份的 LF 版：要改寫內容的 Linux 案例以它為底
+    static final String VANILLA_JSON = LINUX_JSON.replace("\r\n", "\n");
+    // synthetic：真 Linux 檔沒有平台區段，這份照 Windows 版加一個 windows 區段，測巢狀 vmArgs（-XX:+UseZGC 只在巢狀區段）
+    static final String NESTED_JSON = """
             {
             \t"mainClass": "zombie/gameStates/MainScreenState",
             \t"classpath": [
@@ -155,9 +180,9 @@ public final class PatchInstallerTest {
         return new Layout() {
             @Override public String name() { return "Linux"; }
             @Override public String argFlag() { return "--game-dir"; }
-            @Override public String vanilla() { return VANILLA_JSON; }
+            @Override public String vanilla() { return LINUX_JSON; }
             @Override public String unreadable() { return "{bad"; }
-            @Override public String line(String opt) { return "\t\t\"" + opt + "\",\n"; }
+            @Override public String line(String opt) { return "\t\t\"" + opt + "\",\r\n"; }
             @Override public String configFileName() { return "ProjectZomboid64.json"; }
             @Override public String optionsName() { return "vmArgs"; }
             @Override public String machineEn() { return "computer"; }
@@ -171,7 +196,7 @@ public final class PatchInstallerTest {
                 Path cfg = r.resolve("ProjectZomboid64.json");
                 Files.createDirectories(r);
                 Files.write(r.resolve("ProjectZomboid64"), new byte[] {1});
-                Files.writeString(cfg, VANILLA_JSON);
+                Files.writeString(cfg, LINUX_JSON);
                 return new LayoutPaths(r, game, r, cfg);
             }
         };
@@ -624,11 +649,12 @@ public final class PatchInstallerTest {
         eq(Files.readString(config), l.vanilla().replace(l.line("-Xmx3072m"), l.line("-javaagent:/opt/other.jar") + l.line("-Xmx3072m")),
                 "uninstall keeps the other agent and drops ours");
 
-        // CRLF、空白縮排、BOM：往返逐位元組
-        for (String variant : List.of("crlf", "spaces", "bom")) {
+        // CRLF、LF、空白縮排、BOM：往返逐位元組
+        for (String variant : List.of("crlf", "lf", "spaces", "bom")) {
             fresh();
             byte[] orig = switch (variant) {
-                case "crlf" -> l.vanilla().replace("\n", "\r\n").getBytes(StandardCharsets.UTF_8);
+                case "crlf" -> l.vanilla().replace("\r\n", "\n").replace("\n", "\r\n").getBytes(StandardCharsets.UTF_8);
+                case "lf" -> l.vanilla().replace("\r\n", "\n").getBytes(StandardCharsets.UTF_8);
                 case "spaces" -> l.vanilla().replace("\t", "    ").getBytes(StandardCharsets.UTF_8);
                 default -> concat(new byte[] {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF}, l.vanilla().getBytes(StandardCharsets.UTF_8));
             };
@@ -1117,7 +1143,7 @@ public final class PatchInstallerTest {
 
         // 巢狀區段有 -Xmx → 安裝不問、--memory-mb 回 7、主選單 [5] 說明原因
         fresh();
-        String nestedXmx = VANILLA_JSON.replace("\"-XX:+UseZGC\"", "\"-Xmx4096m\"");
+        String nestedXmx = NESTED_JSON.replace("\"-XX:+UseZGC\"", "\"-Xmx4096m\"");
         Files.writeString(config, nestedXmx);
         expectIn(0, "Y\n", "quick", "--ram-gb", "32");
         eq(out.contains("Raise it?"), false, "no memory question when nested -Xmx exists");
@@ -1133,7 +1159,7 @@ public final class PatchInstallerTest {
 
         // 巢狀區段有 -javaagent → install 與 status 都提示其他 Java agent
         fresh();
-        Files.writeString(config, VANILLA_JSON.replace("\"-XX:+UseZGC\"", "\"-javaagent:/opt/nested.jar\""));
+        Files.writeString(config, NESTED_JSON.replace("\"-XX:+UseZGC\"", "\"-javaagent:/opt/nested.jar\""));
         expect(0, "install", "--non-interactive", "--modules", STD);
         has("other Java agents");
         has("/opt/nested.jar");
@@ -1143,7 +1169,7 @@ public final class PatchInstallerTest {
 
         // 巢狀區段有 -Xms → 擋調低於它，並允許等於它
         fresh();
-        String nestedXms = VANILLA_JSON.replace("\"-Xmx3072m\"", "\"-Xmx8192m\"").replace("\"-XX:+UseZGC\"", "\"-Xms4096m\"");
+        String nestedXms = NESTED_JSON.replace("\"-Xmx3072m\"", "\"-Xmx8192m\"").replace("\"-XX:+UseZGC\"", "\"-Xms4096m\"");
         Files.writeString(config, nestedXms);
         expect(7, "install", "--non-interactive", "--modules", STD, "--memory-mb", "3072");
         has("-Xms4096m");
@@ -1157,13 +1183,14 @@ public final class PatchInstallerTest {
 
         // 巢狀區段有 -Xms 大於建議值 → 安裝時不問（調了也開不起來）
         fresh();
-        Files.writeString(config, VANILLA_JSON.replace("\"-XX:+UseZGC\"", "\"-Xms8g\""));
+        Files.writeString(config, NESTED_JSON.replace("\"-XX:+UseZGC\"", "\"-Xms8g\""));
         expectIn(0, "Y\n", "quick", "--ram-gb", "16");
         eq(out.contains("Raise it?"), false, "no memory question when nested -Xms is larger than the recommendation");
         eq(xmx(), "-Xmx3072m", "top-level -Xmx kept with nested -Xms8g");
 
         // 巢狀區段有自家那一條 → 安裝、移除都 7，jar／json 不動；status 提示
         fresh();
+        Files.writeString(config, NESTED_JSON);
         expect(0, "install", "--non-interactive", "--modules", STD);
         String nestedOurs = Files.readString(config).replace("\"-XX:+UseZGC\"", "\"" + PatchInstaller.agentArg(List.of("core", STD)) + "\"");
         Files.writeString(config, nestedOurs);
@@ -1176,7 +1203,7 @@ public final class PatchInstallerTest {
         expect(0, "status");
         has("another section");
         fresh();
-        Files.writeString(config, VANILLA_JSON.replace("\"-XX:+UseZGC\"", "\"" + PatchInstaller.agentArg(List.of("core", STD)) + "\""));
+        Files.writeString(config, NESTED_JSON.replace("\"-XX:+UseZGC\"", "\"" + PatchInstaller.agentArg(List.of("core", STD)) + "\""));
         expect(7, "install", "--non-interactive", "--modules", STD);
 
         // 不可編輯的 json 把 key 與 jar 名寫成 \\u 跳脫：原文找不到 jar 名，解碼後仍是自家參數 → 全部移除 7、jar 保留
@@ -1222,7 +1249,8 @@ public final class PatchInstallerTest {
                 }
                 """.formatted(jarSha, agentSha);
         Files.writeString(dir.resolve("state.json"), manualState);
-        String manualJson = VANILLA_JSON.replace("\n\t\"vmArgs\": [\n", "\n\t\"vmArgs\": [\n\t\t\"-javaagent:.mdc-patches/MinidoracatClientPatches.jar=modules=core,client-fixes-standard\",\n");
+        // 照 docs/client.md#linux：在頂層 vmArgs 最前面另起一行（真檔是 CRLF，手動加的那行跟著用 CRLF）
+        String manualJson = LINUX_JSON.replace("\r\n\t\"vmArgs\": [\r\n", "\r\n\t\"vmArgs\": [\r\n\t\t\"-javaagent:.mdc-patches/MinidoracatClientPatches.jar=modules=core,client-fixes-standard\",\r\n");
         Files.writeString(config, manualJson);
 
         expect(0, "status");

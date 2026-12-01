@@ -157,6 +157,6 @@ Updating: for a new package version, quit the game, download and verify the new 
 
 Uninstalling: quit the game and remove the added launcher line **first**, then remove the two files you copied into `.mdc-patches`. A Steam update or file verification can reset `ProjectZomboid64.json`; check `projectzomboid.jar` against `manifest.json` again before re-enabling the patch.
 
-Build the package yourself with `build-client.ps1` (it also needs MinGW-w64 gcc, for the small agent loader DLL, and Git for Windows' bash, to test the macOS launcher script); installer tests:
+Build the package yourself with `build-client.ps1` (it also needs MinGW-w64 gcc, for the small agent loader DLL, and Git for Windows' bash, to test the macOS and Linux launcher scripts and to pack the Linux tar.gz); installer tests:
 `powershell -NoProfile -ExecutionPolicy Bypass -File patcher/tests-client-installer/Run-InstallerTests.ps1`
 (do not run them while a Project Zomboid JVM is running).

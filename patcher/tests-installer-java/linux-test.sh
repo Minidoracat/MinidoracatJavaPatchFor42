@@ -120,7 +120,7 @@ make_native() { # $1: ProjectZomboid/projectzomboid 路徑, $2: jre 狀態 (ok|b
         if [ "$jre" = "bad" ]; then
             printf '#!/bin/bash\nexit 1\n' > "$j"
         else
-            printf '#!/bin/bash\n[ "$1" = -version ] && exit 0\nprintf "%%s\\n" "$0" "$@" > "$ARGS_OUT"\nexit ${FAKE_JAVA_EXIT:-0}\n' > "$j"
+            printf '#!/bin/bash\n[ "$1" = -version ] && exit 0\nprintf "%%s\\n" "$0" "$@" > "$ARGS_OUT"\nprintf "%%s\\n" "${LC_ALL-}" > "$ARGS_OUT.lc"\nexit ${FAKE_JAVA_EXIT:-0}\n' > "$j"
         fi
         chmod +x "$j"
     fi
@@ -136,7 +136,7 @@ run_launch() { # $1: 預期退出碼, $2: HOME, 其餘參數給 Install-Patches.
     local home="$2"
     shift 2
     rm -f "$ARGS_OUT"
-    HOME="$home" LC_ALL= LC_MESSAGES= LANG= LANGUAGE= \
+    HOME="$home" LC_ALL='' LC_MESSAGES='' LANG='' LANGUAGE='' \
         bash "$P/Install-Patches.sh" "$@" > "$W/out.txt" 2>&1
     local got=$?
     if [ "$got" = "$want" ]; then
@@ -352,13 +352,13 @@ P_NOJAR="$W/pkg-nojar"
 mkdir -p "$P_NOJAR"
 cp "$P/Install-Patches.sh" "$P_NOJAR/"
 rm -f "$ARGS_OUT"
-HOME="$H1" LC_ALL= LC_MESSAGES= LANG=en_US.UTF-8 LANGUAGE= \
+HOME="$H1" LC_ALL='' LC_MESSAGES='' LANG=en_US.UTF-8 LANGUAGE='' \
     bash "$P_NOJAR/Install-Patches.sh" status > "$W/out.txt" 2>&1 < /dev/null
 [ $? -eq 6 ] && pass_check || fail "missing-jar en should exit 6"
 assert_no_java
 assert_grep "mdc-installer.jar is missing" "$W/out.txt" "missing-jar English message missing"
 
-HOME="$H1" LC_ALL= LC_MESSAGES= LANG=zh_TW.UTF-8 LANGUAGE= \
+HOME="$H1" LC_ALL='' LC_MESSAGES='' LANG=zh_TW.UTF-8 LANGUAGE='' \
     bash "$P_NOJAR/Install-Patches.sh" status > "$W/out.txt" 2>&1 < /dev/null
 [ $? -eq 6 ] && pass_check || fail "missing-jar zh should exit 6"
 assert_grep "找不到 mdc-installer.jar" "$W/out.txt" "missing-jar Chinese message missing"
@@ -370,7 +370,7 @@ mkdir -p "$ROOTBIN"
 printf '#!/bin/bash\n[ "$1" = "-u" ] && echo 0 || echo 0\n' > "$ROOTBIN/id"
 chmod +x "$ROOTBIN/id"
 rm -f "$ARGS_OUT"
-HOME="$H1" PATH="$ROOTBIN:$COREBIN" LC_ALL= LC_MESSAGES= LANG=en_US.UTF-8 LANGUAGE= \
+HOME="$H1" PATH="$ROOTBIN:$COREBIN" LC_ALL='' LC_MESSAGES='' LANG=en_US.UTF-8 LANGUAGE='' \
     bash "$P/Install-Patches.sh" status > "$W/out.txt" 2>&1 < /dev/null
 GOT_ROOT=$?
 [ "$GOT_ROOT" -eq 7 ] && pass_check || fail "root check should exit 7, got $GOT_ROOT"
@@ -380,7 +380,7 @@ assert_grep "root or with sudo" "$W/out.txt" "root rejection message missing"
 # 14) ram-gb 正整數 + 15) args-passthrough
 begin_case "ram-gb-and-args-passthrough"
 rm -f "$ARGS_OUT"
-HOME="$H1" LC_ALL= LC_MESSAGES= LANG=en_US.UTF-8 LANGUAGE= \
+HOME="$H1" LC_ALL='' LC_MESSAGES='' LANG=en_US.UTF-8 LANGUAGE='' \
     bash "$P/Install-Patches.sh" install --non-interactive --modules "core,client-fixes-standard" --memory-mb 6144 > "$W/out.txt" 2>&1 < /dev/null
 [ $? -eq 0 ] && pass_check || fail "args-passthrough exit != 0"
 RAM_PASS="$(sed -n '9p' "$ARGS_OUT")"
@@ -391,7 +391,7 @@ esac
 expect_args -jar "$P/mdc-installer.jar" --game-dir "$G1" --package-dir "$P" --ram-gb "$RAM_PASS" --lang en install --non-interactive --modules "core,client-fixes-standard" --memory-mb 6144
 
 rm -f "$ARGS_OUT"
-FAKE_JAVA_EXIT=7 HOME="$H1" LC_ALL= LC_MESSAGES= LANG=en_US.UTF-8 LANGUAGE= \
+FAKE_JAVA_EXIT=7 HOME="$H1" LC_ALL='' LC_MESSAGES='' LANG=en_US.UTF-8 LANGUAGE='' \
     bash "$P/Install-Patches.sh" quick > "$W/out.txt" 2>&1 < /dev/null
 [ $? -eq 7 ] && pass_check || fail "installer exit code 7 not propagated"
 
@@ -400,7 +400,7 @@ begin_case "lang-matrix"
 check_lang_matrix() {
     local lc_all="$1" lc_msg="$2" lang="$3" language="$4"
     shift 4
-    rm -f "$ARGS_OUT"
+    rm -f "$ARGS_OUT" "$ARGS_OUT.lc"
     HOME="$H1" LC_ALL="$lc_all" LC_MESSAGES="$lc_msg" LANG="$lang" LANGUAGE="$language" \
         bash "$P/Install-Patches.sh" "$@" > "$W/out.txt" 2>&1 < /dev/null
     local got=$?
@@ -428,6 +428,11 @@ check_lang_matrix "C" "" "" "zh_TW:en" status --lang auto
 expect_args -jar "$P/mdc-installer.jar" --game-dir "$G1" --package-dir "$P" --ram-gb "$RAM" status --lang zh
 check_lang_matrix "" "" "en_US.UTF-8" "" --lang auto status
 expect_args -jar "$P/mdc-installer.jar" --game-dir "$G1" --package-dir "$P" --ram-gb "$RAM" --lang en status
+# 16g: 字元集不是 UTF-8 時 Java 拿到 LC_ALL=C.UTF-8（C／POSIX 下非 ASCII 的遊戲路徑會讓 Java 丟 InvalidPathException）；已是 UTF-8 就不動
+check_lang_matrix "C" "" "" "" status
+[ "$(cat "$ARGS_OUT.lc" 2> /dev/null)" = "C.UTF-8" ] && pass_check || fail "LC_ALL for java under C: '$(cat "$ARGS_OUT.lc" 2> /dev/null)'"
+check_lang_matrix "" "" "en_US.UTF-8" "" status
+[ -f "$ARGS_OUT.lc" ] && [ -z "$(cat "$ARGS_OUT.lc")" ] && pass_check || fail "LC_ALL for java under en_US.UTF-8 should stay unset"
 
 # ------------------------------------------------------------------ bootstrap 段
 FB_CURL="$W/fb-curl"
@@ -467,7 +472,7 @@ boot_run() { # $1: 預期退出碼 (any=不檢查), $2: PATH, $3: LANG, $4: LC_A
     local want="$1" pth="$2" lg="$3" lca="$4" lgs="$5"
     shift 5
     rm -f "$ARGS_OUT" "$CURL_OUT" "$WGET_OUT"
-    HOME="$H1" PZ_DIR="$OTHER_PARENT" PATH="$pth" LC_ALL="$lca" LC_MESSAGES= LANG="$lg" LANGUAGE="$lgs" \
+    HOME="$H1" PZ_DIR="$OTHER_PARENT" PATH="$pth" LC_ALL="$lca" LC_MESSAGES='' LANG="$lg" LANGUAGE="$lgs" \
         bash "$@" > "$W/out.txt" 2>&1 < /dev/null
     local got=$?
     if [ "$want" = any ] || [ "$got" = "$want" ]; then

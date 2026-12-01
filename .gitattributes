@@ -6,3 +6,4 @@
 *.md text
 *.command text eol=lf
 patcher/tests-installer-java/Info.plist.* -text
+patcher/tests-installer-java/ProjectZomboid64.json.* -text
