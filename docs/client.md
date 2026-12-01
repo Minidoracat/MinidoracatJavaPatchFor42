@@ -34,6 +34,8 @@ irm https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/dow
 | `client-fixes-compat` | 只含車輛修正（車輛動畫加速、開車瞬移三項、車被推到地板下、沒熄火下車走遠後車門打不開），給 PZ_Optimization 這類替換其他 class 的 MOD 一起用；與其他版本互斥 |
 | `profiler` | 給模組開發者的 DevProfiler（Java → Lua 呼叫計時、CSV／JFR 匯出）；介面是另一個 mod `MinidoracatDevProfilerFor42` |
 
+<a id="mods-that-replace-game-classes"></a>
+
 **和替換遊戲 class 的 MOD 一起用。** 有些 MOD 會替換遊戲的 class：把 `.class` 檔放進遊戲資料夾，或像 PZ_Optimization 在 42.22 起改用 Java agent（啟動參數 `-javaagent:pzopt/agent/pzopt-agent.jar`，換掉 `pzopt/overrides/` 底下的 class）。它替換了本包要修補的 class 時，本包對那個 class 的修補不會生效，安裝器會以 code 7 停止、不改任何檔案。不要只刪除它列出的檔案：那個 MOD 的其他檔案還需要它們，刪掉後遊戲會在進服時直接關閉（[issue #1](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/1)）。二選一：保留那個 MOD、改裝 `client-fixes-compat`（安裝器會建議），或用那個 MOD 自己的卸載器把它移除（PZ_Optimization：遊戲資料夾裡的 `Uninstall-PZ-Optimization.cmd`）後裝完整版。相容版和 PZ_Optimization 的 agent 可以一起用，兩邊的安裝器都把自己排在最前面，誰排前面都可以（0.3.8 起；用 PZ_Optimization revision 3d39148846 在 Java 載入層實測兩種順序，本包排前面的順序另在單機實機跑過）。0.3.7 以前的本包排在它前面時，會讓它整個以原版執行（它的 `agent.log` 寫 `already loaded … zombie.ai.State … the game runs stock`），請更新到 0.3.8。先裝完整版、之後才裝 PZ_Optimization 時，本包會整包不啟用、照原版跑，安裝器的狀態查詢會提醒改裝相容版。PZ_Optimization 的「Warm-start cache (Java AOT)」選項開著時，遊戲從它的快取載入 class，安裝器會拒絕安裝；先關掉它（下次啟動才生效，所以關掉後要再開一次遊戲到主選單、再關閉）。另外，42.22 起和官方 class 同 package 的 `.class` 檔本身就會讓 Java 丟 `SecurityException`（安裝器看到會提醒），為 42.21 做的這類 MOD 要等作者更新。
 
 **Windows 智慧型應用程式控制。** 修補靠一個沒有程式碼簽章的小 DLL（`mdc-agent-loader.dll`）載入。Windows 11 的智慧型應用程式控制在強制模式的電腦上，Windows 會擋下它，遊戲完全開不起來（在一台這樣的電腦上用 0.3.1 實測）。0.3.2 起安裝器會先檢查，遇到就以代碼 11 停止、不變更任何檔案；評估模式照常安裝並警告。安裝後它才轉成強制模式、遊戲開不起來時，再貼一次一行指令選 `3`，或執行 `Uninstall-Patches.bat` 全部移除。我們不會要你去改那個 Windows 設定。
@@ -51,5 +53,33 @@ irm https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/dow
 不想貼指令：下載 `-macOS.zip`（可用 `shasum -a 256` 比對），雙擊解壓縮，打開「終端機」，輸入 `bash `（後面有一個空格），把解壓出來的 `Install-Patches.command` 拖進視窗再按 Return；之後的選單和 Windows 版相同。直接雙擊 `Install-Patches.command` 不行，macOS 會擋下沒有經過公證的腳本。
 
 安裝器用遊戲自帶的 Java 執行，會透過 Steam 找到 `Project Zomboid.app`（找不到時請你拖進視窗，也可以用 `PZ_APP` 指定），把同一個 `MinidoracatClientPatches.jar` 放進 `Project Zomboid.app/Contents/Java/.mdc-patches`，並在 `Project Zomboid.app/Contents/Info.plist` 的 `JVMOptions` 加一條 `-javaagent:` 啟動參數。Mac 的啟動器可以直接載入 Java agent，所以不需要載入器 DLL。遊戲預設最多只用 3 GB Java 記憶體（`-Xmx3072m`），MOD 多的伺服器不夠用，連線幾分鐘後會以 `OutOfMemoryError` 閃退；上限低於這台 Mac 的建議值時（記憶體 32 GB 以上建議 8 GB、16 GB 以上 6 GB、12 GB 以上 4 GB；只有 8 GB 在遊戲裡實測過），安裝器會問要不要調高。除了記憶體上限，`Info.plist` 只會多那一行啟動參數，全部移除（選單 `3`）後逐位元組回到原本的檔案；調高過的記憶體上限是遊戲本身的設定，移除時不會改回。Steam 更新或「驗證遊戲檔案的完整性」可能把 `Info.plist` 換回原版（記憶體也回到 3 GB），這時狀態會顯示「已安裝但沒有啟用」，再安裝一次就會恢復，也會再問一次記憶體。在 Apple 晶片的 Mac 上測試過（原生，以及用 Rosetta 2 跑 Intel（x86_64）版）；還沒有在 Intel Mac 上實測。
+
+<a id="linux"></a>
+
+**Linux 原生 Steam 客戶端（手動安裝）。** Linux 沒有安裝程式；原生 Linux Steam 啟動器可以直接載入 `-macOS.zip` 發布包裡的 Java agent（已在 x86-64 Linux 上以 0.3.8 和 Project Zomboid 42.22.2 測試）。開始前請先結束遊戲。
+
+1. 從[最新版本](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest)下載 `MinidoracatClientPatches-<遊戲版本>-<包版本>-macOS.zip` 和 `SHA256SUMS.txt`。執行 `sha256sum MinidoracatClientPatches-<遊戲版本>-<包版本>-macOS.zip`，與 `SHA256SUMS.txt` 中這個 ZIP 的值比對，相符後解壓縮。確認遊戲版本與修補包對應：在 Steam 選「管理 → 瀏覽本機檔案」，開啟含有 `ProjectZomboid64.json` 的小寫 `projectzomboid` 資料夾，在那裡執行 `sha256sum projectzomboid.jar`，並與解壓縮資料夾裡 `jq -r .jarSha256 manifest.json` 的結果比對，兩者相符才繼續。
+2. 在解壓縮的資料夾內，用 `jq` 依照要載入的模組產生安裝紀錄。記憶體少於 32 GB 時，請將下方指令和啟動參數中的 `client-fixes-standard` **都改成** `client-fixes-lowmem`。只需要車輛修補，或有裝 PZ_Optimization 及其他替換遊戲 class 的 MOD 時，兩處都改用 `client-fixes-compat`；手動安裝會略過安裝器的衝突檢查，和 PZ_Optimization 一起裝標準版會有 10 個 class 沒有套用到修補，主選單會顯示 `CHECK FAILED`（見[和替換遊戲 class 的 MOD 一起用](#mods-that-replace-game-classes)）。
+
+   ```sh
+   jq -e --arg variant client-fixes-standard '{
+     schemaVersion, packageVersion, jarSha256,
+     agent: {path: ".mdc-patches/MinidoracatClientPatches.jar", sha256: .agent.sha256},
+     modules: [.modules[] | select(.id == "core" or .id == $variant) | {id, name, version, requires}]
+   } | select(.schemaVersion == 2 and (.modules | length) == 2)' manifest.json > state.json
+   ```
+
+3. 指令成功後，在小寫的 `projectzomboid` 資料夾內建立 `.mdc-patches`，將 `MinidoracatClientPatches.jar` 和剛產生的 `state.json` 複製進去。
+4. 備份 `ProjectZomboid64.json`。在最外層的 `"vmArgs"` 陣列中，緊接著開頭的 `[` 加入以下這行，排在原有參數之前：
+
+   ```json
+   "-javaagent:.mdc-patches/MinidoracatClientPatches.jar=modules=core,client-fixes-standard",
+   ```
+
+從 Steam 啟動遊戲。主選單的狀態框應列出 `core` 和所選的客戶端修補。也可以在 `~/Zomboid/console.txt` 找到含有 `compatible=true` 的 `[MinidoracatPatches]` 訊息，以及兩行 `installed=`。若 agent 顯示 `ARMED`，主選單卻出現 `CHECK FAILED`，狀態框下一行會指出原因。
+
+更新：換新的修補包版本時，結束遊戲，下載並驗證新壓縮檔（步驟 1），再替換 `MinidoracatClientPatches.jar` 並從新的 `manifest.json` 重新產生 `state.json`（步驟 2 和 3；只換新 jar 而沿用舊 `state.json` 會以 `patch file mismatch` 失敗）。狀態框錯誤訊息提到的「`use the patch manager`」，在手動安裝就是重做步驟 2 和 3。遊戲更新後修補會自動停用，直到對應新版的修補包發布為止。
+
+移除：結束遊戲，**先移除剛加入的啟動參數**，再刪除複製到 `.mdc-patches` 的兩個檔案。Steam 更新或「驗證遊戲檔案的完整性」可能會還原 `ProjectZomboid64.json`；重新啟用前請再次比對 `projectzomboid.jar` 與 `manifest.json` 的雜湊值。
 
 也可以用 `build-client.ps1` 自行建置（另外需要 MinGW-w64 gcc，用來編譯小小的 agent 載入器 DLL；以及 Git for Windows 的 bash，用來測 macOS 的啟動腳本）。安裝器測試：`powershell -NoProfile -ExecutionPolicy Bypass -File patcher/tests-client-installer/Run-InstallerTests.ps1`（Project Zomboid 的 JVM 執行中不要跑）。
