@@ -1148,8 +1148,9 @@ your computer, the installer asks whether to raise it: 8 GB on a PC with 32 GB o
 6 GB with 16 GB or more, 4 GB with 12 GB or more (the same values as the macOS version;
 only 8 GB was tested in the real game, on macOS). It is the game's own setting: removing the
 patches keeps it, and a Steam update or "Verify integrity of game files" puts 3 GB back
-(installing again asks again). If you put -Xmx in the game's Steam launch options
-yourself, that value wins over ProjectZomboid64.json.
+(installing again asks again). Unlike on Windows, an -Xmx in the game's Steam launch options
+does not change the limit on Linux (the game treats it as an unknown game option); only
+ProjectZomboid64.json counts.
 To change the limit later (recommended value, your own value in MB, or back to the
 default 3 GB), run the installer and choose 5 in the main menu. It works with or
 without the patches installed and takes effect the next time the game starts.
@@ -1272,7 +1273,7 @@ $fixListZh
 不夠時遊戲會變卡，嚴重時閃退（console 出現 OutOfMemoryError）。目前上限低於這台電腦的建議值時，安裝器會問要不要調高：
 記憶體 32 GB 以上建議 8 GB、16 GB 以上建議 6 GB、12 GB 以上建議 4 GB（和 macOS 版相同；只有 8 GB 實測過，而且是在 macOS 版）。
 這是遊戲本身的設定：移除修補時不會改回；Steam 更新或「驗證遊戲檔案的完整性」會回到 3 GB，到時再安裝一次會再問。
-你自己在 Steam 的遊戲啟動選項寫了 -Xmx 的話，以啟動選項為準。
+和 Windows 不同，Linux 版在 Steam 啟動選項寫 -Xmx 不會改到上限（遊戲把它當成不認得的遊戲參數），只有 ProjectZomboid64.json 算數。
 之後要改上限（建議值、自己輸入 MB 數，或恢復預設 3 GB），執行安裝器、在主選單選 5；有沒有裝修補都能改，下次開遊戲生效。
 
 【遊戲更新】
