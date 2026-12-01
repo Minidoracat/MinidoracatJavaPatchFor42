@@ -211,7 +211,7 @@ public final class PatchInstallerTest {
 
         // quick：沒裝 → core＋建議變體；記憶體題按 Return＝調高；全部移除只留下調過的記憶體
         fresh();
-        eq(PatchInstaller.xmxMb(xmx()), PatchInstaller.VANILLA_MEMORY_MB, "fixture -Xmx is the vanilla value");
+        eq(PatchInstaller.xmxMb(xmx()), MacPlatform.VANILLA_MEMORY_MB, "fixture -Xmx is the vanilla value");
         expectIn(0, "\nY\n", "quick", "--ram-gb", "32");
         eq(List.of("core", STD), PatchInstaller.moduleIds(state()), "quick 32 GB -> standard");
         has("3072 → 8192 MB");
@@ -313,10 +313,10 @@ public final class PatchInstallerTest {
         eq(first(), PatchInstaller.agentArg(List.of("core", STD)), "quick restores the launch option");
         // 寫 plist 時中斷：記憶體也沒改，plist 不指向不存在的 jar
         fresh();
-        PatchInstaller.failAt = "plist";
+        PatchInstaller.failAt = "config";
         expect(12, "install", "--non-interactive", "--modules", STD, "--memory-mb", "8192");
         PatchInstaller.failAt = null;
-        noDanglingArg("install with memory interrupted at plist");
+        noDanglingArg("install with memory interrupted at config");
         eq(xmx(), "-Xmx3072m", "memory untouched when the plist write fails");
 
         // 主選單 [5] 調整記憶體上限：選單吞掉動作的錯誤、行程仍 0，錯誤看輸出的 (code N)
@@ -394,7 +394,7 @@ public final class PatchInstallerTest {
         eq(Files.readString(plist), otherWd.replace("-Xmx3072m", "-Xmx8192m"), "memory menu skips the agent preconditions");
         // 寫入中斷 → 12、plist 不動；持鎖 → 4
         fresh();
-        PatchInstaller.failAt = "plist";
+        PatchInstaller.failAt = "config";
         expectIn(0, "5\n1\nY\n\n0\n", "menu", "--ram-gb", "32");
         PatchInstaller.failAt = null;
         has("(code 12)");
@@ -422,7 +422,7 @@ public final class PatchInstallerTest {
         vanilla();
 
         // 中斷在各步驟：重跑收斂，暫存檔被清
-        for (String step : List.of("jar", "state", "plist")) {
+        for (String step : List.of("jar", "state", "config")) {
             fresh();
             PatchInstaller.failAt = step;
             expect(12, "install", "--non-interactive", "--modules", STD);
@@ -430,7 +430,7 @@ public final class PatchInstallerTest {
             PatchInstaller.failAt = null;
             if (!step.equals("jar")) {
                 expect(0, "status");
-                if (step.equals("plist")) has("Installed but not active");
+                if (step.equals("config")) has("Installed but not active");
             }
             expect(0, "install", "--non-interactive", "--modules", STD);
             eq(first(), PatchInstaller.agentArg(List.of("core", STD)), "converged after " + step);
@@ -750,11 +750,11 @@ public final class PatchInstallerTest {
 
     static void processRule() {
         Path a = Path.of("/Users/x/Steam/ProjectZomboid/Project Zomboid.app");
-        eq(PatchInstaller.isGameProcess(a + "/Contents/MacOS/JavaAppLauncher", "", a), true, "launcher");
-        eq(PatchInstaller.isGameProcess(a + "/Contents/PlugIns/jre-aarch64/Contents/Home/bin/java", "", a), true, "game JRE");
-        eq(PatchInstaller.isGameProcess("/usr/bin/java", "java -cp x zombie.network.GameServer", a), true, "server cmdline");
-        eq(PatchInstaller.isGameProcess("/usr/bin/java", "java zombie.gameStates.MainScreenState", a), true, "client cmdline");
-        eq(PatchInstaller.isGameProcess("/Applications/Safari.app/Contents/MacOS/Safari", "Safari", a), false, "other app");
-        eq(PatchInstaller.isGameProcess("", "", a), false, "unknown");
+        eq(MacPlatform.isGameProcess(a + "/Contents/MacOS/JavaAppLauncher", "", a), true, "launcher");
+        eq(MacPlatform.isGameProcess(a + "/Contents/PlugIns/jre-aarch64/Contents/Home/bin/java", "", a), true, "game JRE");
+        eq(MacPlatform.isGameProcess("/usr/bin/java", "java -cp x zombie.network.GameServer", a), true, "server cmdline");
+        eq(MacPlatform.isGameProcess("/usr/bin/java", "java zombie.gameStates.MainScreenState", a), true, "client cmdline");
+        eq(MacPlatform.isGameProcess("/Applications/Safari.app/Contents/MacOS/Safari", "Safari", a), false, "other app");
+        eq(MacPlatform.isGameProcess("", "", a), false, "unknown");
     }
 }

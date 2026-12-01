@@ -9,7 +9,6 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -34,18 +33,16 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 /**
- * macOS 版 client 修補管理器（由 Install-Patches.command 以遊戲自帶的 JRE 執行）。
+ * client 修補管理器（由平台啟動腳本以遊戲自帶的 JRE 執行）。
  *
- * <p>遊戲根＝{@code <Project Zomboid.app>/Contents/Java}（啟動器 chdir 到這裡，MdcPatchRuntime.gameRoot 也找到這裡）。
- * 只碰三個位置：{@code .mdc-patches/MinidoracatClientPatches.jar}、{@code .mdc-patches/state.json}（schemaVersion 2，
- * 和 Windows／MdcPatchRuntime 同一份格式），以及 {@code Contents/Info.plist} 的 JVMOptions 裡自家那一行
- * {@code -javaagent:.mdc-patches/MinidoracatClientPatches.jar=modules=…}（Mac 的啟動器走 JLI_Launch，-javaagent 直接可用，
- * 不需要 Windows 的 agent 載入器 DLL）。唯一例外：玩家同意時改 JVMOptions 裡 -Xmx 的值，移除時不改回；主選單 [5] 只改這個值，
- * 沒裝修補也能改，不碰安裝紀錄。
+ * <p>只碰三個位置：{@code .mdc-patches/MinidoracatClientPatches.jar}、{@code .mdc-patches/state.json}（schemaVersion 2，
+ * 和 Windows／MdcPatchRuntime 同一份格式），以及啟動設定檔裡自家那一行
+ * {@code -javaagent:.mdc-patches/MinidoracatClientPatches.jar=modules=…}。
+ * 唯一例外：玩家同意時改 -Xmx 的值，移除時不改回；主選單 [5] 只改這個值，沒裝修補也能改，不碰安裝紀錄。
  *
- * <p>沒有 journal：所有新內容先寫成同資料夾的暫存檔並驗 SHA，再連續原子改名。啟用順序 jar → state → plist、
- * 停用順序 plist → state → jar，任何中斷點都不會留下「plist 指著不存在的 jar」；中斷後重跑安裝或移除即可收斂。
- * 退出碼 0–8 與 Windows 的 Manage-Patches.ps1 相同；12＝寫不進遊戲 app。
+ * <p>沒有 journal：所有新內容先寫成同資料夾的暫存檔並驗 SHA，再連續原子改名。啟用順序 jar → state → 設定檔、
+ * 停用順序 設定檔 → state → jar，任何中斷點都不會留下「設定檔指著不存在的 jar」；中斷後重跑安裝或移除即可收斂。
+ * 退出碼 0–8 與 Windows 的 Manage-Patches.ps1 相同；12＝寫不進遊戲目錄。
  */
 public final class PatchInstaller {
     static final int OK = 0, INTERNAL = 1, USAGE = 2, GAMEDIR = 3, RUNNING = 4, JAR = 5, PACKAGE = 6, CONFLICT = 7,
@@ -54,12 +51,9 @@ public final class PatchInstaller {
     static final String DIR_REL = ".mdc-patches";
     static final String AGENT_REL = DIR_REL + "/" + AGENT_NAME;
     static final String STATE_REL = DIR_REL + "/state.json";
-    static final String WORKDIR = "$APP_ROOT/Contents/Java";
     static final Set<String> MODULE_IDS = Set.of("core", "profiler", "client-fixes-standard", "client-fixes-lowmem",
             "client-fixes-compat");
     static final String COMPAT = "client-fixes-compat";
-    /** 遊戲原版 Info.plist 的 -Xmx3072m（patcher/tests-installer-java/Info.plist.42.22.2）；--memory-mb 不得低於它。 */
-    static final int VANILLA_MEMORY_MB = 3072;
 
     static final class Fail extends RuntimeException {
         final int code;
@@ -76,7 +70,8 @@ public final class PatchInstaller {
     private boolean interactive = true;
     private int ramGb;
     private Integer memoryMb;
-    private Path app, contents, root, plistPath;
+    private Platform platform;
+    private Path root;
     private Path pkgDir;
     private Map<String, Object> manifest;
 
@@ -135,6 +130,15 @@ public final class PatchInstaller {
         out.println(L("[錯誤] ", "[Error] ") + m);
     }
 
+    private static String zhJoin(String a, String b) {
+        boolean aAscii = !a.isEmpty() && a.charAt(a.length() - 1) < 128;
+        boolean bAscii = !b.isEmpty() && b.charAt(0) < 128;
+        return aAscii != bAscii ? a + " " + b : a + b;
+    }
+
+    private Platform.Nouns n() {
+        return platform.nouns();
+    }
     private String ask(String prompt) {
         out.print(prompt + ": ");
         out.flush();
@@ -174,8 +178,8 @@ public final class PatchInstaller {
                             }
                         }
                         case "--memory-mb" -> {
-                            if (!v.matches("\\d{1,7}") || Integer.parseInt(v) < VANILLA_MEMORY_MB) {
-                                throw new Fail(USAGE, "--memory-mb must be a number of MB, at least " + VANILLA_MEMORY_MB);
+                            if (!v.matches("\\d{1,7}")) {
+                                throw new Fail(USAGE, "--memory-mb must be a number of MB");
                             }
                             memoryMb = Integer.parseInt(v);
                         }
@@ -192,7 +196,11 @@ public final class PatchInstaller {
         if (action.equals("menu") && !interactive) {
             throw new Fail(USAGE, L("--non-interactive 必須搭配 status、install 或 uninstall。", "--non-interactive requires status, install or uninstall."));
         }
-        resolveApp(appArg);
+        platform = resolvePlatform(appArg);
+        root = platform.gameRoot();
+        if (memoryMb != null && memoryMb < platform.vanillaMemoryMb()) {
+            throw new Fail(USAGE, "--memory-mb must be a number of MB, at least " + platform.vanillaMemoryMb());
+        }
         pkgDir = pkgArg != null ? Path.of(pkgArg).toAbsolutePath().normalize() : defaultPackageDir();
         if (pkgDir != null && Files.isRegularFile(pkgDir.resolve("manifest.json"))) manifest = readManifest(pkgDir);
         if ((action.equals("install") || action.equals("quick")) && manifest == null) {
@@ -242,23 +250,9 @@ public final class PatchInstaller {
         }
     }
 
-    /** 接受 .app 本身，或放著 Project Zomboid.app 的遊戲資料夾。 */
-    private void resolveApp(String arg) throws IOException {
-        if (arg == null || arg.isBlank()) throw new Fail(USAGE, "--app is required");
-        Path p = Path.of(arg).toAbsolutePath().normalize();
-        if (!p.getFileName().toString().endsWith(".app") && Files.isDirectory(p.resolve("Project Zomboid.app"))) {
-            p = p.resolve("Project Zomboid.app");
-        }
-        Path c = p.resolve("Contents");
-        if (!Files.isRegularFile(c.resolve("Java/projectzomboid.jar")) || !Files.isRegularFile(c.resolve("Info.plist"))
-                || !Files.isRegularFile(c.resolve("MacOS/JavaAppLauncher"))) {
-            throw new Fail(GAMEDIR, L("不是 Project Zomboid 的遊戲 app（找不到 Contents/Java/projectzomboid.jar、Contents/Info.plist 或 Contents/MacOS/JavaAppLauncher）：",
-                    "Not a Project Zomboid game app (Contents/Java/projectzomboid.jar, Contents/Info.plist or Contents/MacOS/JavaAppLauncher is missing): ") + p);
-        }
-        app = p;
-        contents = c;
-        root = c.resolve("Java");
-        plistPath = c.resolve("Info.plist");
+    private Platform resolvePlatform(String appArg) {
+        if (appArg == null || appArg.isBlank()) throw new Fail(USAGE, "--app is required");
+        return MacPlatform.resolve(appArg, zh);
     }
 
     // ------------------------------------------------------------------ 安裝包
@@ -444,9 +438,13 @@ public final class PatchInstaller {
     }
 
     // ------------------------------------------------------------------ 遊戲資料夾檢查
-    private InfoPlist readPlist() throws IOException {
-        if (Files.isSymbolicLink(plistPath)) throw new Fail(CONFLICT, L("Info.plist 是符號連結，不會修改。", "Info.plist is a symbolic link; it will not be changed."));
-        return InfoPlist.parse(Files.readAllBytes(plistPath));
+    private LaunchConfig readConfig() throws IOException {
+        Path cp = platform.configPath();
+        if (Files.isSymbolicLink(cp)) {
+            String cfg = n().configName();
+            throw new Fail(CONFLICT, L(zhJoin(cfg, "是符號連結，不會修改。"), cfg + " is a symbolic link; it will not be changed."));
+        }
+        return platform.parseConfig(Files.readAllBytes(cp));
     }
 
     private String restoreHint() {
@@ -454,26 +452,14 @@ public final class PatchInstaller {
                 "Verify the game files with Steam (Project Zomboid > Properties > Installed Files > Verify integrity of game files), then run this again.");
     }
 
-    /** 安裝前提：Info.plist 可以只改自家那行、啟動器會 chdir 到 Contents/Java、classpath 上 projectzomboid.jar 前面不會有別的 jar。 */
-    private void plistGate(InfoPlist p) throws IOException {
-        if (p.problem != null) {
-            throw new Fail(CONFLICT, L("Info.plist 的格式和遊戲原本的不同（" + p.problem + "），不知道怎麼安全地加上啟動參數。",
-                    "Info.plist does not look like the game's own file (" + p.problem + "), so the launch option cannot be added safely. ") + restoreHint());
+    /** 安裝前提：啟動設定可以只改自家那行，加上平台自己的檢查。 */
+    private void configGate(LaunchConfig c) throws IOException {
+        if (c.problem != null) {
+            String cfg = n().configName();
+            throw new Fail(CONFLICT, L(zhJoin(cfg, "的格式和遊戲原本的不同（" + c.problem + "），不知道怎麼安全地加上啟動參數。"),
+                    cfg + " does not look like the game's own file (" + c.problem + "), so the launch option cannot be added safely. ") + restoreHint());
         }
-        if (!WORKDIR.equals(p.workingDirectory)) {
-            throw new Fail(CONFLICT, L("Info.plist 的 WorkingDirectory 不是 " + WORKDIR + "（目前：" + p.workingDirectory + "），修補的相對路徑會找不到。",
-                    "WorkingDirectory in Info.plist is not " + WORKDIR + " (now: " + p.workingDirectory + "), so the patch's relative path would not resolve. ") + restoreHint());
-        }
-        List<String> jars = new ArrayList<>();
-        try (DirectoryStream<Path> ds = Files.newDirectoryStream(root, "*.jar")) {
-            for (Path j : ds) if (!j.getFileName().toString().equals("projectzomboid.jar")) jars.add(j.getFileName().toString());
-        }
-        if (p.hasClassPath || !jars.isEmpty()) {
-            throw new Fail(CONFLICT, L("遊戲的 classpath 不是原本的形狀（Info.plist 有 JVMClassPath，或 Contents/Java 裡多了 jar："
-                    + String.join(", ", jars) + "），別的 jar 裡的 class 可能先被載入，修補無法確認遊戲版本。",
-                    "The game's classpath is not the original (Info.plist has JVMClassPath, or Contents/Java has extra jars: "
-                    + String.join(", ", jars) + "); classes from another jar may load first, so the patches cannot check the game version. ") + restoreHint());
-        }
+        platform.checkInstallGate(c, zh, restoreHint());
     }
 
     private static Set<String> jarPackages(Path jar) {
@@ -546,7 +532,7 @@ public final class PatchInstaller {
 
     /** 測試用開關（不從命令列或系統屬性讀，出貨時改不到）：建置機上別的 session 開著的 PZ 不該讓測試失敗。 */
     static boolean checkProcesses = true;
-    /** 測試用：jar|state|plist，在那一步換檔前中斷。 */
+    /** 測試用：jar|state|config，在那一步換檔前中斷。 */
     static String failAt;
 
     private void assertNotRunning() {
@@ -559,7 +545,7 @@ public final class PatchInstaller {
                 if (skip.contains(h.pid())) continue;
                 ProcessHandle.Info i = h.info();
                 // 讀不到資訊的多半是別的使用者（root）的行程；遊戲以目前使用者執行，讀得到
-                if (isGameProcess(i.command().orElse(""), i.commandLine().orElse(""), app)) hits.add(i.command().orElse("?") + " (PID " + h.pid() + ")");
+                if (platform.isGameProcess(i.command().orElse(""), i.commandLine().orElse(""))) hits.add(i.command().orElse("?") + " (PID " + h.pid() + ")");
             }
         } catch (RuntimeException e) {
             throw new Fail(RUNNING, L("無法列舉系統行程，無法確認遊戲已關閉：", "Cannot list processes, so cannot confirm the game is closed: ") + e.getMessage());
@@ -567,21 +553,6 @@ public final class PatchInstaller {
         if (!hits.isEmpty()) {
             throw new Fail(RUNNING, L("Project Zomboid（或另一個修補管理器）還在執行，請先完全關閉：", "Project Zomboid (or another copy of this manager) is still running; close it completely first: ") + String.join(", ", hits));
         }
-    }
-
-    /** 遊戲（或用遊戲 JRE 跑的另一個管理器）：執行檔在這個 app 的 MacOS／PlugIns 底下，或是別份 PZ 的啟動器，或命令列帶遊戲主類別。 */
-    static boolean isGameProcess(String exe, String cmdline, Path app) {
-        if (!exe.isEmpty()) {
-            String e = exe.replace('\\', '/');
-            String a = app.toString().replace('\\', '/');
-            if (e.startsWith(a + "/Contents/MacOS/") || e.startsWith(a + "/Contents/PlugIns/")) return true;
-            Path p = Path.of(exe);
-            if (p.getFileName() != null && p.getFileName().toString().equals("JavaAppLauncher") && p.getParent() != null
-                    && Files.isRegularFile(p.getParent().resolveSibling("Java").resolve("projectzomboid.jar"))) {
-                return true;
-            }
-        }
-        return cmdline.contains("zombie.gameStates.MainScreenState") || cmdline.contains("zombie.network.GameServer");
     }
 
     private FileLock lock() throws IOException {
@@ -617,12 +588,11 @@ public final class PatchInstaller {
     }
 
     private Fail writeFail(IOException e) {
-        return new Fail(WRITE, L("寫不進遊戲 app（" + e + "）。macOS 可能擋下了終端機修改其他 app：請到「系統設定 → 隱私權與安全性 → App 管理」允許「終端機」後再試。",
-                "Cannot write into the game app (" + e + "). macOS may block Terminal from changing other apps: allow Terminal under System Settings > Privacy & Security > App Management, then try again."));
+        return platform.writeFail(e, zh);
     }
 
     private void writeProbe() {
-        for (Path d : List.of(contents, root)) {
+        for (Path d : platform.writeProbeDirs()) {
             try {
                 Files.delete(Files.createTempFile(d, ".mdc-probe", null));
             } catch (IOException e) {
@@ -662,7 +632,8 @@ public final class PatchInstaller {
     }
 
     private void clearLeftovers() throws IOException {
-        Files.deleteIfExists(plistPath.resolveSibling("Info.plist" + NEW));
+        Path cp = platform.configPath();
+        Files.deleteIfExists(cp.resolveSibling(cp.getFileName() + NEW));
         Files.deleteIfExists(root.resolve(AGENT_REL + NEW));
         Files.deleteIfExists(root.resolve(STATE_REL + NEW));
     }
@@ -705,6 +676,14 @@ public final class PatchInstaller {
 
     private static final String HEAP_SIZE = "(\\d{1,7}[mM]|\\d{1,5}[gG])";
 
+    /** 恰好一條 -Xmx、格式是 -Xmx&lt;數字&gt;m 或 g、而且沒有 -XX:MaxHeapSize，且別處也不含 -Xmx／-XX:MaxHeapSize 時回傳它的位置，否則 -1（不認得就不碰）。 */
+    static int xmxIndex(LaunchConfig c) {
+        for (String o : c.elsewhere) {
+            if (o.startsWith("-Xmx") || o.startsWith("-XX:MaxHeapSize")) return -1;
+        }
+        return xmxIndex(c.options);
+    }
+
     /** 恰好一條 -Xmx、格式是 -Xmx&lt;數字&gt;m 或 g、而且沒有 -XX:MaxHeapSize 時回傳它的位置，否則 -1（不認得就不碰）。 */
     static int xmxIndex(List<String> options) {
         int found = -1;
@@ -730,37 +709,40 @@ public final class PatchInstaller {
 
     /** 改成 mb 會讓 JVM 起不來（初始堆積大於上限，或認不得）時回原因，否則 null。 */
     private String memoryBlocker(List<String> options, int mb) {
+        String cfg = n().configName();
         for (String o : options) {
             boolean initial = o.startsWith("-Xms") || o.startsWith("-XX:InitialHeapSize") || o.startsWith("-XX:MinHeapSize");
             if (initial && !(o.matches("-Xms" + HEAP_SIZE) && xmxMb(o) <= mb)) {
-                return L("Info.plist 的 " + o + " 大於 " + mb + " MB 或認不得，改成這個上限遊戲會開不起來。",
-                        "Info.plist has " + o + ", which is larger than " + mb + " MB or not understood; the game would not start with that limit.");
+                return L(zhJoin(cfg, "的 ") + o + " 大於 " + mb + " MB 或認不得，改成這個上限遊戲會開不起來。",
+                        cfg + " has " + o + ", which is larger than " + mb + " MB or not understood; the game would not start with that limit.");
             }
         }
         return null;
     }
 
-    /** 要把 -Xmx 改成多少 MB；null＝不動。--memory-mb 照做；互動時目前值低於建議值才問，Return 或 Y＝調高。 */
-    private Integer memoryChoice(InfoPlist plist) {
-        int xi = xmxIndex(plist.options);
+    /** 要把 -Xmx 改成多少 MB；null＝不動。--memory-mb 照做；互動時目前值低於建議值才問，Enter/Return 或 Y＝調高。 */
+    private Integer memoryChoice(LaunchConfig config) {
+        int xi = xmxIndex(config);
+        String cfg = n().configName();
+        int vanillaMb = platform.vanillaMemoryMb();
         if (memoryMb != null) {
             if (xi < 0) {
-                throw new Fail(CONFLICT, L("Info.plist 找不到可以調整的記憶體上限（要剛好一條 -Xmx，格式像 -Xmx3072m），沒辦法用 --memory-mb。",
-                        "Info.plist has no memory limit this installer can change (exactly one -Xmx, like -Xmx3072m), so --memory-mb cannot be used."));
+                throw new Fail(CONFLICT, L(zhJoin(cfg, "找不到可以調整的記憶體上限（要剛好一條 -Xmx，格式像 -Xmx" + vanillaMb + "m），沒辦法用 --memory-mb。"),
+                        cfg + " has no memory limit this installer can change (exactly one -Xmx, like -Xmx" + vanillaMb + "m), so --memory-mb cannot be used."));
             }
-            String why = memoryBlocker(plist.options, memoryMb); // 調低到初始堆積以下 JVM 會拒絕啟動
+            String why = memoryBlocker(config.allOptions(), memoryMb); // 調低到初始堆積以下 JVM 會拒絕啟動
             if (why != null) throw new Fail(CONFLICT, why);
-            return memoryMb == xmxMb(plist.options.get(xi)) ? null : memoryMb;
+            return memoryMb == xmxMb(config.options.get(xi)) ? null : memoryMb;
         }
         if (!interactive || xi < 0) return null;
-        int cur = xmxMb(plist.options.get(xi)), rec = recommendedMb(ramGb);
+        int cur = xmxMb(config.options.get(xi)), rec = recommendedMb(ramGb);
         if (rec <= cur) return null;
         head(L("遊戲記憶體上限", "Game memory limit"));
-        info(L("  遊戲目前最多只用 " + cur + " MB 記憶體（Info.plist 的 " + plist.options.get(xi) + "）。MOD 多的伺服器不夠用，連線幾分鐘後會閃退（console 出現 OutOfMemoryError）。",
-                "  The game can use at most " + cur + " MB of memory now (" + plist.options.get(xi) + " in Info.plist). On a server with many mods that is not enough, and the game closes a few minutes after joining (OutOfMemoryError in the console)."));
-        info(L("  這台 Mac 約有 " + ramGb + " GB 記憶體，建議調到 " + rec + " MB。這是遊戲本身的設定：移除修補時不會改回；Steam 更新或驗證遊戲檔案後會回到 " + VANILLA_MEMORY_MB + " MB，到時再執行一次安裝會再問。",
-                "  This Mac has about " + ramGb + " GB RAM; " + rec + " MB is recommended. It is the game's own setting: removing the patches does not change it back; a Steam update or file verification resets it to " + VANILLA_MEMORY_MB + " MB, and installing again asks again."));
-        String a = choice(L("要調高嗎？直接按 Return 或輸入 Y＝調高，輸入 N＝不調", "Raise it? Press Return or type Y to raise it, N to keep it"), List.of("Y", "N"), "Y");
+        info(L("  遊戲目前最多只用 " + cur + " MB 記憶體（" + zhJoin(cfg, "的 ") + config.options.get(xi) + "）。" + n().memoryLowReasonZh(),
+                "  The game can use at most " + cur + " MB of memory now (" + config.options.get(xi) + " in " + cfg + "). " + n().memoryLowReasonEn()));
+        info(L("  " + n().thisMachineZh() + "約有 " + ramGb + " GB 記憶體，建議調到 " + rec + " MB。這是遊戲本身的設定：移除修補時不會改回；Steam 更新或驗證遊戲檔案後會回到 " + vanillaMb + " MB，到時再執行一次安裝會再問。",
+                "  This " + n().machineEn() + " has about " + ramGb + " GB RAM; " + rec + " MB is recommended. It is the game's own setting: removing the patches does not change it back; a Steam update or file verification resets it to " + vanillaMb + " MB, and installing again asks again."));
+        String a = choice(L("要調高嗎？直接按 " + n().enterKey() + " 或輸入 Y＝調高，輸入 N＝不調", "Raise it? Press " + n().enterKey() + " or type Y to raise it, N to keep it"), List.of("Y", "N"), "Y");
         return a.equals("Y") ? rec : null;
     }
 
@@ -770,8 +752,8 @@ public final class PatchInstaller {
         FileLock lock = lock();
         try {
             assertNotRunning();
-            InfoPlist plist = readPlist();
-            plistGate(plist);
+            LaunchConfig config = readConfig();
+            configGate(config);
             Path jar = root.resolve("projectzomboid.jar");
             String jarSha = sha256(jar);
             String want = Json.str(manifest, "jarSha256");
@@ -794,9 +776,10 @@ public final class PatchInstaller {
             }
             byte[] curAgent = readOrNull(agentPath);
             String curAgentSha = curAgent == null ? null : sha256(curAgent);
+            String cfg = n().configName();
             if (curAgentSha != null && !curAgentSha.equals(newAgentSha) && !curAgentSha.equals(stateAgentSha(state))) {
-                throw new Fail(TAMPERED, L(AGENT_REL + " 的內容和安裝紀錄、這個安裝包都不同，不會覆蓋。請手動確認並刪除，之後馬上再執行一次安裝或「全部移除」（Info.plist 還指著它時，刪掉後遊戲會開不起來）。",
-                        AGENT_REL + " matches neither the install record nor this package, so it will not be overwritten. Check it and delete it by hand, then run install or \"Remove everything\" again right away (while Info.plist still points to it, the game will not start once it is deleted)."));
+                throw new Fail(TAMPERED, L(AGENT_REL + " 的內容和安裝紀錄、這個安裝包都不同，不會覆蓋。請手動確認並刪除，之後馬上再執行一次安裝或「全部移除」（" + zhJoin(cfg, "還指著它時，刪掉後遊戲會開不起來）。"),
+                        AGENT_REL + " matches neither the install record nor this package, so it will not be overwritten. Check it and delete it by hand, then run install or \"Remove everything\" again right away (while " + cfg + " still points to it, the game will not start once it is deleted)."));
             }
 
             Set<String> packages = jarPackages(jar);
@@ -804,30 +787,30 @@ public final class PatchInstaller {
             List<String> conflicts = conflicts(loose, target);
 
             head(L("安裝計畫", "Install plan"));
-            info(L("  遊戲：", "  Game: ") + app);
+            info(L("  遊戲：", "  Game: ") + platform.gamePath());
             info(L("  安裝包版本：", "  Package version: ") + Json.str(manifest, "packageVersion", "?") + L("（遊戲 ", " (game ") + Json.str(manifest, "gameVersion", "?") + L("）", ")"));
             info(L("  安裝後的模組：", "  Modules after install: ") + labels(target));
             if (!replaced.isEmpty()) info(L("  取代變體：", "  Replacing: ") + labels(replaced));
-            info(L("  啟動參數（Info.plist 的 JVMOptions 第一條）：", "  Launch option (first entry of JVMOptions in Info.plist): ") + agentArg(target));
+            info(L("  啟動參數（" + zhJoin(zhJoin(cfg, "的 "), n().optionsName()) + " 第一條）：", "  Launch option (first entry of " + n().optionsName() + " in " + cfg + "): ") + agentArg(target));
             List<String> warnings = new ArrayList<>(loose);
             warnings.removeAll(conflicts);
             if (!warnings.isEmpty()) foreignWarning(warnings);
-            otherAgentsNote(otherAgents(plist.options));
+            otherAgentsNote(otherAgents(config.allOptions()));
             if (!conflicts.isEmpty()) {
                 head(L("偵測到衝突，已中止（沒有任何檔案被更動）", "Conflict found; stopped (no files were changed)"));
                 for (String c : conflicts) bad(c.startsWith(PZOPT_OVERRIDES)
                         ? L("PZ_Optimization 也換本包要修補的 class，而且它先換，本包換不上：", "PZ_Optimization also replaces a class this package patches, and it does so first, so the patch cannot be applied: ") + c
                         : L("外來的 class 檔會蓋掉本包要修補的 class：", "A class file from elsewhere would replace a class this package patches: ") + c);
-                String why = L("Contents/Java 裡有不是本安裝器裝的 class 檔（直接放在 Contents/Java，或在 PZ_Optimization 的 pzopt/overrides 裡），通常來自另一個替換遊戲 class 的 MOD。不要只刪除上面列出的檔案：那個 MOD 的其他檔案還需要它們。",
-                        "Contents/Java has class files this installer did not install (directly in Contents/Java, or in PZ_Optimization's pzopt/overrides), usually from another mod that replaces game classes. Do not delete just the files listed above: that mod's other files still need them. ");
+                String why = L(n().rootLabelZh() + " 裡有不是本安裝器裝的 class 檔（直接放在 " + n().rootLabelZh() + "，或在 PZ_Optimization 的 pzopt/overrides 裡），通常來自另一個替換遊戲 class 的 MOD。不要只刪除上面列出的檔案：那個 MOD 的其他檔案還需要它們。",
+                        n().rootLabelStartEn() + " has class files this installer did not install (directly in " + n().rootLabelInEn() + ", or in PZ_Optimization's pzopt/overrides), usually from another mod that replaces game classes. Do not delete just the files listed above: that mod's other files still need them. ");
                 if (compatFits(installed, req, loose)) {
                     throw new Fail(CONFLICT, why + L("要和它一起用，請改裝相容版（只含車輛的修補）：在安裝選單選相容版，或用 --modules " + COMPAT + "。要完整版，請先用那個 MOD 自己的方式把它完整移除。",
                             "To use both, install the compatible version instead (vehicle fixes only): choose it in the install menu, or use --modules " + COMPAT + ". For the full version, remove that mod completely first."));
                 }
                 throw new Fail(CONFLICT, why + L("請先把那個 MOD 完整移除後再安裝，或保留它、不裝本包。", "Remove that mod completely, then install again; or keep it and do not install this package."));
             }
-            Integer newMb = memoryChoice(plist);
-            if (newMb != null) info(L("  遊戲記憶體上限：", "  Game memory limit: ") + xmxMb(plist.options.get(xmxIndex(plist.options))) + " → " + newMb + " MB");
+            Integer newMb = memoryChoice(config);
+            if (newMb != null) info(L("  遊戲記憶體上限：", "  Game memory limit: ") + xmxMb(config.options.get(xmxIndex(config))) + " → " + newMb + " MB");
 
             List<Map<String, Object>> entries = new ArrayList<>();
             for (String id : target) {
@@ -840,19 +823,19 @@ public final class PatchInstaller {
                 entries.add(e);
             }
             byte[] newState = stateBytes(jarSha, Json.str(manifest, "packageVersion", ""), newAgentSha, entries);
-            byte[] newPlist = plist.edit(PatchInstaller::isOurArg, agentArg(target));
+            byte[] newConfig = config.edit(PatchInstaller::isOurArg, agentArg(target));
             if (newMb != null) {
-                InfoPlist base = newPlist == null ? plist : InfoPlist.parse(newPlist);
-                newPlist = base.replace(xmxIndex(base.options), "-Xmx" + newMb + "m");
+                LaunchConfig base = newConfig == null ? config : platform.parseConfig(newConfig);
+                newConfig = base.replace(xmxIndex(base), "-Xmx" + newMb + "m");
             }
             byte[] curState = readOrNull(root.resolve(STATE_REL));
             boolean agentSame = newAgentSha.equals(curAgentSha);
             boolean stateSame = curState != null && java.util.Arrays.equals(curState, newState);
-            if (agentSame && stateSame && newPlist == null) {
+            if (agentSame && stateSame && newConfig == null) {
                 good(L("目前狀態已經是目標狀態，不需要任何變更。", "Already up to date; nothing to change."));
                 return;
             }
-            if (!confirm(L("確定要安裝嗎？輸入 Y 按 Return 開始（輸入 N 取消）", "Install now? Type Y and press Return to start (N to cancel)"))) {
+            if (!confirm(L("確定要安裝嗎？輸入 Y 按 " + n().enterKey() + " 開始（輸入 N 取消）", "Install now? Type Y and press " + n().enterKey() + " to start (N to cancel)"))) {
                 info(L("已取消。", "Cancelled."));
                 return;
             }
@@ -862,7 +845,7 @@ public final class PatchInstaller {
                 Files.createDirectories(root.resolve(DIR_REL));
                 if (!agentSame) publish(agentPath, Files.readAllBytes(pkgAgent), "jar");
                 if (!stateSame) publish(root.resolve(STATE_REL), newState, "state");
-                if (newPlist != null) publish(plistPath, newPlist, "plist");
+                if (newConfig != null) publish(platform.configPath(), newConfig, "config");
             } catch (IOException e) {
                 throw new Fail(WRITE, L("寫入中斷（" + e.getMessage() + "）。已完成的步驟不會讓遊戲開不起來；請再執行一次安裝或移除。",
                         "Writing was interrupted (" + e.getMessage() + "). The steps already done do not stop the game from starting; run install or remove again."));
@@ -884,13 +867,14 @@ public final class PatchInstaller {
     }
 
     private void foreignWarning(List<String> paths) {
-        warn(L("Contents/Java 裡有 " + paths.size() + " 個不是本包的 class 檔（例如 " + paths.get(0) + "）。42.22 起遊戲 jar 有簽章，這類檔案本身就會讓遊戲丟 SecurityException，和本包無關。",
-                "Contents/Java has " + paths.size() + " class file(s) that are not from this package (for example " + paths.get(0) + "). Since 42.22 the game jar is signed and such files make the game throw a SecurityException on their own, with or without this package."));
+        warn(L(n().rootLabelZh() + " 裡有 " + paths.size() + " 個不是本包的 class 檔（例如 " + paths.get(0) + "）。42.22 起遊戲 jar 有簽章，這類檔案本身就會讓遊戲丟 SecurityException，和本包無關。",
+                n().rootLabelStartEn() + " has " + paths.size() + " class file(s) that are not from this package (for example " + paths.get(0) + "). Since 42.22 the game jar is signed and such files make the game throw a SecurityException on their own, with or without this package."));
     }
 
     private void otherAgentsNote(List<String> agents) {
         if (agents.isEmpty()) return;
-        warn(L("Info.plist 還有其他 Java agent（照樣保留；不支援和它們修改同一個 class）：", "Info.plist also has other Java agents (kept as they are; changing the same class as them is not supported): ") + String.join("  ", agents));
+        String cfg = n().configName();
+        warn(L(zhJoin(cfg, "還有其他 Java agent（照樣保留；不支援和它們修改同一個 class）："), cfg + " also has other Java agents (kept as they are; changing the same class as them is not supported): ") + String.join("  ", agents));
     }
 
     // ------------------------------------------------------------------ uninstall
@@ -898,7 +882,7 @@ public final class PatchInstaller {
         FileLock lock = lock();
         try {
             assertNotRunning();
-            InfoPlist plist = readPlist();
+            LaunchConfig config = readConfig();
             Map<String, Object> state = readState();
             List<String> installed = moduleIds(state);
             for (String r : requested) {
@@ -907,7 +891,7 @@ public final class PatchInstaller {
             List<String> keep = new ArrayList<>(installed);
             keep.removeAll(requested);
             if (all || keep.isEmpty()) {
-                removeAll(plist, state);
+                removeAll(config, state);
                 return;
             }
             // 仍被保留模組依賴的（例如 core）自動保留
@@ -930,24 +914,25 @@ public final class PatchInstaller {
                 }
             }
             for (String r : requested) if (kept.contains(r)) info(L("  " + label(r) + " 仍被其他模組需要，保留。", "  " + label(r) + " is still needed by another module; kept."));
-            if (plist.problem != null) {
-                throw new Fail(CONFLICT, L("Info.plist 的格式和遊戲原本的不同（" + plist.problem + "），無法改啟動參數。", "Info.plist does not look like the game's own file (" + plist.problem + "), so the launch option cannot be changed. ") + restoreHint());
+            if (config.problem != null) {
+                String cfg = n().configName();
+                throw new Fail(CONFLICT, L(zhJoin(cfg, "的格式和遊戲原本的不同（" + config.problem + "），無法改啟動參數。"), cfg + " does not look like the game's own file (" + config.problem + "), so the launch option cannot be changed. ") + restoreHint());
             }
-            boolean active = plist.options.stream().anyMatch(PatchInstaller::isOurArg);
-            // Steam 換回原版 plist 時（沒有自家參數）維持沒啟用，不替玩家加回去
-            byte[] newPlist = active ? plist.edit(PatchInstaller::isOurArg, agentArg(kept)) : null;
+            boolean active = config.options.stream().anyMatch(PatchInstaller::isOurArg);
+            // Steam 換回原版設定檔時（沒有自家參數）維持沒啟用，不替玩家加回去
+            byte[] newConfig = active ? config.edit(PatchInstaller::isOurArg, agentArg(kept)) : null;
             byte[] newState = stateBytes(Json.str(state, "jarSha256"), Json.str(state, "packageVersion", ""), stateAgentSha(state), entries);
             head(L("移除計畫", "Removal plan"));
             info(L("  移除：", "  Removing: ") + labels(requested.stream().filter(r -> !kept.contains(r)).toList()));
             info(L("  保留：", "  Keeping: ") + labels(kept));
-            if (!confirm(L("確定要移除嗎？輸入 Y 按 Return 開始（輸入 N 取消）", "Remove now? Type Y and press Return to start (N to cancel)"))) {
+            if (!confirm(L("確定要移除嗎？輸入 Y 按 " + n().enterKey() + " 開始（輸入 N 取消）", "Remove now? Type Y and press " + n().enterKey() + " to start (N to cancel)"))) {
                 info(L("已取消。", "Cancelled."));
                 return;
             }
             writeProbe();
             try {
                 clearLeftovers();
-                if (newPlist != null) publish(plistPath, newPlist, "plist");
+                if (newConfig != null) publish(platform.configPath(), newConfig, "config");
                 publish(root.resolve(STATE_REL), newState, "state");
             } catch (IOException e) {
                 throw new Fail(WRITE, L("寫入中斷（" + e.getMessage() + "）。請再執行一次移除。", "Writing was interrupted (" + e.getMessage() + "). Run remove again."));
@@ -958,40 +943,41 @@ public final class PatchInstaller {
         }
     }
 
-    private void removeAll(InfoPlist plist, Map<String, Object> state) throws IOException {
+    private void removeAll(LaunchConfig config, Map<String, Object> state) throws IOException {
         Path agentPath = root.resolve(AGENT_REL);
         byte[] cur = readOrNull(agentPath);
+        String cfg = n().configName();
         if (cur != null) {
             String sha = sha256(cur);
             String pkgSha = manifest == null ? null : Json.str(Json.obj(manifest.get("agent"), "agent"), "sha256");
             if (!sha.equals(stateAgentSha(state)) && !sha.equals(pkgSha)) {
-                throw new Fail(TAMPERED, L(AGENT_REL + " 的內容和安裝紀錄、這個安裝包都不同，不會自動刪除。請手動確認並刪除，之後再執行一次「全部移除」拿掉 Info.plist 的啟動參數。",
-                        AGENT_REL + " matches neither the install record nor this package, so it will not be deleted automatically. Check it and delete it by hand, then run \"Remove everything\" again to take the launch option out of Info.plist."));
+                throw new Fail(TAMPERED, L(AGENT_REL + " 的內容和安裝紀錄、這個安裝包都不同，不會自動刪除。請手動確認並刪除，之後再執行一次「全部移除」拿掉 " + zhJoin(cfg, "的啟動參數。"),
+                        AGENT_REL + " matches neither the install record nor this package, so it will not be deleted automatically. Check it and delete it by hand, then run \"Remove everything\" again to take the launch option out of " + cfg + "."));
             }
         }
-        byte[] newPlist = null;
-        if (plist.problem == null) {
-            newPlist = plist.edit(PatchInstaller::isOurArg, null);
-        } else if (plist.text == null || plist.text.contains(AGENT_NAME)) {
-            throw new Fail(CONFLICT, L("Info.plist 的格式和遊戲原本的不同（" + plist.problem + "），裡面可能還有本包的啟動參數，沒辦法安全地拿掉。",
-                    "Info.plist does not look like the game's own file (" + plist.problem + ") and may still have this package's launch option, which cannot be removed safely. ") + restoreHint());
+        byte[] newConfig = null;
+        if (config.problem == null) {
+            newConfig = config.edit(PatchInstaller::isOurArg, null);
+        } else if (config.text == null || config.text.contains(AGENT_NAME)) {
+            throw new Fail(CONFLICT, L(zhJoin(cfg, "的格式和遊戲原本的不同（" + config.problem + "），裡面可能還有本包的啟動參數，沒辦法安全地拿掉。"),
+                    cfg + " does not look like the game's own file (" + config.problem + ") and may still have this package's launch option, which cannot be removed safely. ") + restoreHint());
         }
         Path dir = root.resolve(DIR_REL);
-        boolean any = newPlist != null || state != null || cur != null || Files.exists(dir, LinkOption.NOFOLLOW_LINKS);
+        boolean any = newConfig != null || state != null || cur != null || Files.exists(dir, LinkOption.NOFOLLOW_LINKS);
         if (!any) {
             good(L("沒有安裝任何修補，不需要移除。", "Nothing is installed; nothing to remove."));
             return;
         }
         head(L("全部移除", "Remove everything"));
-        info(L("  拿掉 Info.plist 裡本包的啟動參數，刪除 Contents/Java/" + DIR_REL + "。", "  Removes this package's launch option from Info.plist and deletes Contents/Java/" + DIR_REL + "."));
-        if (!confirm(L("確定要全部移除嗎？輸入 Y 按 Return 開始（輸入 N 取消）", "Remove everything now? Type Y and press Return to start (N to cancel)"))) {
+        info(L("  拿掉 " + zhJoin(cfg, "裡本包的啟動參數，刪除 ") + n().patchDirLabelZh() + "。", "  Removes this package's launch option from " + cfg + " and deletes " + n().patchDirLabelEn() + "."));
+        if (!confirm(L("確定要全部移除嗎？輸入 Y 按 " + n().enterKey() + " 開始（輸入 N 取消）", "Remove everything now? Type Y and press " + n().enterKey() + " to start (N to cancel)"))) {
             info(L("已取消。", "Cancelled."));
             return;
         }
         writeProbe();
         try {
             clearLeftovers();
-            if (newPlist != null) publish(plistPath, newPlist, "plist");
+            if (newConfig != null) publish(platform.configPath(), newConfig, "config");
             remove(root.resolve(STATE_REL), "state");
             remove(agentPath, "jar");
             if (Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
@@ -1004,30 +990,32 @@ public final class PatchInstaller {
             throw new Fail(WRITE, L("寫入中斷（" + e.getMessage() + "）。請再執行一次移除。", "Writing was interrupted (" + e.getMessage() + "). Run remove again."));
         }
         good(L("完成：已全部移除，遊戲會照原版啟動。", "Done: everything was removed; the game starts unpatched."));
-        int xi = plist.problem == null ? xmxIndex(plist.options) : -1;
-        if (xi >= 0 && xmxMb(plist.options.get(xi)) != VANILLA_MEMORY_MB) {
-            info(L("  遊戲記憶體上限維持 " + xmxMb(plist.options.get(xi)) + " MB：這是遊戲本身的設定，移除修補不會改它。要回到原本的 " + VANILLA_MEMORY_MB + " MB，用 Steam 驗證遊戲檔案的完整性。",
-                    "  The game memory limit stays at " + xmxMb(plist.options.get(xi)) + " MB: it is the game's own setting, and removing the patches does not change it. To go back to " + VANILLA_MEMORY_MB + " MB, verify the game files with Steam."));
+        int xi = config.problem == null ? xmxIndex(config) : -1;
+        int vanillaMb = platform.vanillaMemoryMb();
+        if (xi >= 0 && xmxMb(config.options.get(xi)) != vanillaMb) {
+            info(L("  遊戲記憶體上限維持 " + xmxMb(config.options.get(xi)) + " MB：這是遊戲本身的設定，移除修補不會改它。要回到原本的 " + vanillaMb + " MB，用 Steam 驗證遊戲檔案的完整性。",
+                    "  The game memory limit stays at " + xmxMb(config.options.get(xi)) + " MB: it is the game's own setting, and removing the patches does not change it. To go back to " + vanillaMb + " MB, verify the game files with Steam."));
         }
     }
 
     // ------------------------------------------------------------------ status
     private void status() throws IOException {
         head(L("Minidoracat client patch 狀態", "Minidoracat client patch status"));
-        info(L("  遊戲：", "  Game: ") + app);
-        InfoPlist plist = readPlist();
-        if (plist.problem != null) warn(L("Info.plist 格式和遊戲原本的不同：", "Info.plist does not look like the game's own file: ") + plist.problem);
+        info(L("  遊戲：", "  Game: ") + platform.gamePath());
+        LaunchConfig config = readConfig();
+        String cfg = n().configName();
+        if (config.problem != null) warn(L(zhJoin(cfg, "格式和遊戲原本的不同："), cfg + " does not look like the game's own file: ") + config.problem);
         Path jar = root.resolve("projectzomboid.jar");
         String jarSha = sha256(jar);
         info(L("  遊戲 jar SHA256：", "  Game jar SHA256: ") + jarSha);
-        int xi = plist.problem == null ? xmxIndex(plist.options) : -1;
-        info(L("  遊戲記憶體上限：", "  Game memory limit: ") + (xi >= 0 ? xmxMb(plist.options.get(xi)) + " MB" : L("無法判斷", "unknown")));
+        int xi = config.problem == null ? xmxIndex(config) : -1;
+        info(L("  遊戲記憶體上限：", "  Game memory limit: ") + (xi >= 0 ? xmxMb(config.options.get(xi)) + " MB" : L("無法判斷", "unknown")));
         Map<String, Object> state = readState();
         List<String> ids = moduleIds(state);
-        List<String> ours = plist.problem == null ? plist.options.stream().filter(PatchInstaller::isOurArg).toList() : List.of();
+        List<String> ours = config.problem == null ? config.options.stream().filter(PatchInstaller::isOurArg).toList() : List.of();
         if (ids.isEmpty()) {
             info(L("  安裝狀態：未安裝任何模組", "  Install status: no modules installed"));
-            if (!ours.isEmpty()) warn(L("Info.plist 有本包的啟動參數，但沒有安裝紀錄：遊戲可能開不起來，請執行「全部移除」。", "Info.plist has this package's launch option but there is no install record: the game may not start; run \"Remove everything\". ") + String.join(" ", ours));
+            if (!ours.isEmpty()) warn(L(zhJoin(cfg, "有本包的啟動參數，但沒有安裝紀錄：遊戲可能開不起來，請執行「全部移除」。"), cfg + " has this package's launch option but there is no install record: the game may not start; run \"Remove everything\". ") + String.join(" ", ours));
         } else {
             info(L("  安裝包版本：", "  Package version: ") + Json.str(state, "packageVersion", "?"));
             Path agent = root.resolve(AGENT_REL);
@@ -1036,14 +1024,14 @@ public final class PatchInstaller {
             String expected = agentArg(ids);
             boolean argOk = ours.size() == 1 && ours.get(0).equals(expected);
             String mark = !fileOk ? L("異常（修補檔缺少或被改過）", "PROBLEM (patch file missing or modified)")
-                    : plist.problem != null ? L("無法判斷是否啟用（Info.plist 讀不懂）", "cannot tell whether active (Info.plist not readable)")
+                    : config.problem != null ? L("無法判斷是否啟用（" + zhJoin(cfg, "讀不懂）"), "cannot tell whether active (" + cfg + " not readable)")
                     : jarOk && argOk ? L("正常", "OK") : L("沒有啟用", "not active");
             for (String id : ids) info("    [" + L("已安裝", "Installed") + "] " + label(id) + " (" + id + ") — " + mark);
-            if (!fileOk) warn(L(AGENT_REL + " 缺少或和安裝紀錄不符。Info.plist 還指著它時遊戲會開不起來；請重新安裝，或全部移除。", AGENT_REL + " is missing or does not match the install record. While Info.plist still points to it the game will not start; install again, or remove everything."));
+            if (!fileOk) warn(L(AGENT_REL + " 缺少或和安裝紀錄不符。" + zhJoin(cfg, "還指著它時遊戲會開不起來；請重新安裝，或全部移除。"), AGENT_REL + " is missing or does not match the install record. While " + cfg + " still points to it the game will not start; install again, or remove everything."));
             if (!jarOk) warn(L("遊戲已經更新（projectzomboid.jar 與安裝時不同）：修補會自己停用、遊戲照原版跑。請安裝對應新版的修補包。", "The game has been updated (projectzomboid.jar differs from install time): the patches switch themselves off and the game runs unpatched. Install the package for the new version."));
-            if (ours.isEmpty() && plist.problem == null) {
-                warn(L("已安裝但沒有啟用：Info.plist 裡沒有本包的啟動參數（通常是 Steam 更新或驗證遊戲檔案時換回了原版）。版本沒變的話，重新安裝一次就會補回去。", "Installed but not active: Info.plist does not have this package's launch option (usually because a Steam update or file verification put the original back). If the game version did not change, installing again puts it back."));
-            } else if (!argOk && plist.problem == null) {
+            if (ours.isEmpty() && config.problem == null) {
+                warn(L("已安裝但沒有啟用：" + zhJoin(cfg, "裡沒有本包的啟動參數（通常是 Steam 更新或驗證遊戲檔案時換回了原版）。版本沒變的話，重新安裝一次就會補回去。"), "Installed but not active: " + cfg + " does not have this package's launch option (usually because a Steam update or file verification put the original back). If the game version did not change, installing again puts it back."));
+            } else if (!argOk && config.problem == null) {
                 warn(L("啟動參數和安裝紀錄不符，請重新安裝一次。目前：", "The launch option does not match the install record; install again. Now: ") + String.join(" ", ours));
             } else if (argOk && fileOk && jarOk) {
                 info(L("  啟用狀態：已啟用（", "  Active: yes (") + expected + L("）", ")"));
@@ -1051,7 +1039,7 @@ public final class PatchInstaller {
         }
         List<String> loose = looseClasses(jarPackages(jar));
         if (!loose.isEmpty()) foreignWarning(loose);
-        otherAgentsNote(otherAgents(plist.options));
+        otherAgentsNote(otherAgents(config.allOptions()));
         if (manifest != null) {
             List<String> pzopt = conflicts(List.of(), ids.stream().filter(id -> manifestModule(id) != null).toList());
             if (!pzopt.isEmpty()) warn(L("PZ_Optimization 也換已安裝的修補要換的 class（例如 " + pzopt.get(0) + "）：兩個一起用時本包會整包不啟用或部分換不上。請重新執行安裝器，改裝相容版（只含車輛的修補，可以和它一起用）。",
@@ -1099,7 +1087,7 @@ public final class PatchInstaller {
             opts.add("3");
         }
         info(L("  [0] 返回", "  [0] Back"));
-        String c = choice(L("請輸入數字後按 Return", "Type a number and press Return"), opts, null);
+        String c = choice(L("請輸入數字後按 " + n().enterKey(), "Type a number and press " + n().enterKey()), opts, null);
         List<String> picked = new ArrayList<>();
         if (c.equals("0")) return picked;
         if (c.equals("2") || c.equals("3")) picked.add("profiler");
@@ -1108,17 +1096,17 @@ public final class PatchInstaller {
             List<String> vopts = new ArrayList<>();
             String recommend = null, compatPick = null;
             for (int k = 0; k < variants.size(); k++) {
-                String v = variants.get(k), n = String.valueOf(k + 1);
+                String v = variants.get(k), num = String.valueOf(k + 1);
                 String text = switch (v) {
                     case "client-fixes-standard" -> L("標準版（電腦記憶體 32GB 以上）", "Standard (32 GB RAM or more)");
                     case "client-fixes-lowmem" -> L("省記憶體版（電腦記憶體 32GB 以下）", "Low-memory (less than 32 GB RAM)");
                     case COMPAT -> L("相容版：只含車輛的修補（遊戲裡已有其他 MOD 替換的遊戲 class 時選這個）", "Compatible: vehicle fixes only (choose this if another mod already replaces game classes)");
                     default -> label(v);
                 };
-                info("  [" + n + "] " + text);
-                vopts.add(n);
-                if (v.equals(COMPAT)) compatPick = n;
-                if ((ramGb >= 32 && v.equals("client-fixes-standard")) || (ramGb > 0 && ramGb < 32 && v.equals("client-fixes-lowmem"))) recommend = n;
+                info("  [" + num + "] " + text);
+                vopts.add(num);
+                if (v.equals(COMPAT)) compatPick = num;
+                if ((ramGb >= 32 && v.equals("client-fixes-standard")) || (ramGb > 0 && ramGb < 32 && v.equals("client-fixes-lowmem"))) recommend = num;
             }
             List<String> blocked = List.of();
             if (compatPick != null) {
@@ -1129,14 +1117,14 @@ public final class PatchInstaller {
             }
             if (!blocked.isEmpty()) {
                 recommend = compatPick;
-                info(L("  遊戲裡已有其他 MOD 替換的遊戲 class（" + blocked.size() + " 個，例如 " + blocked.get(0) + "），完整版裝不上；建議選 [" + recommend + "] 相容版，直接按 Return 就會選它。",
-                        "  Another mod already replaces " + blocked.size() + " game class file(s) the full version needs (for example " + blocked.get(0) + "); option [" + recommend + "], the compatible version, is recommended - just press Return."));
+                info(L("  遊戲裡已有其他 MOD 替換的遊戲 class（" + blocked.size() + " 個，例如 " + blocked.get(0) + "），完整版裝不上；建議選 [" + recommend + "] 相容版，直接按 " + n().enterKey() + " 就會選它。",
+                        "  Another mod already replaces " + blocked.size() + " game class file(s) the full version needs (for example " + blocked.get(0) + "); option [" + recommend + "], the compatible version, is recommended - just press " + n().enterKey() + "."));
             } else if (recommend != null) {
-                info(L("  你的電腦記憶體約 " + ramGb + " GB，建議選 [" + recommend + "]，直接按 Return 就會選它。", "  Your Mac has about " + ramGb + " GB RAM; option [" + recommend + "] is recommended - just press Return."));
+                info(L("  你的電腦記憶體約 " + ramGb + " GB，建議選 [" + recommend + "]，直接按 " + n().enterKey() + " 就會選它。", "  Your " + n().machineEn() + " has about " + ramGb + " GB RAM; option [" + recommend + "] is recommended - just press " + n().enterKey() + "."));
             } else {
                 info(L("  不知道記憶體多大就選省記憶體版。", "  If unsure about your RAM, choose low-memory."));
             }
-            String vc = choice(L("請輸入數字後按 Return", "Type a number and press Return"), vopts, recommend);
+            String vc = choice(L("請輸入數字後按 " + n().enterKey(), "Type a number and press " + n().enterKey()), vopts, recommend);
             if (vc.equals("0")) return new ArrayList<>();
             picked.add(variants.get(Integer.parseInt(vc) - 1));
         }
@@ -1162,7 +1150,7 @@ public final class PatchInstaller {
         info(L("  [A] 全部移除", "  [A] Remove everything"));
         info(L("  [0] 返回", "  [0] Back"));
         while (true) {
-            String a = ask(L("請輸入 A 或編號後按 Return", "Type A or a number and press Return"));
+            String a = ask(L("請輸入 A 或編號後按 " + n().enterKey(), "Type A or a number and press " + n().enterKey()));
             if (a == null || a.equals("0")) return new ArrayList<>();
             if (a.equalsIgnoreCase("A")) return new ArrayList<>(installed);
             Set<String> picked = new LinkedHashSet<>();
@@ -1182,8 +1170,8 @@ public final class PatchInstaller {
 
     private void menu() throws IOException {
         while (true) {
-            head(L("Minidoracat Project Zomboid 客戶端修補管理（macOS）", "Minidoracat Project Zomboid client patch manager (macOS)"));
-            info(L("  遊戲：", "  Game: ") + app);
+            head(L("Minidoracat Project Zomboid 客戶端修補管理（" + n().title() + "）", "Minidoracat Project Zomboid client patch manager (" + n().title() + ")"));
+            info(L("  遊戲：", "  Game: ") + platform.gamePath());
             info(L("  [1] 安裝或更新修補", "  [1] Install or update patches"));
             info(L("  [2] 移除部分修補", "  [2] Remove some patches"));
             info(L("  [3] 全部移除", "  [3] Remove everything"));
@@ -1192,7 +1180,7 @@ public final class PatchInstaller {
             info(L("  [5] 調整遊戲記憶體上限（" + memLabel + "）", "  [5] Change the game memory limit (" + memLabel + ")"));
             info(L("  [L] English", "  [L] 中文"));
             info(L("  [0] 離開", "  [0] Exit"));
-            String c = choice(L("請輸入數字後按 Return", "Type a number and press Return"), List.of("0", "1", "2", "3", "4", "5", "L"), null);
+            String c = choice(L("請輸入數字後按 " + n().enterKey(), "Type a number and press " + n().enterKey()), List.of("0", "1", "2", "3", "4", "5", "L"), null);
             if (c.equals("L")) {
                 zh = !zh;
                 continue;
@@ -1226,7 +1214,7 @@ public final class PatchInstaller {
                 info(L("（代碼 " + f.code + "）", "(code " + f.code + ")"));
             }
             info("");
-            if (ask(L("按 Return 回到主選單", "Press Return to return to the main menu")) == null) return;
+            if (ask(L("按 " + n().enterKey() + " 回到主選單", "Press " + n().enterKey() + " to return to the main menu")) == null) return;
         }
     }
 
@@ -1235,8 +1223,8 @@ public final class PatchInstaller {
     private String memoryLabel() {
         int cur = -1;
         try {
-            InfoPlist p = readPlist();
-            int xi = p.problem == null ? xmxIndex(p.options) : -1;
+            LaunchConfig p = readConfig();
+            int xi = p.problem == null ? xmxIndex(p) : -1;
             if (xi >= 0) cur = xmxMb(p.options.get(xi));
         } catch (Fail | IOException e) {
             // 照樣顯示主選單
@@ -1247,62 +1235,67 @@ public final class PatchInstaller {
                 : L("目前 " + cur + " MB", "now " + cur + " MB");
     }
 
-    /** 只改 -Xmx：沒裝修補也能改；不走 plistGate（那些是 agent 的前提）；單檔原子替換，不碰安裝紀錄。 */
+    /** 只改 -Xmx：沒裝修補也能改；不走 configGate（那些是 agent 的前提）；單檔原子替換，不碰安裝紀錄。 */
     private void memory() throws IOException {
         FileLock lock = lock();
         try {
             assertNotRunning();
-            InfoPlist plist = readPlist();
-            if (plist.problem != null) {
-                throw new Fail(CONFLICT, L("Info.plist 的格式和遊戲原本的不同（" + plist.problem + "），不知道怎麼安全地修改。",
-                        "Info.plist does not look like the game's own file (" + plist.problem + "), so it cannot be changed safely. ") + restoreHint());
+            LaunchConfig config = readConfig();
+            String cfg = n().configName();
+            if (config.problem != null) {
+                throw new Fail(CONFLICT, L(zhJoin(cfg, "的格式和遊戲原本的不同（" + config.problem + "），不知道怎麼安全地修改。"),
+                        cfg + " does not look like the game's own file (" + config.problem + "), so it cannot be changed safely. ") + restoreHint());
             }
-            int xi = xmxIndex(plist.options);
+            int xi = xmxIndex(config);
+            int vanillaMb = platform.vanillaMemoryMb();
             if (xi < 0) {
-                throw new Fail(CONFLICT, L("Info.plist 找不到可以調整的記憶體上限（要剛好一條 -Xmx，格式像 -Xmx3072m）。要回到原版的 " + VANILLA_MEMORY_MB + " MB，用 Steam 驗證遊戲檔案的完整性。",
-                        "Info.plist has no memory limit this installer can change (exactly one -Xmx, like -Xmx3072m). To go back to the game's " + VANILLA_MEMORY_MB + " MB, verify the game files with Steam."));
+                String detail = platform.noXmxDetail(config, zh);
+                if (detail != null) throw new Fail(CONFLICT, detail);
+                throw new Fail(CONFLICT, L(zhJoin(cfg, "找不到可以調整的記憶體上限（要剛好一條 -Xmx，格式像 -Xmx" + vanillaMb + "m）。要回到原版的 " + vanillaMb + " MB，用 Steam 驗證遊戲檔案的完整性。"),
+                        cfg + " has no memory limit this installer can change (exactly one -Xmx, like -Xmx" + vanillaMb + "m). To go back to the game's " + vanillaMb + " MB, verify the game files with Steam."));
             }
-            int cur = xmxMb(plist.options.get(xi)), rec = recommendedMb(ramGb);
+            int cur = xmxMb(config.options.get(xi)), rec = recommendedMb(ramGb);
             head(L("調整遊戲記憶體上限", "Change the game memory limit"));
-            info(L("  目前最多用 " + cur + " MB（Info.plist 的 " + plist.options.get(xi) + "）。", "  The game can use at most " + cur + " MB now (" + plist.options.get(xi) + " in Info.plist)."));
-            if (rec > 0) info(L("  這台 Mac 約有 " + ramGb + " GB 記憶體，建議 " + rec + " MB。", "  This Mac has about " + ramGb + " GB RAM; " + rec + " MB is recommended."));
-            else if (ramGb > 0) info(L("  這台 Mac 約有 " + ramGb + " GB 記憶體，沒有建議調高的值。", "  This Mac has about " + ramGb + " GB RAM; raising the limit is not recommended."));
-            info(L("  這是遊戲本身的設定：移除修補不會改回；Steam 更新或驗證遊戲檔案後會回到 " + VANILLA_MEMORY_MB + " MB。",
-                    "  It is the game's own setting: removing the patches does not change it back; a Steam update or file verification resets it to " + VANILLA_MEMORY_MB + " MB."));
+            for (String w : platform.memoryWarnings(config, zh)) warn(w);
+            info(L("  目前最多用 " + cur + " MB（" + zhJoin(cfg, "的 ") + config.options.get(xi) + "）。", "  The game can use at most " + cur + " MB now (" + config.options.get(xi) + " in " + cfg + ")."));
+            if (rec > 0) info(L("  " + n().thisMachineZh() + "約有 " + ramGb + " GB 記憶體，建議 " + rec + " MB。", "  This " + n().machineEn() + " has about " + ramGb + " GB RAM; " + rec + " MB is recommended."));
+            else if (ramGb > 0) info(L("  " + n().thisMachineZh() + "約有 " + ramGb + " GB 記憶體，沒有建議調高的值。", "  This " + n().machineEn() + " has about " + ramGb + " GB RAM; raising the limit is not recommended."));
+            info(L("  這是遊戲本身的設定：移除修補不會改回；Steam 更新或驗證遊戲檔案後會回到 " + vanillaMb + " MB。",
+                    "  It is the game's own setting: removing the patches does not change it back; a Steam update or file verification resets it to " + vanillaMb + " MB."));
             List<String> opts = new ArrayList<>(List.of("0"));
             if (rec > 0) {
                 info(L("  [1] 改成建議值 " + rec + " MB", "  [1] Use the recommended " + rec + " MB"));
                 opts.add("1");
             }
             info(L("  [2] 自訂", "  [2] Enter a custom value"));
-            info(L("  [3] 恢復預設 " + VANILLA_MEMORY_MB + " MB", "  [3] Restore the default " + VANILLA_MEMORY_MB + " MB"));
+            info(L("  [3] 恢復預設 " + vanillaMb + " MB", "  [3] Restore the default " + vanillaMb + " MB"));
             info(L("  [0] 返回", "  [0] Back"));
             opts.add("2");
             opts.add("3");
-            String c = choice(L("請輸入數字後按 Return", "Type a number and press Return"), opts, null);
+            String c = choice(L("請輸入數字後按 " + n().enterKey(), "Type a number and press " + n().enterKey()), opts, null);
             if (c.equals("0")) return;
-            int mb = c.equals("1") ? rec : VANILLA_MEMORY_MB;
+            int mb = c.equals("1") ? rec : vanillaMb;
             if (c.equals("2")) {
-                info(L("  輸入 MB 數：" + VANILLA_MEMORY_MB + " 以上的整數，例如 8192（8 GB）。直接按 Return 取消。",
-                        "  Enter a whole number of MB, at least " + VANILLA_MEMORY_MB + ", for example 8192 (8 GB). Press Return alone to cancel."));
+                info(L("  輸入 MB 數：" + vanillaMb + " 以上的整數，例如 8192（8 GB）。直接按 " + n().enterKey() + " 取消。",
+                        "  Enter a whole number of MB, at least " + vanillaMb + ", for example 8192 (8 GB). Press " + n().enterKey() + " alone to cancel."));
                 while (true) {
                     String a = ask("MB");
                     if (a == null || a.isEmpty()) {
                         info(L("已取消。", "Cancelled."));
                         return;
                     }
-                    int n = a.matches("\\d{1,7}") ? Integer.parseInt(a) : -1;
-                    String why = n < VANILLA_MEMORY_MB ? L("請輸入 " + VANILLA_MEMORY_MB + " 以上的整數（單位是 MB，不要加 g 或 m）。", "Enter a whole number of MB, at least " + VANILLA_MEMORY_MB + " (no g or m).")
-                            : ramGb > 0 && n > ramGb * 1024 ? L("這台 Mac 只有約 " + ramGb + " GB 記憶體（" + ramGb * 1024 + " MB），上限不能比它大。", "This Mac has only about " + ramGb + " GB of RAM (" + ramGb * 1024 + " MB); the limit cannot be larger than that.")
-                            : memoryBlocker(plist.options, n);
+                    int num = a.matches("\\d{1,7}") ? Integer.parseInt(a) : -1;
+                    String why = num < vanillaMb ? L("請輸入 " + vanillaMb + " 以上的整數（單位是 MB，不要加 g 或 m）。", "Enter a whole number of MB, at least " + vanillaMb + " (no g or m).")
+                            : ramGb > 0 && num > ramGb * 1024 ? L(n().thisMachineZh() + "只有約 " + ramGb + " GB 記憶體（" + ramGb * 1024 + " MB），上限不能比它大。", "This " + n().machineEn() + " has only about " + ramGb + " GB of RAM (" + ramGb * 1024 + " MB); the limit cannot be larger than that.")
+                            : memoryBlocker(config.allOptions(), num);
                     if (why == null) {
-                        mb = n;
+                        mb = num;
                         break;
                     }
                     bad(why);
                 }
             } else {
-                String why = memoryBlocker(plist.options, mb);
+                String why = memoryBlocker(config.allOptions(), mb);
                 if (why != null) throw new Fail(CONFLICT, why);
             }
             if (mb == cur) {
@@ -1312,20 +1305,20 @@ public final class PatchInstaller {
             info(L("  遊戲記憶體上限：", "  Game memory limit: ") + cur + " → " + mb + " MB");
             // shortcut: 「過半」是經驗值（建議值表最高是 RAM 的 37.5%），沒實測；有玩家回報再調
             if (c.equals("2") && ramGb > 0 && mb > ramGb * 512) {
-                warn(L(mb + " MB 超過這台 Mac 記憶體（約 " + ramGb + " GB）的一半。遊戲的貼圖和其他程式也要用記憶體，設太高整台 Mac 會變慢。",
-                        mb + " MB is more than half of this Mac's RAM (about " + ramGb + " GB). The game's textures and other programs need memory too; setting it too high slows the whole Mac down."));
+                warn(L(mb + " MB 超過" + n().thisMachineZh() + "記憶體（約 " + ramGb + " GB）的一半。遊戲的貼圖和其他程式也要用記憶體，設太高" + n().wholeMachineZh() + "會變慢。",
+                        mb + " MB is more than half of this " + n().machineEn() + "'s RAM (about " + ramGb + " GB). The game's textures and other programs need memory too; setting it too high slows the whole " + n().machineEn() + " down."));
             }
-            if (!confirm(L("確定要修改嗎？輸入 Y 按 Return 開始（輸入 N 取消）", "Change it now? Type Y and press Return to start (N to cancel)"))) {
+            if (!confirm(L("確定要修改嗎？輸入 Y 按 " + n().enterKey() + " 開始（輸入 N 取消）", "Change it now? Type Y and press " + n().enterKey() + " to start (N to cancel)"))) {
                 info(L("已取消。", "Cancelled."));
                 return;
             }
-            byte[] newPlist = plist.replace(xi, "-Xmx" + mb + "m");
+            byte[] newConfig = config.replace(xi, "-Xmx" + mb + "m");
             writeProbe();
             try {
                 clearLeftovers();
-                publish(plistPath, newPlist, "plist");
+                publish(platform.configPath(), newConfig, "config");
             } catch (IOException e) {
-                throw new Fail(WRITE, L("寫不進 Info.plist，沒有變更任何檔案：", "Could not write Info.plist; nothing was changed: ") + e.getMessage());
+                throw new Fail(WRITE, L("寫不進 " + cfg + "，沒有變更任何檔案：", "Could not write " + cfg + "; nothing was changed: ") + e.getMessage());
             }
             good(L("完成：遊戲記憶體上限已改成 " + mb + " MB，下次啟動遊戲生效。", "Done: the game memory limit is now " + mb + " MB. It takes effect the next time the game starts."));
         } finally {

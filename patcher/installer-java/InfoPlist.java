@@ -1,9 +1,5 @@
 import java.io.ByteArrayInputStream;
 import java.io.StringReader;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.CodingErrorAction;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Predicate;
@@ -21,15 +17,9 @@ import org.xml.sax.InputSource;
  * 插入或刪除的永遠是一整行，所以拿掉自家行後其餘位元組與原檔相同，卸載就逐位元組回到原樣
  * （例外：玩家同意調高的 -Xmx 值是遊戲設定，卸載不改回）。
  */
-final class InfoPlist {
+final class InfoPlist extends LaunchConfig {
     private static final String KEY = "<key>JVMOptions</key>";
 
-    final byte[] bytes;
-    final boolean bom;
-    final String text;
-    final String nl;
-    /** JVMOptions 的值（依序）；problem 非 null 時可能不完整。 */
-    final List<String> options = new ArrayList<>();
     /** 每個值所在整行的 [起, 迄)（含換行）。 */
     final List<int[]> lines = new ArrayList<>();
     /** 每個值在 &lt;string&gt; 與 &lt;/string&gt; 之間的 [起, 迄)。 */
@@ -37,21 +27,9 @@ final class InfoPlist {
     int closeLineStart = -1;
     String workingDirectory;
     boolean hasClassPath;
-    String problem;
 
     private InfoPlist(byte[] bytes) {
-        this.bytes = bytes;
-        this.bom = bytes.length >= 3 && (bytes[0] & 0xff) == 0xEF && (bytes[1] & 0xff) == 0xBB && (bytes[2] & 0xff) == 0xBF;
-        String t;
-        try {
-            t = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(bytes, bom ? 3 : 0, bytes.length - (bom ? 3 : 0))).toString();
-        } catch (CharacterCodingException e) {
-            t = null;
-        }
-        this.text = t;
-        this.nl = t != null && t.contains("\r\n") ? "\r\n" : "\n";
+        super(bytes);
     }
 
     static InfoPlist parse(byte[] bytes) {
@@ -196,6 +174,7 @@ final class InfoPlist {
      * 拿掉所有 ours 的行；newArg 非 null 時在剩下的第一個選項前插一行（排第一，比其他 agent 先跑）。
      * 沒有變動回 null。寫回前驗證：重新解析的選項正好是預期，且兩邊拿掉自家行後逐位元組相同。
      */
+    @Override
     byte[] edit(Predicate<String> ours, String newArg) {
         if (problem != null) throw new IllegalStateException("Info.plist is not editable: " + problem);
         List<String> expected = new ArrayList<>();
@@ -228,6 +207,7 @@ final class InfoPlist {
     }
 
     /** 把第 k 個選項的文字就地換掉（同一行，其餘位元組不動）；寫回前重新解析，只有那一項不同才算過。 */
+    @Override
     byte[] replace(int k, String value) {
         if (problem != null) throw new IllegalStateException("Info.plist is not editable: " + problem);
         int[] v = values.get(k);
@@ -258,17 +238,6 @@ final class InfoPlist {
             from = span[1];
         }
         return b.append(text, from, text.length()).toString();
-    }
-
-    private byte[] encode(String t) {
-        byte[] body = t.getBytes(StandardCharsets.UTF_8);
-        if (!bom) return body;
-        byte[] out = new byte[body.length + 3];
-        out[0] = (byte) 0xEF;
-        out[1] = (byte) 0xBB;
-        out[2] = (byte) 0xBF;
-        System.arraycopy(body, 0, out, 3, body.length);
-        return out;
     }
 
     private static String unescape(String s) {
