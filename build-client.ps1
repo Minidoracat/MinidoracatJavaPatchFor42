@@ -11,7 +11,7 @@ if (-not (Test-Path -LiteralPath $JAVAC)) { throw '找不到 JDK 25' }
 $JAR = Join-Path $R 'work/projectzomboid.jar'
 if (-not (Test-Path -LiteralPath $JAR)) { throw '缺 work/projectzomboid.jar' }
 $GAME_VERSION = '42.22.2'
-$PACKAGE_VERSION = '0.3.8'
+$PACKAGE_VERSION = '0.3.9'
 $DIST = Join-Path $R 'dist-client-modular'
 $OUT = Join-Path $R 'work/out-client-modular'
 $GEN = Join-Path $R 'work/gen-client-modular'
@@ -649,7 +649,7 @@ Minidoracat Client Patches $PACKAGE_VERSION / PZ $GAME_VERSION
 (English: README-INSTALL.txt)
 
 【這是什麼】
-只改你自己電腦上的遊戲，修三個問題、減輕兩個效能問題。42.22 起遊戲 jar 有簽章，修補改由一個小小的
+只改你自己電腦上的遊戲，修四個問題、減輕兩個效能問題。42.22 起遊戲 jar 有簽章，修補改由一個小小的
 Java agent 在遊戲載入時套上：安裝器把 $AGENT_JAR_NAME 和一個小小的載入器（$LOADER_NAME）放進遊戲資料夾裡的
 .mdc-patches 資料夾，並在 ProjectZomboid64.json 加一條啟動參數（-agentpath:...）。projectzomboid.jar 本身不會被改。
 $fixListZh
@@ -939,7 +939,7 @@ Minidoracat Client Patches $PACKAGE_VERSION macOS 版 / PZ $GAME_VERSION
 (English: README-INSTALL.txt)
 
 【這是什麼】
-只改你自己 Mac 上的遊戲，修三個問題、減輕兩個效能問題。42.22 起遊戲 jar 有簽章，修補改由一個小小的
+只改你自己 Mac 上的遊戲，修四個問題、減輕兩個效能問題。42.22 起遊戲 jar 有簽章，修補改由一個小小的
 Java agent 在遊戲載入時套上：安裝器把 $AGENT_JAR_NAME 放進 Project Zomboid.app/Contents/Java/.mdc-patches，
 並在 Project Zomboid.app/Contents/Info.plist 加一條啟動參數（-javaagent:...）。projectzomboid.jar 本身不會被改。
 $fixListZh
@@ -1124,11 +1124,10 @@ paste the same line again.
 INSTALL WITH THIS TAR.GZ (without pasting a command)
 Do not run this as root or with sudo (the installer refuses with code 7).
 1. Quit the game.
-2. Extract $tarNameLinux into a new folder:
-   tar -xzf $tarNameLinux
-   Keep all the files together.
-3. In that folder, run:
-   bash Install-Patches.sh
+2. Make a new folder and extract $tarNameLinux into it (keep all the files together):
+   mkdir mdc-patches && tar -xzf $tarNameLinux -C mdc-patches
+3. Run:
+   bash mdc-patches/Install-Patches.sh
    The installer finds the game through Steam by itself (set PZ_DIR to the game folder if
    the game is not in a Steam library, or paste the path when prompted).
 4. Type 1 and press Enter (install or update patches).
@@ -1213,10 +1212,12 @@ Boundaries
   when you agree, the -Xmx value (the option goes first in top-level vmArgs, so this
   package starts before other agents). Other Java agents (-javaagent, -agentlib,
   -agentpath) stay, but changing the same class as another agent is not supported: a class
-  that was changed before this package sees it is skipped ([mdc-agent] NOT APPLIED in the
-  console), and changes another agent makes after this package cannot be detected.
-- The console (Zomboid/console.txt) shows [mdc-agent] ARMED when the patches are active
-  and [mdc-agent] DISARMED (with the reason) when they switched themselves off.
+  that was changed before this package sees it is skipped ([mdc-agent] NOT APPLIED), and
+  changes another agent makes after this package cannot be detected.
+- [mdc-agent] ARMED (the patches are active) and [mdc-agent] DISARMED (with the reason; they
+  switched themselves off) are printed before the game opens console.txt, so look for them in
+  the launcher's log, Zomboid/projectzomboid.sh.log. Zomboid/console.txt shows
+  [MinidoracatPatches] ... compatible=true and one installed= line per module.
 - Never remove patches while the game is running; the installer refuses (code 4).
 - Nothing is uploaded. Profiler captures stay in Zomboid/Lua/MinidoracatDevProfiler/captures/.
 "@
@@ -1225,7 +1226,7 @@ Minidoracat Client Patches $PACKAGE_VERSION Linux 版 / PZ $GAME_VERSION
 (English: README-INSTALL.txt)
 
 【這是什麼】
-只改你自己電腦上的遊戲，修三個問題、減輕兩個效能問題。42.22 起遊戲 jar 有簽章，修補改由一個小小的
+只改你自己電腦上的遊戲，修四個問題、減輕兩個效能問題。42.22 起遊戲 jar 有簽章，修補改由一個小小的
 Java agent 在遊戲載入時套上：安裝器把 $AGENT_JAR_NAME 放進 projectzomboid/.mdc-patches，
 並在 projectzomboid/ProjectZomboid64.json 頂層 vmArgs 最前面加一條啟動參數（-javaagent:...）。projectzomboid.jar 本身不會被改。
 $fixListZh
@@ -1251,9 +1252,10 @@ $fixListZh
 【用這個 tar.gz 安裝（不想貼指令時）】
 不要用 root 或 sudo 執行（安裝器會以 code 7 拒絕）。
 1. 結束遊戲。
-2. 用 tar -xzf $tarNameLinux 解到新資料夾（檔案要放在一起，不要只拉出其中一個）。
-3. 在該資料夾執行：
-   bash Install-Patches.sh
+2. 建一個新資料夾，把 $tarNameLinux 解進去（檔案要放在一起，不要只拉出其中一個）：
+   mkdir mdc-patches && tar -xzf $tarNameLinux -C mdc-patches
+3. 執行：
+   bash mdc-patches/Install-Patches.sh
    程式會自己透過 Steam 找到遊戲；遊戲不在 Steam 資料庫裡時，可以用 PZ_DIR 環境變數指定遊戲資料夾，
    找不到時也會請你貼上路徑。
 4. 輸入 1 按 Enter（安裝或更新修補）。
@@ -1314,8 +1316,9 @@ $modulesZh
   後面加的參數也會原樣交給安裝器（bash -c "`$(curl ...)" status）。遊戲不在 Steam 資料庫裡時，用 PZ_DIR 指定遊戲資料夾的路徑。
 - 只在 ProjectZomboid64.json 頂層 vmArgs 最前面加或拿掉自己那一條 -javaagent（比其他 agent 先啟動），以及你同意時改 -Xmx 的值；不改遊戲 JAR。
   其他 Java agent（-javaagent、-agentlib、-agentpath）照樣保留，但不支援和它們修改同一個 class：在本包之前就被改過的 class
-  不換（console 印 [mdc-agent] NOT APPLIED）；別的 agent 在本包之後才改的，本包偵測不到。
-- console（Zomboid/console.txt）印 [mdc-agent] ARMED＝修補已啟用；[mdc-agent] DISARMED（附原因）＝修補自己停用、照原版跑。
+  不換（印 [mdc-agent] NOT APPLIED）；別的 agent 在本包之後才改的，本包偵測不到。
+- [mdc-agent] ARMED＝修補已啟用；[mdc-agent] DISARMED（附原因）＝修補自己停用、照原版跑。這兩行在遊戲開 console.txt 之前就印出，
+  要看啟動器的記錄 Zomboid/projectzomboid.sh.log。Zomboid/console.txt 會有 [MinidoracatPatches] … compatible=true，以及每個模組一行 installed=。
 - 遊戲執行中不得移除修補，安裝器會拒絕（代碼 4）。
 
 資料僅保存本機：Zomboid/Lua/MinidoracatDevProfiler/captures/。
@@ -1384,7 +1387,7 @@ foreach ($ps in 'powershell.exe', 'pwsh.exe') {
     Assert-Ok "bootstrap-test.ps1 ($ps)"
 }
 $zip = Join-Path $outDir $zipName
-Copy-Item -LiteralPath $zipDist, $bootWinDist -Destination $outDir -Force
+# 三平台的產物都測過才一起複製到 output（見最後），任何一段失敗 output 都不會混到兩次建置
 # 一行指令（install-mac.sh）和它要下載的 zip 出自同一次建置：先放在 $DIST、測過才複製到 output
 $zipMacDist = Join-Path $DIST $zipNameMac
 if (Test-Path -LiteralPath $zipMacDist) { Remove-Item -LiteralPath $zipMacDist -Force }
@@ -1401,7 +1404,6 @@ Assert-Ok 'bash -n install-mac.sh'
 & $BASH "$R\patcher\tests-installer-java\command-test.sh" $pkgMac (Join-Path $R 'work/mac-command-test') $bootstrapDist.Replace('\', '/') $zipMacDist.Replace('\', '/')
 Assert-Ok 'command-test.sh'
 $zipMac = Join-Path $outDir $zipNameMac
-Copy-Item -LiteralPath $zipMacDist, $bootstrapDist -Destination $outDir -Force
 # Linux 一行指令（install-linux.sh）和它要下載的 tar.gz 出自同一次建置：先放在 $DIST、測過才複製到 output
 $tarLinuxDist = Join-Path $DIST $tarNameLinux
 if (Test-Path -LiteralPath $tarLinuxDist) { Remove-Item -LiteralPath $tarLinuxDist -Force }
@@ -1417,7 +1419,7 @@ Assert-Ok 'bash -n install-linux.sh'
 & $BASH "$R\patcher\tests-installer-java\linux-test.sh" (Join-Path $R 'work/lt').Replace('\', '/') $pkgLinux.Replace('\', '/') $bootLinuxDist.Replace('\', '/') $tarLinuxDist.Replace('\', '/')
 Assert-Ok 'linux-test.sh'
 $tarLinux = Join-Path $outDir $tarNameLinux
-Copy-Item -LiteralPath $tarLinuxDist, $bootLinuxDist -Destination $outDir -Force
+Copy-Item -LiteralPath $zipDist, $bootWinDist, $zipMacDist, $bootstrapDist, $tarLinuxDist, $bootLinuxDist -Destination $outDir -Force
 Write-Host "完成：$zip"
 Write-Host "完成：$zipMac"
 Write-Host "完成：$tarLinux"

@@ -433,6 +433,16 @@ check_lang_matrix "C" "" "" "" status
 [ "$(cat "$ARGS_OUT.lc" 2> /dev/null)" = "C.UTF-8" ] && pass_check || fail "LC_ALL for java under C: '$(cat "$ARGS_OUT.lc" 2> /dev/null)'"
 check_lang_matrix "" "" "en_US.UTF-8" "" status
 [ -f "$ARGS_OUT.lc" ] && [ -z "$(cat "$ARGS_OUT.lc")" ] && pass_check || fail "LC_ALL for java under en_US.UTF-8 should stay unset"
+# 16h: 系統沒有 C.UTF-8（假 locale 一律回 ANSI）→ 不設 LC_ALL，照原本的環境執行
+NO_CUTF8="$W/no-c-utf8"
+mkdir -p "$NO_CUTF8"
+printf '#!/bin/bash\necho ANSI_X3.4-1968\n' > "$NO_CUTF8/locale"
+chmod +x "$NO_CUTF8/locale"
+rm -f "$ARGS_OUT" "$ARGS_OUT.lc"
+HOME="$H1" PATH="$NO_CUTF8:$PATH" LC_ALL='' LC_MESSAGES='' LANG=C LANGUAGE='' \
+    bash "$P/Install-Patches.sh" status > "$W/out.txt" 2>&1 < /dev/null
+[ $? -eq 0 ] && pass_check || { fail "no C.UTF-8: exit != 0"; cat "$W/out.txt"; }
+[ -f "$ARGS_OUT.lc" ] && [ -z "$(cat "$ARGS_OUT.lc")" ] && pass_check || fail "LC_ALL for java without C.UTF-8 should stay unset: '$(cat "$ARGS_OUT.lc" 2> /dev/null)'"
 
 # ------------------------------------------------------------------ bootstrap 段
 FB_CURL="$W/fb-curl"

@@ -167,8 +167,12 @@ if [ -r /proc/meminfo ]; then
 fi
 
 # Java converts file-name arguments with the locale's charset: under C/POSIX a non-ASCII game path throws InvalidPathException.
+# Only switch when C.UTF-8 exists (older systems lack it; a broken LC_ALL would be worse than the current charset).
 # --lang is always passed below, so this does not change the installer's language.
-case "$(locale charmap 2> /dev/null)" in UTF-8) ;; *) export LC_ALL=C.UTF-8 ;; esac
+case "$(locale charmap 2> /dev/null)" in
+    UTF-8) ;;
+    *) [ "$({ LC_ALL=C.UTF-8 locale charmap; } 2> /dev/null)" = UTF-8 ] && export LC_ALL=C.UTF-8 ;;
+esac
 
 if [ -n "$USER_LANG" ]; then
     exec "$JAVA" -jar "$INSTALLER" --game-dir "$GAME_DIR" --package-dir "$DIR" --ram-gb "$RAM_GB" "$@"
