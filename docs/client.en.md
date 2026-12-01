@@ -27,8 +27,8 @@ recommendation for your computer. Choose `5`, then `1` for the recommended value
 least 3072 and at most your RAM; it warns above half of your RAM) or `3` to restore the game's default 3072 MB, and
 confirm with `Y`. It only changes `-Xmx` in `ProjectZomboid64.json` (`Info.plist` on macOS), works with or without the
 patches installed, and takes effect the next time the game starts. Removing the patches keeps the value; Steam's
-"Verify integrity of game files" puts 3072 MB back. On Windows, PZ_Optimization may change the value itself when the
-game starts.
+"Verify integrity of game files" puts 3072 MB back. On Windows and Linux, PZ_Optimization may change the value itself
+when the game starts.
 
 To run one action without the menu, use `& ([scriptblock]::Create((irm <the URL above>))) status`; the trailing
 arguments go to the installer unchanged (`status`, `uninstall -All`; `-Lang en` alone opens the menu in English). The
@@ -119,10 +119,22 @@ The installer runs with the Java that comes with the game, finds `Project Zomboi
 
 <a id="linux"></a>
 
-**Linux (native Steam client, manual install).** There is no Linux installer; the native Linux Steam launcher can load the Java agent from the `-macOS.zip` release package directly (tested with 0.3.8 on x86-64 Linux and Project Zomboid 42.22.2). Quit the game before starting.
+**Linux (native Steam client).** Quit the game, open a terminal, paste this line and press Enter:
 
-1. Download `MinidoracatClientPatches-<game version>-<package version>-macOS.zip` and `SHA256SUMS.txt` from the [latest release](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest). Run `sha256sum MinidoracatClientPatches-<game version>-<package version>-macOS.zip` and compare it with the ZIP's entry in `SHA256SUMS.txt` before extracting. In Steam, choose **Manage → Browse local files**, open the lowercase `projectzomboid` folder containing `ProjectZomboid64.json`, and compare `sha256sum projectzomboid.jar` there with `jq -r .jarSha256 manifest.json` in the extracted folder. Continue only if the two hashes match.
-2. In the extracted folder, use `jq` to generate the installation record for the modules you will load. For less than 32 GB of RAM, use `client-fixes-lowmem` in **both** the command and the launcher option below. For vehicle fixes only, or if you run PZ_Optimization or another mod that replaces game classes, use `client-fixes-compat` in both places; the manual install skips the installer's conflict check, and with `client-fixes-standard` next to PZ_Optimization, 10 classes are not patched and the main menu shows `CHECK FAILED` (see [Mods that replace game classes](#mods-that-replace-game-classes)).
+```sh
+bash -c "$(curl -fsSL https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/download/install-linux.sh)"
+```
+
+Without `curl`, replace `curl -fsSL` with `wget -qO-`. It downloads `MinidoracatClientPatches-<game version>-<package version>-Linux.tar.gz` from the newest release, checks its SHA-256 against the value built into the script, and opens the installer's menu (the same as on Windows). The menu language follows the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set, or `LANGUAGE`: Traditional Chinese if it is Chinese, English otherwise; press `L` to switch. Installing, removing everything, item `5` for the memory limit, and adding `status`, `uninstall --all` or `--lang en` to the end of the line work the same as on macOS (see above). Do not run it with `sudo` or as root: the files would belong to root and Steam could not update them later, so the installer refuses. To install an older version, replace `releases/latest/download/install-linux.sh` in the URL with `releases/download/client-v<package version>/install-linux.sh` (the file exists from 0.3.9).
+
+The installer runs with the Java that comes with the game (`projectzomboid/jre64/bin/java`). It looks for the game in these Steam folders and in the other libraries their `libraryfolders.vdf` lists: `~/.local/share/Steam`, `~/.steam/steam` (and `root`, `debian-installation`), `~/.var/app/com.valvesoftware.Steam/` for the Flatpak Steam and `~/snap/steam/common/` for the Snap Steam. If it cannot find the game it asks you to paste the path; you can also set `PZ_DIR` (the lowercase `projectzomboid` folder or the `ProjectZomboid` folder above it). It copies `MinidoracatClientPatches.jar` into `projectzomboid/.mdc-patches` and adds one `-javaagent:` option at the front of the top-level `vmArgs` in `ProjectZomboid64.json`; the Linux launcher loads a Java agent directly, so there is no loader DLL. Apart from a memory limit you agreed to raise, `ProjectZomboid64.json` only gains that one line, and removing everything restores the original file byte for byte. When the limit is below the recommendation for your computer (the same as on Windows), the installer asks whether to raise it. If you installed with the manual steps below, you can switch to the command; the installer takes over.
+
+**Native build only.** When Steam forces Proton for Project Zomboid, it installs the Windows build (the game folder has `ProjectZomboid64.exe`), and the installer stops and explains the fix: in Steam, right-click Project Zomboid → **Properties** → **Compatibility**, turn off the forced Steam Play compatibility tool, wait for Steam to download the Linux build, and run it again. If the installer cannot run the game's own Java (for example on NixOS and other systems without the usual Linux directory layout), use the manual steps below.
+
+**Linux manual install.** If you do not want the installer, the native Linux Steam launcher can also load the Java agent from the release package directly (the manual steps were tested with 0.3.8 on x86-64 Linux and Project Zomboid 42.22.2, using the `-macOS.zip` then). Quit the game before starting.
+
+1. Download `MinidoracatClientPatches-<game version>-<package version>-Linux.tar.gz` and `SHA256SUMS.txt` from the [latest release](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest). Run `sha256sum MinidoracatClientPatches-<game version>-<package version>-Linux.tar.gz` and compare it with the file's entry in `SHA256SUMS.txt`, then unpack it with `tar -xzf` in a new folder. In Steam, choose **Manage → Browse local files**, open the lowercase `projectzomboid` folder containing `ProjectZomboid64.json`, and compare `sha256sum projectzomboid.jar` there with `jq -r .jarSha256 manifest.json` in the unpacked folder. Continue only if the two hashes match.
+2. In the unpacked folder, use `jq` to generate the installation record for the modules you will load. For less than 32 GB of RAM, use `client-fixes-lowmem` in **both** the command and the launcher option below. For vehicle fixes only, or if you run PZ_Optimization or another mod that replaces game classes, use `client-fixes-compat` in both places; the manual install skips the installer's conflict check, and with `client-fixes-standard` next to PZ_Optimization, 10 classes are not patched and the main menu shows `CHECK FAILED` (see [Mods that replace game classes](#mods-that-replace-game-classes)).
 
    ```sh
    jq -e --arg variant client-fixes-standard '{

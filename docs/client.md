@@ -13,7 +13,7 @@ irm https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/dow
 
 它會從最新的發布下載 `MinidoracatClientPatches-<遊戲版本>-<包版本>.zip`，用腳本內建的值比對 SHA-256，解壓到暫存資料夾再開安裝器的選單；暫存資料夾用完就刪。選單跟著 Windows 的顯示語言或地區格式（任一是中文就用繁體中文，否則英文），按 `L` 切換中英。安裝或更新：輸入 `1`（安裝或更新）、`1`（客戶端修復），直接按 Enter 選建議的版本（32GB 以上 RAM 選標準版，其餘選省記憶體版；遊戲資料夾裡已有其他 MOD 替換完整版要修補的 class 時建議相容版），問到遊戲記憶體上限時按 Enter 調到建議值，再輸入 `Y` 確認；完成後按 Enter，再輸入 `0` 離開。要換其他版本也是選 `1`；要全部移除或看狀態，貼同一行，在選單選 `3`（全部移除）或 `4`（查看狀態）。
 
-**調整遊戲記憶體上限（0.3.7 起）。** 主選單的 `5` 會顯示目前的上限和這台電腦的建議值。選 `5` 之後輸入 `1` 改成建議值、`2` 自己輸入（MB 整數，至少 3072、不能超過電腦的記憶體，超過一半會提醒）、`3` 恢復遊戲預設的 3072 MB，再輸入 `Y` 確認。它只改 `ProjectZomboid64.json`（macOS 是 `Info.plist`）的 `-Xmx`，有沒有裝修補都能用，下次開遊戲生效。移除修補不會改回；Steam 的「驗證遊戲檔案的完整性」會回到 3072 MB。Windows 裝了 PZ_Optimization 時，它可能在遊戲啟動時自己改掉這個值。
+**調整遊戲記憶體上限（0.3.7 起）。** 主選單的 `5` 會顯示目前的上限和這台電腦的建議值。選 `5` 之後輸入 `1` 改成建議值、`2` 自己輸入（MB 整數，至少 3072、不能超過電腦的記憶體，超過一半會提醒）、`3` 恢復遊戲預設的 3072 MB，再輸入 `Y` 確認。它只改 `ProjectZomboid64.json`（macOS 是 `Info.plist`）的 `-Xmx`，有沒有裝修補都能用，下次開遊戲生效。移除修補不會改回；Steam 的「驗證遊戲檔案的完整性」會回到 3072 MB。Windows 與 Linux 裝了 PZ_Optimization 時，它可能在遊戲啟動時自己改掉這個值。
 
 要直接執行某個動作而不開選單，改用 `& ([scriptblock]::Create((irm <上面的網址>))) status` 這種寫法，最後的參數原樣交給安裝器（例如 `status`、`uninstall -All`；只加 `-Lang en` 會用英文開選單）。這行指令執行的是本 repo 發布頁上的 `install-windows.ps1`，用它就是信任這個 repo 和 GitHub；比對 SHA-256 只能擋下載損壞或版本不同步，擋不了 repo 被盜用。想先看內容可以只執行 `irm <那個網址>`。要裝舊版，把網址裡的 `releases/latest/download` 換成 `releases/download/client-v<包版本>`（0.3.5 起才有這個檔；0.3.5 不帶參數時會直接安裝，不開選單）。
 
@@ -56,10 +56,22 @@ irm https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/dow
 
 <a id="linux"></a>
 
-**Linux 原生 Steam 客戶端（手動安裝）。** Linux 沒有安裝程式；原生 Linux Steam 啟動器可以直接載入 `-macOS.zip` 發布包裡的 Java agent（已在 x86-64 Linux 上以 0.3.8 和 Project Zomboid 42.22.2 測試）。開始前請先結束遊戲。
+**Linux 原生 Steam 客戶端。** 結束遊戲，打開終端機，貼上這一行按 Enter：
 
-1. 從[最新版本](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest)下載 `MinidoracatClientPatches-<遊戲版本>-<包版本>-macOS.zip` 和 `SHA256SUMS.txt`。執行 `sha256sum MinidoracatClientPatches-<遊戲版本>-<包版本>-macOS.zip`，與 `SHA256SUMS.txt` 中這個 ZIP 的值比對，相符後解壓縮。確認遊戲版本與修補包對應：在 Steam 選「管理 → 瀏覽本機檔案」，開啟含有 `ProjectZomboid64.json` 的小寫 `projectzomboid` 資料夾，在那裡執行 `sha256sum projectzomboid.jar`，並與解壓縮資料夾裡 `jq -r .jarSha256 manifest.json` 的結果比對，兩者相符才繼續。
-2. 在解壓縮的資料夾內，用 `jq` 依照要載入的模組產生安裝紀錄。記憶體少於 32 GB 時，請將下方指令和啟動參數中的 `client-fixes-standard` **都改成** `client-fixes-lowmem`。只需要車輛修補，或有裝 PZ_Optimization 及其他替換遊戲 class 的 MOD 時，兩處都改用 `client-fixes-compat`；手動安裝會略過安裝器的衝突檢查，和 PZ_Optimization 一起裝標準版會有 10 個 class 沒有套用到修補，主選單會顯示 `CHECK FAILED`（見[和替換遊戲 class 的 MOD 一起用](#mods-that-replace-game-classes)）。
+```sh
+bash -c "$(curl -fsSL https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/download/install-linux.sh)"
+```
+
+沒有 `curl` 時，把 `curl -fsSL` 換成 `wget -qO-`。它會從最新的發布下載 `MinidoracatClientPatches-<遊戲版本>-<包版本>-Linux.tar.gz`，用腳本內建的值比對 SHA-256，再開安裝器的選單（和 Windows 版相同）。選單語言看 `LC_ALL`、`LC_MESSAGES`、`LANG` 第一個有設定的值，或 `LANGUAGE`：是中文就用繁體中文，否則英文；按 `L` 切換中英。安裝、全部移除、主選單 `5` 調整記憶體上限，以及在同一行最後加 `status`、`uninstall --all`、`--lang en` 的用法都和 macOS 相同（見上方）。不要用 `sudo` 或 root 執行：裝出來的檔案會變成 root 的，之後 Steam 更新不了，所以安裝器會直接拒絕。要裝舊版，把網址裡的 `releases/latest/download/install-linux.sh` 換成 `releases/download/client-v<包版本>/install-linux.sh`（0.3.9 起才有這個檔）。
+
+安裝器用遊戲自帶的 Java（`projectzomboid/jre64/bin/java`）執行。它會在這些 Steam 資料夾，以及它們的 `libraryfolders.vdf` 列出的其他資料庫找遊戲：`~/.local/share/Steam`、`~/.steam/steam`（還有 `root`、`debian-installation`）、Flatpak 版的 `~/.var/app/com.valvesoftware.Steam/`、Snap 版的 `~/snap/steam/common/`。找不到時會請你貼上路徑，也可以用環境變數 `PZ_DIR` 指定（小寫的 `projectzomboid` 資料夾或上一層的 `ProjectZomboid` 都可以）。它把 `MinidoracatClientPatches.jar` 放進 `projectzomboid/.mdc-patches`，並在 `ProjectZomboid64.json` 最外層 `vmArgs` 的最前面加一條 `-javaagent:` 啟動參數；Linux 的啟動器可以直接載入 Java agent，不需要載入器 DLL。除了你同意調高的記憶體上限，`ProjectZomboid64.json` 只會多那一行，全部移除後逐位元組回到原本的檔案。上限低於這台電腦的建議值時（建議值和 Windows 版相同），安裝器會問要不要調高。之前照下面的手動步驟裝過的，可以直接改用這一行，安裝器會接手。
+
+**只支援原生版。** Steam 對 Project Zomboid 強制使用 Proton 時，裝的是 Windows 版（遊戲資料夾裡是 `ProjectZomboid64.exe`），安裝器會停下來說明怎麼改：在 Steam 對 Project Zomboid 按右鍵 →「內容」→「相容性」，取消強制使用 Steam Play 相容性工具，等 Steam 下載 Linux 版後再執行一次。安裝器跑不動遊戲自帶的 Java 時（例如 NixOS 這類不照一般 Linux 目錄結構的系統），改用下面的手動步驟。
+
+**Linux 手動安裝。** 不想用安裝器時，原生 Linux Steam 啟動器也可以直接載入發布包裡的 Java agent（手動步驟已在 x86-64 Linux 上以 0.3.8 和 Project Zomboid 42.22.2 測試，當時用的是 `-macOS.zip`）。開始前請先結束遊戲。
+
+1. 從[最新版本](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest)下載 `MinidoracatClientPatches-<遊戲版本>-<包版本>-Linux.tar.gz` 和 `SHA256SUMS.txt`。執行 `sha256sum MinidoracatClientPatches-<遊戲版本>-<包版本>-Linux.tar.gz`，與 `SHA256SUMS.txt` 中這個檔案的值比對，相符後在一個新資料夾裡用 `tar -xzf` 解開。確認遊戲版本與修補包對應：在 Steam 選「管理 → 瀏覽本機檔案」，開啟含有 `ProjectZomboid64.json` 的小寫 `projectzomboid` 資料夾，在那裡執行 `sha256sum projectzomboid.jar`，並與解開的資料夾裡 `jq -r .jarSha256 manifest.json` 的結果比對，兩者相符才繼續。
+2. 在解開的資料夾內，用 `jq` 依照要載入的模組產生安裝紀錄。記憶體少於 32 GB 時，請將下方指令和啟動參數中的 `client-fixes-standard` **都改成** `client-fixes-lowmem`。只需要車輛修補，或有裝 PZ_Optimization 及其他替換遊戲 class 的 MOD 時，兩處都改用 `client-fixes-compat`；手動安裝會略過安裝器的衝突檢查，和 PZ_Optimization 一起裝標準版會有 10 個 class 沒有套用到修補，主選單會顯示 `CHECK FAILED`（見[和替換遊戲 class 的 MOD 一起用](#mods-that-replace-game-classes)）。
 
    ```sh
    jq -e --arg variant client-fixes-standard '{

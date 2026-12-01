@@ -4,7 +4,7 @@
 
 **Project Zomboid Build 42**（目前對應 **42.22.2**）的非官方 bytecode 修補，修正我們經營高人數多人伺服器時找到的原版 bug 與效能熱點。分成兩部分：
 
-- **客戶端修補包**（給玩家，Windows 與 macOS；Linux 要手動安裝）：修隊友和殭屍隱形、幾種斷線和開車瞬移。[修了什麼](#客戶端修補修了什麼)・[安裝](#客戶端修補安裝)
+- **客戶端修補包**（給玩家，Windows、macOS 與 Linux）：修隊友和殭屍隱形、幾種斷線和開車瞬移。[修了什麼](#客戶端修補修了什麼)・[安裝](#客戶端修補安裝)
 - **伺服器修補**（給 dedicated server 服主）：讓主迴圈不再凍結，chunk、動物、車輛不再遺失，並減少主執行緒耗時與頻寬。[修了什麼](#伺服器修補修了什麼)・[建置與部署](#伺服器建置與部署)
 
 兩者都以 Java agent 載入，官方 `projectzomboid.jar` 不會被修改。遊戲更新後修補會自動停用，等裝上對應新版遊戲的版本才再啟用。每一項修補都有完整的根因分析，見[文件](#文件)。
@@ -39,14 +39,19 @@ irm https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/dow
 /bin/bash -c "$(curl -fsSL https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/download/install-mac.sh)"
 ```
 
+**Linux**（原生 Steam 客戶端）：結束遊戲，打開終端機，貼上這一行按 Enter（不要加 `sudo`）：
+
+```sh
+bash -c "$(curl -fsSL https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/download/install-linux.sh)"
+```
+
 在選單輸入 `1`（安裝或更新）、`1`（客戶端修復），直接按 Enter 選建議的版本，問到遊戲記憶體上限時按 Enter 調到建議值，再輸入 `Y` 確認。要全部移除，貼同一行，選 `3`。
 
 - 遊戲更新前不必先移除：遊戲一更新，修補就自動停用、照原版執行。遊戲更新或 Steam 驗證檔案讓修補停用時，再貼一次這一行（遊戲換了新版本時，要等對應的新包發布）。
 - 有裝 PZ_Optimization 或其他替換遊戲 class 的 MOD 時，裝相容版（安裝器會建議）。
+- Linux 只支援原生版：Steam 強制用 Proton 時裝的是 Windows 版，安裝器會停下來說明怎麼改。
 
-**Linux**（原生 Steam 客戶端）：沒有安裝器，照[手動安裝步驟](docs/client.md#linux)用 macOS 包安裝。
-
-不貼指令的下載方式、遊戲記憶體上限、和替換遊戲 class 的 MOD 一起用、Windows 智慧型應用程式控制、macOS 細節與自行建置，見[完整安裝說明](docs/client.md)。
+不貼指令的下載方式、遊戲記憶體上限、和替換遊戲 class 的 MOD 一起用、Windows 智慧型應用程式控制、macOS 與 Linux 細節、Linux 手動安裝與自行建置，見[完整安裝說明](docs/client.md)。
 
 ## 伺服器修補：修了什麼
 
@@ -106,7 +111,7 @@ bash uninstall.sh  # 整個目錄搬到 patch-disabled-*；下次開服回到原
 | 文件 | 內容 |
 |---|---|
 | [修補目錄](docs/catalog.md) | 依類別列出每一項修補：原版哪裡出錯、修補做什麼、TIS 回報狀態；已查出但沒有修補的原版問題；因官方修好而退役的修補 |
-| [客戶端安裝說明](docs/client.md) | 每一種安裝方式、遊戲記憶體上限、和替換遊戲 class 的 MOD 一起用、智慧型應用程式控制、macOS 細節、Linux 手動安裝、自行建置 |
+| [客戶端安裝說明](docs/client.md) | 每一種安裝方式、遊戲記憶體上限、和替換遊戲 class 的 MOD 一起用、智慧型應用程式控制、macOS 與 Linux 細節、Linux 手動安裝、自行建置 |
 | [伺服器說明](docs/server.md) | 修補原理、建議的伺服器設定、選用工具、專案結構 |
 | [docs/patches.md](docs/patches.md) | 每一項修補的技術細節：事故、附 bytecode 證據的根因、修正、安全論證、檢查、開關、實測結果 |
 | [docs/patches.en.md](docs/patches.en.md) | 上面文件的英文版 |

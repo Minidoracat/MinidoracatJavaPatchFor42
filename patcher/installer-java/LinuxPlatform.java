@@ -42,7 +42,7 @@ final class LinuxPlatform implements Platform {
         if (isNativeRoot(sub)) return new LinuxPlatform(sub);
         if (Files.isRegularFile(p.resolve("ProjectZomboid64.exe")) || Files.isRegularFile(sub.resolve("ProjectZomboid64.exe"))) {
             throw new PatchInstaller.Fail(PatchInstaller.GAMEDIR, zh
-                    ? "找到的是 Windows（Proton）版 Project Zomboid，不是 Linux 原生版（" + p + "）。請在 Steam → Project Zomboid → 內容 → 相容性 → 取消勾選「強制使用特定 Steam Play 相容工具」（Proton），等 Steam 下載 Linux 原生版後再執行一次。"
+                    ? "找到的是 Windows（Proton）版 Project Zomboid，不是 Linux 原生版（" + p + "）。請在 Steam → Project Zomboid → 內容 → 相容性 → 取消勾選「強制使用特定 Steam Play 相容性工具」（Proton），等 Steam 下載 Linux 原生版後再執行一次。"
                     : "Found the Windows (Proton) build of Project Zomboid instead of the native Linux build (" + p + "). In Steam, open Project Zomboid > Properties > Compatibility, uncheck \"Force the use of a specific Steam Play compatibility tool\" (Proton), wait for Steam to download the native Linux build, and run this again.");
         }
         throw new PatchInstaller.Fail(PatchInstaller.GAMEDIR, zh
