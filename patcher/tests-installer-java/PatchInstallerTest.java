@@ -23,12 +23,38 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /**
- * Mac 安裝器在假的 .app 樹上跑（路徑含空白、括號、中文）：安裝、切換、部分與全部移除（plist 逐位元組回原樣）、
- * 版本不符、外來 class 衝突與相容版建議、變造、中斷後重跑收斂、Steam 換回原版 plist、重複與其他 agent、
- * 各種不可編輯的 plist、互動選單與記憶體推薦。用法：java -cp <installer classes>:<test classes> PatchInstallerTest <work dir>
+ * 客戶端安裝器在假的遊戲樹上跑（路徑含空白、括號、中文）：安裝、切換、部分與全部移除（設定檔逐位元組回原樣）、
+ * 版本不符、外來 class 衝突與相容版建議、變造、中斷後重跑收斂、Steam 換回原版設定檔、重複與其他 agent、
+ * 各種不可編輯的設定檔、互動選單與記憶體推薦。用法：java -cp <installer classes>:<test classes> PatchInstallerTest <work dir>
  */
 public final class PatchInstallerTest {
-    static final String VANILLA = """
+    interface Layout {
+        String name();
+
+        String argFlag();
+
+        String vanilla();
+
+        String unreadable();
+
+        String line(String opt);
+
+        String configFileName();
+
+        String optionsName();
+
+        String machineEn();
+
+        int vanillaMemoryMb();
+
+        LaunchConfig parse(byte[] bytes);
+
+        LayoutPaths setup(Path work) throws IOException;
+    }
+
+    record LayoutPaths(Path target, Path parent, Path root, Path config) {}
+
+    static final String VANILLA_PLIST = """
             <?xml version="1.0" encoding="UTF-8"?>
             <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
             <plist version="1.0">
@@ -58,21 +84,59 @@ public final class PatchInstallerTest {
             """;
     static final String STD = "client-fixes-standard", LOW = "client-fixes-lowmem", COMPAT = "client-fixes-compat";
 
-    static Path work, app, contents, root, plist, pkg;
+    static Layout layout;
+    static Path work, target, parent, root, config, pkg;
     static String out;
     static int checks;
+
+    static Layout macLayout() {
+        return new Layout() {
+            @Override public String name() { return "macOS"; }
+            @Override public String argFlag() { return "--app"; }
+            @Override public String vanilla() { return VANILLA_PLIST; }
+            @Override public String unreadable() { return VANILLA_PLIST.replace("<dict>", "<dict>\n<!-- c -->"); }
+            @Override public String line(String opt) { return "\t\t<string>" + opt + "</string>\n"; }
+            @Override public String configFileName() { return "Info.plist"; }
+            @Override public String optionsName() { return "JVMOptions"; }
+            @Override public String machineEn() { return "Mac"; }
+            @Override public int vanillaMemoryMb() { return MacPlatform.VANILLA_MEMORY_MB; }
+            @Override public LaunchConfig parse(byte[] bytes) { return InfoPlist.parse(bytes); }
+
+            @Override
+            public LayoutPaths setup(Path w) throws IOException {
+                Path game = w.resolve("Steam 遊戲 (test)/ProjectZomboid");
+                Path app = game.resolve("Project Zomboid.app");
+                Path contents = app.resolve("Contents");
+                Path r = contents.resolve("Java");
+                Path cfg = contents.resolve("Info.plist");
+                Files.createDirectories(r);
+                Files.createDirectories(contents.resolve("MacOS"));
+                Files.write(contents.resolve("MacOS/JavaAppLauncher"), new byte[] {1});
+                Files.writeString(cfg, VANILLA_PLIST);
+                return new LayoutPaths(app, game, r, cfg);
+            }
+        };
+    }
 
     public static void main(String[] args) throws Exception {
         work = Path.of(args[0]).toAbsolutePath();
         eq(PatchInstaller.checkProcesses, true, "process check on by default");
         PatchInstaller.checkProcesses = false;
         jsonUnit();
-        processRule();
         // 解析 plist 不得連網（DOCTYPE 指向 apple.com）
         ProxySelector.setDefault(new ProxySelector() {
             @Override public List<Proxy> select(URI uri) { throw new AssertionError("network access: " + uri); }
             @Override public void connectFailed(URI uri, SocketAddress sa, IOException e) {}
         });
+
+        Layout mac = macLayout();
+        common(mac);
+        macOnly(mac);
+        System.out.println("PatchInstallerTest OK (" + checks + " checks)");
+    }
+
+    static void common(Layout l) throws Exception {
+        layout = l;
 
         fresh();
         expect(0, "status");
@@ -87,7 +151,7 @@ public final class PatchInstallerTest {
         Map<String, Object> st = state();
         eq(List.of("core", "profiler"), PatchInstaller.moduleIds(st), "state modules");
         eq(PatchInstaller.AGENT_REL, ((Map<?, ?>) st.get("agent")).get("path"), "agent path");
-        eq(first(), PatchInstaller.agentArg(List.of("core", "profiler")), "first JVMOption");
+        eq(first(), PatchInstaller.agentArg(List.of("core", "profiler")), "first " + l.optionsName());
         eq(Files.readAllBytes(root.resolve(PatchInstaller.AGENT_REL)).length, Files.readAllBytes(pkg.resolve(PatchInstaller.AGENT_NAME)).length, "agent copied");
         expect(0, "install", "--non-interactive", "--modules", "profiler");
         has("Already up to date");
@@ -103,18 +167,18 @@ public final class PatchInstallerTest {
         expect(2, "install", "--non-interactive", "--modules", STD + "," + LOW);
         expect(0, "install", "--non-interactive", "--all");
         eq(List.of("core", "profiler", LOW), PatchInstaller.moduleIds(state()), "--all keeps lowmem");
-        eq(first(), PatchInstaller.agentArg(List.of("core", "profiler", LOW)), "plist after --all");
+        eq(first(), PatchInstaller.agentArg(List.of("core", "profiler", LOW)), l.configFileName() + " after --all");
 
         // 部分移除；core 仍被需要就保留
         expect(0, "uninstall", "--non-interactive", "--modules", "profiler");
         eq(List.of("core", LOW), PatchInstaller.moduleIds(state()), "remove profiler");
-        eq(first(), PatchInstaller.agentArg(List.of("core", LOW)), "plist after partial");
+        eq(first(), PatchInstaller.agentArg(List.of("core", LOW)), l.configFileName() + " after partial");
         expect(0, "uninstall", "--non-interactive", "--modules", "core");
         has("still needed");
         eq(List.of("core", LOW), PatchInstaller.moduleIds(state()), "core kept");
         expect(2, "uninstall", "--non-interactive", "--modules", "profiler");
 
-        // 全部移除：plist 逐位元組回原樣、.mdc-patches 不在
+        // 全部移除：設定檔逐位元組回原樣、.mdc-patches 不在
         expect(0, "uninstall", "--non-interactive", "--all");
         vanilla();
         expect(0, "uninstall", "--non-interactive", "--all");
@@ -209,19 +273,19 @@ public final class PatchInstallerTest {
         expectIn(0, "1\n0\n0\n", "menu", "--lang", "en");
         vanilla();
 
-        // quick：沒裝 → core＋建議變體；記憶體題按 Return＝調高；全部移除只留下調過的記憶體
+        // quick：沒裝 → core＋建議變體；記憶體題按 Enter/Return＝調高；全部移除只留下調過的記憶體
         fresh();
-        eq(PatchInstaller.xmxMb(xmx()), MacPlatform.VANILLA_MEMORY_MB, "fixture -Xmx is the vanilla value");
+        eq(PatchInstaller.xmxMb(xmx()), l.vanillaMemoryMb(), "fixture -Xmx is the vanilla value");
         expectIn(0, "\nY\n", "quick", "--ram-gb", "32");
         eq(List.of("core", STD), PatchInstaller.moduleIds(state()), "quick 32 GB -> standard");
         has("3072 → 8192 MB");
-        eq(first(), PatchInstaller.agentArg(List.of("core", STD)), "quick plist");
+        eq(first(), PatchInstaller.agentArg(List.of("core", STD)), "quick " + l.configFileName());
         eq(xmx(), "-Xmx8192m", "memory raised");
         expect(0, "status");
         has("Game memory limit: 8192 MB");
         expect(0, "uninstall", "--non-interactive", "--all");
         has("stays at 8192 MB");
-        eq(Files.readString(plist), VANILLA.replace("-Xmx3072m", "-Xmx8192m"), "removal keeps only the memory change");
+        eq(Files.readString(config), l.vanilla().replace("-Xmx3072m", "-Xmx8192m"), "removal keeps only the memory change");
         // 16 GB 答 N：省記憶體版、記憶體不動
         fresh();
         expectIn(0, "N\nY\n", "quick", "--ram-gb", "16");
@@ -257,7 +321,7 @@ public final class PatchInstallerTest {
         eq(List.of("core", COMPAT), PatchInstaller.moduleIds(state()), "quick falls back to compat");
         // 已經比建議值高：不問、不降；8 GB 與不知道記憶體：不問
         fresh();
-        Files.writeString(plist, VANILLA.replace("-Xmx3072m", "-Xmx12288m"));
+        Files.writeString(config, l.vanilla().replace("-Xmx3072m", "-Xmx12288m"));
         expectIn(0, "Y\n", "quick", "--ram-gb", "32");
         eq(out.contains("Raise it?"), false, "no question above the recommendation");
         eq(xmx(), "-Xmx12288m", "never lowered");
@@ -268,13 +332,13 @@ public final class PatchInstallerTest {
             eq(xmx(), "-Xmx3072m", "kept with " + ram + " GB");
         }
         // 認不得的 -Xmx（沒有、兩條、單位不對、g 太大會溢位、另有 -XX:MaxHeapSize）：照常安裝、不問；--memory-mb 則 7
-        for (String odd : List.of(VANILLA.replace("\t\t<string>-Xmx3072m</string>\n", ""),
-                VANILLA.replace("\t\t<string>-Xmx3072m</string>\n", "\t\t<string>-Xmx3072m</string>\n\t\t<string>-Xmx4g</string>\n"),
-                VANILLA.replace("-Xmx3072m", "-Xmx3145728k"),
-                VANILLA.replace("-Xmx3072m", "-Xmx3000000g"),
-                VANILLA.replace("\t\t<string>-Xmx3072m</string>\n", "\t\t<string>-Xmx3072m</string>\n\t\t<string>-XX:MaxHeapSize=4g</string>\n"))) {
+        for (String odd : List.of(l.vanilla().replace(l.line("-Xmx3072m"), ""),
+                l.vanilla().replace(l.line("-Xmx3072m"), l.line("-Xmx3072m") + l.line("-Xmx4g")),
+                l.vanilla().replace("-Xmx3072m", "-Xmx3145728k"),
+                l.vanilla().replace("-Xmx3072m", "-Xmx3000000g"),
+                l.vanilla().replace(l.line("-Xmx3072m"), l.line("-Xmx3072m") + l.line("-XX:MaxHeapSize=4g")))) {
             fresh();
-            Files.writeString(plist, odd);
+            Files.writeString(config, odd);
             expectIn(0, "Y\n", "quick", "--ram-gb", "32");
             eq(out.contains("Raise it?"), false, "no question for an unknown -Xmx");
             eq(first(), PatchInstaller.agentArg(List.of("core", STD)), "installed despite an unknown -Xmx");
@@ -282,7 +346,7 @@ public final class PatchInstallerTest {
         }
         // -Xmx3g 當成 3072 MB
         fresh();
-        Files.writeString(plist, VANILLA.replace("-Xmx3072m", "-Xmx3g"));
+        Files.writeString(config, l.vanilla().replace("-Xmx3072m", "-Xmx3g"));
         expectIn(0, "\nY\n", "quick", "--ram-gb", "32");
         has("3072 → 8192 MB");
         eq(xmx(), "-Xmx8192m", "3g raised");
@@ -293,31 +357,31 @@ public final class PatchInstallerTest {
         eq(first(), PatchInstaller.agentArg(List.of("core", STD)), "--memory-mb with the launch option");
         expect(2, "install", "--non-interactive", "--modules", STD, "--memory-mb", "100");
         expect(2, "install", "--non-interactive", "--modules", STD, "--memory-mb", "abc");
-        // --memory-mb 低於既有 -Xms（或認不得的初始堆積）：JVM 會拒絕啟動 → 7，plist 不動
+        // --memory-mb 低於既有 -Xms（或認不得的初始堆積）：JVM 會拒絕啟動 → 7，設定檔不動
         fresh();
-        String withXms = VANILLA.replace("\t\t<string>-Xmx3072m</string>\n", "\t\t<string>-Xms4096m</string>\n\t\t<string>-Xmx8192m</string>\n");
-        Files.writeString(plist, withXms);
+        String withXms = l.vanilla().replace(l.line("-Xmx3072m"), l.line("-Xms4096m") + l.line("-Xmx8192m"));
+        Files.writeString(config, withXms);
         expect(7, "install", "--non-interactive", "--modules", STD, "--memory-mb", "3072");
-        eq(Files.readString(plist), withXms, "plist untouched when -Xms is larger");
+        eq(Files.readString(config), withXms, l.configFileName() + " untouched when -Xms is larger");
         expect(0, "install", "--non-interactive", "--modules", STD, "--memory-mb", "4096");
         eq(xmx(), "-Xmx4096m", "--memory-mb equal to -Xms is fine");
         fresh();
-        Files.writeString(plist, VANILLA.replace("\t\t<string>-Xmx3072m</string>\n", "\t\t<string>-XX:InitialHeapSize=1g</string>\n\t\t<string>-Xmx3072m</string>\n"));
+        Files.writeString(config, l.vanilla().replace(l.line("-Xmx3072m"), l.line("-XX:InitialHeapSize=1g") + l.line("-Xmx3072m")));
         expect(7, "install", "--non-interactive", "--modules", STD, "--memory-mb", "8192");
-        // Steam 換回原版 plist 後再跑 quick：補回參數，記憶體再問一次
+        // Steam 換回原版設定檔後再跑 quick：補回參數，記憶體再問一次
         fresh();
         expectIn(0, "\nY\n", "quick", "--ram-gb", "32");
-        Files.writeString(plist, VANILLA);
+        Files.writeString(config, l.vanilla());
         expectIn(0, "\nY\n", "quick", "--ram-gb", "32");
         has("3072 → 8192 MB");
         eq(first(), PatchInstaller.agentArg(List.of("core", STD)), "quick restores the launch option");
-        // 寫 plist 時中斷：記憶體也沒改，plist 不指向不存在的 jar
+        // 寫設定檔時中斷：記憶體也沒改，設定檔不指向不存在的 jar
         fresh();
         PatchInstaller.failAt = "config";
         expect(12, "install", "--non-interactive", "--modules", STD, "--memory-mb", "8192");
         PatchInstaller.failAt = null;
         noDanglingArg("install with memory interrupted at config");
-        eq(xmx(), "-Xmx3072m", "memory untouched when the plist write fails");
+        eq(xmx(), "-Xmx3072m", "memory untouched when the config write fails");
 
         // 主選單 [5] 調整記憶體上限：選單吞掉動作的錯誤、行程仍 0，錯誤看輸出的 (code N)
         fresh();
@@ -330,7 +394,7 @@ public final class PatchInstallerTest {
         // 沒裝修補選 [1]：只改 -Xmx、不建 .mdc-patches；[3] 恢復後逐位元組回原版
         expectIn(0, "5\n1\nY\n\n0\n", "menu", "--ram-gb", "32");
         has("3072 → 8192 MB");
-        eq(Files.readString(plist), VANILLA.replace("-Xmx3072m", "-Xmx8192m"), "menu [5] raised only -Xmx");
+        eq(Files.readString(config), l.vanilla().replace("-Xmx3072m", "-Xmx8192m"), "menu [5] raised only -Xmx");
         eq(Files.exists(root.resolve(".mdc-patches")), false, "no .mdc-patches from the memory menu");
         expectIn(0, "5\n1\n\n0\n", "menu", "--ram-gb", "32");
         has("It is already 8192 MB");
@@ -354,7 +418,7 @@ public final class PatchInstallerTest {
         expect(0, "status");
         has("Active: yes");
         expect(0, "uninstall", "--non-interactive", "--all");
-        eq(Files.readString(plist), VANILLA.replace("-Xmx3072m", "-Xmx8192m"), "removal keeps the menu's memory change");
+        eq(Files.readString(config), l.vanilla().replace("-Xmx3072m", "-Xmx8192m"), "removal keeps the menu's memory change");
         // [2] 自訂：格式、下限、RAM 上限重問；過半警告；偵測不到 RAM 不設上限；空行取消
         fresh();
         expectIn(0, "5\n2\nabc\n100\n8g\n40000\n10240\nY\n\n0\n", "menu", "--ram-gb", "32");
@@ -362,45 +426,41 @@ public final class PatchInstallerTest {
         eq(out.contains("more than half"), false, "no warning below half");
         eq(xmx(), "-Xmx10240m", "custom value applied");
         expectIn(0, "5\n2\n12288\nY\n\n0\n", "menu", "--ram-gb", "16");
-        has("more than half of this Mac's RAM");
+        has("more than half of this " + l.machineEn() + "'s RAM");
         eq(xmx(), "-Xmx12288m", "custom value above half applied");
         expectIn(0, "5\n2\n65536\nY\n\n0\n", "menu");
         eq(xmx(), "-Xmx65536m", "no upper bound without RAM size");
         expectIn(0, "5\n2\n\n\n0\n", "menu", "--ram-gb", "32");
         has("Cancelled");
         eq(xmx(), "-Xmx65536m", "empty custom value cancels");
-        // -Xms：恢復預設被擋（7、plist 不動）；自訂低於 -Xms 重問
+        // -Xms：恢復預設被擋（7、設定檔不動）；自訂低於 -Xms 重問
         fresh();
-        Files.writeString(plist, withXms);
+        Files.writeString(config, withXms);
         expectIn(0, "5\n3\n\n0\n", "menu", "--ram-gb", "32");
         has("(code 7)");
         has("-Xms4096m");
-        eq(Files.readString(plist), withXms, "restore default blocked by -Xms");
+        eq(Files.readString(config), withXms, "restore default blocked by -Xms");
         expectIn(0, "5\n2\n3500\n4096\nY\n\n0\n", "menu", "--ram-gb", "32");
         has("larger than 3500 MB");
         eq(xmx(), "-Xmx4096m", "custom value equal to -Xms");
-        // 讀不懂的 plist 與認不得的 -Xmx：無法判斷、選 [5] 得 7；啟動器前提不符（WorkingDirectory）仍可改
+        // 讀不懂的設定檔與認不得的 -Xmx：無法判斷、選 [5] 得 7
         fresh();
-        Files.writeString(plist, VANILLA.replace("<dict>", "<dict>\n<!-- c -->"));
+        Files.writeString(config, l.unreadable());
         expectIn(0, "5\n\n0\n", "menu", "--ram-gb", "32");
         has("now: unknown");
         has("(code 7)");
-        Files.writeString(plist, VANILLA.replace("-Xmx3072m", "-Xmx3145728k"));
+        Files.writeString(config, l.vanilla().replace("-Xmx3072m", "-Xmx3145728k"));
         expectIn(0, "5\n\n0\n", "menu", "--ram-gb", "32");
         has("(code 7)");
-        String otherWd = VANILLA.replace("$APP_ROOT/Contents/Java</string>", "$APP_ROOT/Contents</string>");
-        Files.writeString(plist, otherWd);
-        expectIn(0, "5\n1\nY\n\n0\n", "menu", "--ram-gb", "32");
-        eq(Files.readString(plist), otherWd.replace("-Xmx3072m", "-Xmx8192m"), "memory menu skips the agent preconditions");
-        // 寫入中斷 → 12、plist 不動；持鎖 → 4
+        // 寫入中斷 → 12、設定檔不動；持鎖 → 4
         fresh();
         PatchInstaller.failAt = "config";
         expectIn(0, "5\n1\nY\n\n0\n", "menu", "--ram-gb", "32");
         PatchInstaller.failAt = null;
         has("(code 12)");
-        eq(Files.readString(plist), VANILLA, "plist untouched when the memory write fails");
+        eq(Files.readString(config), l.vanilla(), l.configFileName() + " untouched when the memory write fails");
         try (FileChannel ch = FileChannel.open(root.resolve(".mdc-patches.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-                FileLock l = ch.lock()) {
+                FileLock lock = ch.lock()) {
             expectIn(0, "5\n\n0\n", "menu", "--ram-gb", "32");
             has("(code 4)");
         }
@@ -444,23 +504,24 @@ public final class PatchInstallerTest {
             noLeftovers();
         }
 
-        // Steam 換回原版 plist：status 說沒啟用；部分移除不替玩家加回；重裝補回；全部移除不碰 plist
+        // Steam 換回原版設定檔：status 說沒啟用；部分移除不替玩家加回；重裝補回；全部移除不碰設定檔
         fresh();
         expect(0, "install", "--non-interactive", "--modules", "profiler," + STD);
-        Files.writeString(plist, VANILLA);
+        Files.writeString(config, l.vanilla());
         expect(0, "status");
         has("Installed but not active");
         expect(0, "uninstall", "--non-interactive", "--modules", "profiler");
-        eq(Files.readString(plist), VANILLA, "partial uninstall keeps vanilla plist");
+        eq(Files.readString(config), l.vanilla(), "partial uninstall keeps vanilla " + l.configFileName());
         expect(0, "install", "--non-interactive", "--modules", STD);
         eq(first(), PatchInstaller.agentArg(List.of("core", STD)), "reinstall restores option");
-        Files.writeString(plist, VANILLA);
+        Files.writeString(config, l.vanilla());
         expect(0, "uninstall", "--non-interactive", "--all");
         vanilla();
 
-        // 沒有紀錄但 plist 有自家參數：status 提醒、全部移除拿掉
+        // 沒有紀錄但設定檔有自家參數：status 提醒、全部移除拿掉
         fresh();
-        Files.writeString(plist, VANILLA.replace("\t<array>\n", "\t<array>\n\t\t<string>-javaagent:.mdc-patches/MinidoracatClientPatches.jar=modules=core</string>\n"));
+        Files.writeString(config, l.vanilla().replace(l.line("-Xmx3072m"),
+                l.line("-javaagent:.mdc-patches/MinidoracatClientPatches.jar=modules=core") + l.line("-Xmx3072m")));
         expect(0, "status");
         has("no install record");
         expect(0, "uninstall", "--non-interactive", "--all");
@@ -468,98 +529,56 @@ public final class PatchInstallerTest {
 
         // 自家參數兩條（含絕對路徑）＋別人的 agent：裝完自家剩一條在最前，別人的保留並列出；全部移除回到玩家的版本
         fresh();
-        String user = VANILLA.replace("\t\t<string>-Xmx3072m</string>\n",
-                "\t\t<string>-javaagent:/x/y/.mdc-patches/MinidoracatClientPatches.jar=modules=core</string>\n"
-                        + "\t\t<string>-javaagent:/opt/other.jar</string>\n"
-                        + "\t\t<string>-javaagent:.mdc-patches/MinidoracatClientPatches.jar=modules=core,profiler</string>\n"
-                        + "\t\t<string>-Xmx3072m</string>\n");
-        Files.writeString(plist, user);
+        String user = l.vanilla().replace(l.line("-Xmx3072m"),
+                l.line("-javaagent:/x/y/.mdc-patches/MinidoracatClientPatches.jar=modules=core")
+                        + l.line("-javaagent:/opt/other.jar")
+                        + l.line("-javaagent:.mdc-patches/MinidoracatClientPatches.jar=modules=core,profiler")
+                        + l.line("-Xmx3072m"));
+        Files.writeString(config, user);
         expect(0, "install", "--non-interactive", "--modules", STD);
         has("other Java agents");
-        List<String> opts = InfoPlist.parse(Files.readAllBytes(plist)).options;
+        List<String> opts = l.parse(Files.readAllBytes(config)).options;
         eq(opts.get(0), PatchInstaller.agentArg(List.of("core", STD)), "ours first");
         eq(opts.stream().filter(PatchInstaller::isOurArg).count(), 1L, "duplicates collapsed");
         eq(opts.contains("-javaagent:/opt/other.jar"), true, "other agent kept");
         expect(0, "uninstall", "--non-interactive", "--all");
-        eq(Files.readString(plist), VANILLA.replace("\t\t<string>-Xmx3072m</string>\n", "\t\t<string>-javaagent:/opt/other.jar</string>\n\t\t<string>-Xmx3072m</string>\n"),
+        eq(Files.readString(config), l.vanilla().replace(l.line("-Xmx3072m"), l.line("-javaagent:/opt/other.jar") + l.line("-Xmx3072m")),
                 "uninstall keeps the other agent and drops ours");
 
         // CRLF、空白縮排、BOM：往返逐位元組
         for (String variant : List.of("crlf", "spaces", "bom")) {
             fresh();
             byte[] orig = switch (variant) {
-                case "crlf" -> VANILLA.replace("\n", "\r\n").getBytes(StandardCharsets.UTF_8);
-                case "spaces" -> VANILLA.replace("\t", "    ").getBytes(StandardCharsets.UTF_8);
-                default -> concat(new byte[] {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF}, VANILLA.getBytes(StandardCharsets.UTF_8));
+                case "crlf" -> l.vanilla().replace("\n", "\r\n").getBytes(StandardCharsets.UTF_8);
+                case "spaces" -> l.vanilla().replace("\t", "    ").getBytes(StandardCharsets.UTF_8);
+                default -> concat(new byte[] {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF}, l.vanilla().getBytes(StandardCharsets.UTF_8));
             };
-            Files.write(plist, orig);
+            Files.write(config, orig);
             expect(0, "install", "--non-interactive", "--modules", STD);
             eq(first(), PatchInstaller.agentArg(List.of("core", STD)), variant + " install");
-            if (variant.equals("crlf")) eq(new String(Files.readAllBytes(plist), StandardCharsets.UTF_8).replace("\r\n", "").contains("\n"), false, "crlf kept");
+            if (variant.equals("crlf")) eq(new String(Files.readAllBytes(config), StandardCharsets.UTF_8).replace("\r\n", "").contains("\n"), false, "crlf kept");
             expect(0, "uninstall", "--non-interactive", "--all");
-            eq(Arrays.equals(Files.readAllBytes(plist), orig), true, variant + " round trip");
+            eq(Arrays.equals(Files.readAllBytes(config), orig), true, variant + " round trip");
             // 加上記憶體調整：移除後只差那個數字
             expect(0, "install", "--non-interactive", "--modules", STD, "--memory-mb", "8192");
             expect(0, "uninstall", "--non-interactive", "--all");
-            eq(Arrays.equals(Files.readAllBytes(plist), new String(orig, StandardCharsets.UTF_8).replace("-Xmx3072m", "-Xmx8192m").getBytes(StandardCharsets.UTF_8)), true,
+            eq(Arrays.equals(Files.readAllBytes(config), new String(orig, StandardCharsets.UTF_8).replace("-Xmx3072m", "-Xmx8192m").getBytes(StandardCharsets.UTF_8)), true,
                     variant + " round trip with memory");
         }
 
-        // 不可編輯的 plist：安裝 7；全部移除時文字裡有自家參數 → 7，沒有就照常刪檔
-        for (String bad : List.of(
-                VANILLA.replace("<dict>", "<dict>\n<!-- c -->"),
-                VANILLA.replace("\t<array>\n\t\t<string>-Djava", "\t<array><string>-Djava"),
-                VANILLA.replace("\t\t<string>-Xmx3072m</string>\n", "\t\t<integer>1</integer>\n"),
-                VANILLA.replace("<key>JVMOptions</key>", "<key>JVMOptions</key><key>JVMOptions</key>"),
-                VANILLA.replaceAll("(?s)\t<key>JVMOptions</key>.*?</array>\n", "\t<key>JVMOptions</key>\n\t<array/>\n"),
-                "bplist00\u0000\u00ff")) {
-            fresh();
-            Files.write(plist, bad.getBytes(bad.startsWith("bplist") ? StandardCharsets.ISO_8859_1 : StandardCharsets.UTF_8));
-            byte[] before = Files.readAllBytes(plist);
-            expect(7, "install", "--non-interactive", "--modules", STD);
-            eq(Arrays.equals(before, Files.readAllBytes(plist)), true, "not touched");
-        }
-        fresh();
-        String commented = VANILLA.replace("<dict>", "<dict>\n<!-- c -->");
-        Files.writeString(plist, commented);
-        Files.createDirectories(root.resolve(".mdc-patches"));
-        Files.writeString(root.resolve(".mdc-patches/x.txt"), "x");
-        expect(0, "uninstall", "--non-interactive", "--all");
-        has("still has files");
-        Files.writeString(plist, commented.replace("\t\t<string>-Xmx3072m</string>\n", "\t\t<string>-javaagent:.mdc-patches/MinidoracatClientPatches.jar=modules=core</string>\n\t\t<string>-Xmx3072m</string>\n"));
-        expect(7, "uninstall", "--non-interactive", "--all");
-        // binary plist 讀不出文字：全部移除不得刪 jar 而留下啟動參數
-        fresh();
-        expect(0, "install", "--non-interactive", "--modules", STD);
-        Files.write(plist, "bplist00\u0000\u00ff".getBytes(StandardCharsets.ISO_8859_1));
-        expect(7, "uninstall", "--non-interactive", "--all");
-        eq(Files.isRegularFile(root.resolve(PatchInstaller.AGENT_REL)), true, "jar kept when plist unreadable");
-        expect(0, "status");
-        has("cannot tell whether active");
         // state 記的修補檔位置不對 → 7，不寫任何東西
         fresh();
         expect(0, "install", "--non-interactive", "--modules", STD);
         Path statePath = root.resolve(PatchInstaller.STATE_REL);
         Files.writeString(statePath, Files.readString(statePath).replace(PatchInstaller.AGENT_REL, ".mdc-patches/other.jar"));
-        byte[] plistBefore = Files.readAllBytes(plist);
+        byte[] configBefore = Files.readAllBytes(config);
         expect(7, "install", "--non-interactive", "--modules", LOW);
-        eq(Arrays.equals(plistBefore, Files.readAllBytes(plist)), true, "plist untouched on bad state path");
-
-        // 啟動器前提不符
-        fresh();
-        Files.writeString(plist, VANILLA.replace("$APP_ROOT/Contents/Java</string>", "$APP_ROOT/Contents</string>"));
-        expect(7, "install", "--non-interactive", "--modules", STD);
-        Files.writeString(plist, VANILLA.replace("<key>JVMArguments</key>", "<key>JVMClassPath</key>\n\t<string>x</string>\n\t<key>JVMArguments</key>"));
-        expect(7, "install", "--non-interactive", "--modules", STD);
-        Files.writeString(plist, VANILLA);
-        Files.write(root.resolve("aaa.jar"), new byte[] {1});
-        expect(7, "install", "--non-interactive", "--modules", STD);
-        Files.delete(root.resolve("aaa.jar"));
-        expect(0, "install", "--non-interactive", "--modules", STD);
+        eq(Arrays.equals(configBefore, Files.readAllBytes(config)), true, l.configFileName() + " untouched on bad state path");
 
         // 另一個管理器持鎖 → 4
+        fresh();
         try (FileChannel ch = FileChannel.open(root.resolve(".mdc-patches.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-                FileLock l = ch.lock()) {
+                FileLock lock = ch.lock()) {
             expect(4, "uninstall", "--non-interactive", "--all");
         }
         expect(0, "uninstall", "--non-interactive", "--all");
@@ -567,32 +586,87 @@ public final class PatchInstallerTest {
 
         // .mdc-patches 是符號連結 → 7（建不了就略過）
         fresh();
-        Path target = Files.createDirectories(work.resolve("elsewhere"));
+        Path elsewhere = Files.createDirectories(work.resolve("elsewhere"));
         try {
-            Files.createSymbolicLink(root.resolve(".mdc-patches"), target);
+            Files.createSymbolicLink(root.resolve(".mdc-patches"), elsewhere);
             expect(7, "install", "--non-interactive", "--modules", STD);
             Files.delete(root.resolve(".mdc-patches"));
         } catch (UnsupportedOperationException | IOException e) {
-            System.out.println("SKIP symlink case: " + e);
+            System.out.println("SKIP symlink case (" + l.name() + "): " + e);
         }
 
-        // Info.plist 的 POSIX 權限保留（只在 POSIX 檔案系統）
+        // 設定檔的 POSIX 權限保留（只在 POSIX 檔案系統）
         if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
             fresh();
-            Files.setPosixFilePermissions(plist, PosixFilePermissions.fromString("rwxr-xr-x"));
+            Files.setPosixFilePermissions(config, PosixFilePermissions.fromString("rwxr-xr-x"));
             expect(0, "install", "--non-interactive", "--modules", STD);
-            eq(PosixFilePermissions.toString(Files.getPosixFilePermissions(plist)), "rwxr-xr-x", "plist mode kept");
+            eq(PosixFilePermissions.toString(Files.getPosixFilePermissions(config)), "rwxr-xr-x", l.configFileName() + " mode kept");
             expect(0, "uninstall", "--non-interactive", "--all");
-            eq(PosixFilePermissions.toString(Files.getPosixFilePermissions(plist)), "rwxr-xr-x", "plist mode kept after uninstall");
+            eq(PosixFilePermissions.toString(Files.getPosixFilePermissions(config)), "rwxr-xr-x", l.configFileName() + " mode kept after uninstall");
         } else {
-            System.out.println("SKIP posix permission case");
+            System.out.println("SKIP posix permission case (" + l.name() + ")");
         }
 
-        // 遊戲資料夾（不是 .app）也接受；不是遊戲 → 3
+        // 上層資料夾也接受；不是遊戲 → 3
         fresh();
-        expect(0, "status", "--app-dir-mode");
-        eq(run(new String[] {"status", "--app", work.resolve("nothing").toString(), "--package-dir", pkg.toString()}, ""), 3, "not a game");
-        System.out.println("PatchInstallerTest OK (" + checks + " checks)");
+        expect(0, "status", "--parent-dir-mode");
+        eq(run(new String[] {"status", l.argFlag(), work.resolve("nothing").toString(), "--package-dir", pkg.toString()}, ""), 3, "not a game");
+    }
+
+    static void macOnly(Layout mac) throws Exception {
+        layout = mac;
+        macProcessRule();
+
+        // 啟動器前提不符（WorkingDirectory）時主選單 [5] 仍可改
+        fresh();
+        String otherWd = VANILLA_PLIST.replace("$APP_ROOT/Contents/Java</string>", "$APP_ROOT/Contents</string>");
+        Files.writeString(config, otherWd);
+        expectIn(0, "5\n1\nY\n\n0\n", "menu", "--ram-gb", "32");
+        eq(Files.readString(config), otherWd.replace("-Xmx3072m", "-Xmx8192m"), "memory menu skips the agent preconditions");
+
+        // 不可編輯的 plist：安裝 7；全部移除時文字裡有自家參數 → 7，沒有就照常刪檔
+        for (String bad : List.of(
+                VANILLA_PLIST.replace("<dict>", "<dict>\n<!-- c -->"),
+                VANILLA_PLIST.replace("\t<array>\n\t\t<string>-Djava", "\t<array><string>-Djava"),
+                VANILLA_PLIST.replace("\t\t<string>-Xmx3072m</string>\n", "\t\t<integer>1</integer>\n"),
+                VANILLA_PLIST.replace("<key>JVMOptions</key>", "<key>JVMOptions</key><key>JVMOptions</key>"),
+                VANILLA_PLIST.replaceAll("(?s)\t<key>JVMOptions</key>.*?</array>\n", "\t<key>JVMOptions</key>\n\t<array/>\n"),
+                "bplist00\u0000\u00ff")) {
+            fresh();
+            Files.write(config, bad.getBytes(bad.startsWith("bplist") ? StandardCharsets.ISO_8859_1 : StandardCharsets.UTF_8));
+            byte[] before = Files.readAllBytes(config);
+            expect(7, "install", "--non-interactive", "--modules", STD);
+            eq(Arrays.equals(before, Files.readAllBytes(config)), true, "not touched");
+        }
+        fresh();
+        String commented = VANILLA_PLIST.replace("<dict>", "<dict>\n<!-- c -->");
+        Files.writeString(config, commented);
+        Files.createDirectories(root.resolve(".mdc-patches"));
+        Files.writeString(root.resolve(".mdc-patches/x.txt"), "x");
+        expect(0, "uninstall", "--non-interactive", "--all");
+        has("still has files");
+        Files.writeString(config, commented.replace("\t\t<string>-Xmx3072m</string>\n", "\t\t<string>-javaagent:.mdc-patches/MinidoracatClientPatches.jar=modules=core</string>\n\t\t<string>-Xmx3072m</string>\n"));
+        expect(7, "uninstall", "--non-interactive", "--all");
+        // binary plist 讀不出文字：全部移除不得刪 jar 而留下啟動參數
+        fresh();
+        expect(0, "install", "--non-interactive", "--modules", STD);
+        Files.write(config, "bplist00\u0000\u00ff".getBytes(StandardCharsets.ISO_8859_1));
+        expect(7, "uninstall", "--non-interactive", "--all");
+        eq(Files.isRegularFile(root.resolve(PatchInstaller.AGENT_REL)), true, "jar kept when plist unreadable");
+        expect(0, "status");
+        has("cannot tell whether active");
+
+        // 啟動器前提不符
+        fresh();
+        Files.writeString(config, VANILLA_PLIST.replace("$APP_ROOT/Contents/Java</string>", "$APP_ROOT/Contents</string>"));
+        expect(7, "install", "--non-interactive", "--modules", STD);
+        Files.writeString(config, VANILLA_PLIST.replace("<key>JVMArguments</key>", "<key>JVMClassPath</key>\n\t<string>x</string>\n\t<key>JVMArguments</key>"));
+        expect(7, "install", "--non-interactive", "--modules", STD);
+        Files.writeString(config, VANILLA_PLIST);
+        Files.write(root.resolve("aaa.jar"), new byte[] {1});
+        expect(7, "install", "--non-interactive", "--modules", STD);
+        Files.delete(root.resolve("aaa.jar"));
+        expect(0, "install", "--non-interactive", "--modules", STD);
     }
 
     // ------------------------------------------------------------------ fixtures
@@ -602,15 +676,11 @@ public final class PatchInstallerTest {
                 for (Path p : s.sorted(Comparator.reverseOrder()).toList()) Files.delete(p);
             }
         }
-        Path game = work.resolve("Steam 遊戲 (test)/ProjectZomboid");
-        app = game.resolve("Project Zomboid.app");
-        contents = app.resolve("Contents");
-        root = contents.resolve("Java");
-        plist = contents.resolve("Info.plist");
-        Files.createDirectories(root);
-        Files.createDirectories(contents.resolve("MacOS"));
-        Files.write(contents.resolve("MacOS/JavaAppLauncher"), new byte[] {1});
-        Files.writeString(plist, VANILLA);
+        LayoutPaths lp = layout.setup(work);
+        target = lp.target();
+        parent = lp.parent();
+        root = lp.root();
+        config = lp.config();
         writeJar(root.resolve("projectzomboid.jar"), "zombie/iso/IsoChunk.class", "zombie/vehicles/BaseVehicle.class", "zombie/core/Core.class");
         pkg = work.resolve("pkg dir");
         Files.createDirectories(pkg);
@@ -661,11 +731,11 @@ public final class PatchInstallerTest {
 
     static void expectIn(int code, String input, String... args) {
         String[] full = Arrays.copyOf(args, args.length + 4);
-        boolean appDir = Arrays.asList(args).contains("--app-dir-mode");
-        if (appDir) full = Arrays.stream(args).filter(a -> !a.equals("--app-dir-mode")).toArray(n -> new String[n + 4]);
-        int n = appDir ? args.length - 1 : args.length;
-        full[n] = "--app";
-        full[n + 1] = (appDir ? app.getParent() : app).toString();
+        boolean parentDir = Arrays.asList(args).contains("--parent-dir-mode");
+        if (parentDir) full = Arrays.stream(args).filter(a -> !a.equals("--parent-dir-mode")).toArray(n -> new String[n + 4]);
+        int n = parentDir ? args.length - 1 : args.length;
+        full[n] = layout.argFlag();
+        full[n + 1] = (parentDir ? parent : target).toString();
         full[n + 2] = "--package-dir";
         full[n + 3] = pkg.toString();
         if (!Arrays.asList(full).contains("--lang")) {
@@ -697,31 +767,31 @@ public final class PatchInstallerTest {
     }
 
     static String first() throws IOException {
-        InfoPlist p = InfoPlist.parse(Files.readAllBytes(plist));
-        if (p.problem != null) throw new AssertionError("plist problem: " + p.problem);
+        LaunchConfig p = layout.parse(Files.readAllBytes(config));
+        if (p.problem != null) throw new AssertionError(layout.configFileName() + " problem: " + p.problem);
         return p.options.get(0);
     }
 
     static String xmx() throws IOException {
-        List<String> o = InfoPlist.parse(Files.readAllBytes(plist)).options;
+        List<String> o = layout.parse(Files.readAllBytes(config)).options;
         return o.get(PatchInstaller.xmxIndex(o));
     }
 
     static void vanilla() throws IOException {
-        eq(Files.readString(plist), VANILLA, "plist back to vanilla bytes");
+        eq(Files.readString(config), layout.vanilla(), layout.configFileName() + " back to vanilla bytes");
         eq(Files.exists(root.resolve(".mdc-patches")), false, ".mdc-patches removed");
         eq(Files.exists(root.resolve(".mdc-patches.lock")), false, "lock file removed");
     }
 
-    /** 不做 journal 的安全論證：任何中斷點上，plist 有本包參數時 jar 一定在。 */
+    /** 不做 journal 的安全論證：任何中斷點上，設定檔有本包參數時 jar 一定在。 */
     static void noDanglingArg(String where) throws IOException {
-        if (new String(Files.readAllBytes(plist), StandardCharsets.UTF_8).contains(PatchInstaller.AGENT_NAME)) {
-            eq(Files.isRegularFile(root.resolve(PatchInstaller.AGENT_REL)), true, "plist points at an existing jar (" + where + ")");
+        if (new String(Files.readAllBytes(config), StandardCharsets.UTF_8).contains(PatchInstaller.AGENT_NAME)) {
+            eq(Files.isRegularFile(root.resolve(PatchInstaller.AGENT_REL)), true, layout.configFileName() + " points at an existing jar (" + where + ")");
         }
     }
 
     static void noLeftovers() {
-        for (Path p : List.of(contents.resolve("Info.plist.mdc-new"), root.resolve(PatchInstaller.AGENT_REL + ".mdc-new"), root.resolve(PatchInstaller.STATE_REL + ".mdc-new"))) {
+        for (Path p : List.of(config.resolveSibling(config.getFileName() + ".mdc-new"), root.resolve(PatchInstaller.AGENT_REL + ".mdc-new"), root.resolve(PatchInstaller.STATE_REL + ".mdc-new"))) {
             eq(Files.exists(p), false, "leftover " + p.getFileName());
         }
     }
@@ -738,7 +808,7 @@ public final class PatchInstallerTest {
         Object v = Json.parse(text);
         eq(Json.parse(Json.write(v)), v, "json round trip");
         eq(((List<?>) Json.obj(v, "v").get("a")).get(4), "x\"é\n", "json escapes");
-        for (String bad : List.of("{", "{\"a\":1,}", "[1 2]", "{\"a\":1}x", "{\"a\":1,\"a\":2}", "\"\\q\"", "[" .repeat(100) + "]".repeat(100))) {
+        for (String bad : List.of("{", "{\"a\":1,}", "[1 2]", "{\"a\":1}x", "{\"a\":1,\"a\":2}", "\"\\q\"", "[".repeat(100) + "]".repeat(100))) {
             try {
                 Json.parse(bad);
                 throw new AssertionError("accepted bad JSON " + bad);
@@ -748,7 +818,7 @@ public final class PatchInstallerTest {
         }
     }
 
-    static void processRule() {
+    static void macProcessRule() {
         Path a = Path.of("/Users/x/Steam/ProjectZomboid/Project Zomboid.app");
         eq(MacPlatform.isGameProcess(a + "/Contents/MacOS/JavaAppLauncher", "", a), true, "launcher");
         eq(MacPlatform.isGameProcess(a + "/Contents/PlugIns/jre-aarch64/Contents/Home/bin/java", "", a), true, "game JRE");
