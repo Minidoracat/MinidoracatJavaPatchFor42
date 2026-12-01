@@ -78,7 +78,7 @@ irm https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/dow
 
 從 Steam 啟動遊戲。主選單的狀態框應列出 `core` 和所選的客戶端修補。也可以在 `~/Zomboid/console.txt` 找到含有 `compatible=true` 的 `[MinidoracatPatches]` 訊息，以及兩行 `installed=`。若 agent 顯示 `ARMED`，主選單卻出現 `CHECK FAILED`，狀態框下一行會指出原因。
 
-更新：換新的修補包版本時，結束遊戲，下載並驗證新壓縮檔（步驟 1），再替換 `MinidoracatClientPatches.jar` 並從新的 `manifest.json` 重新產生 `state.json`（步驟 2 和 3；只換新 jar 而沿用舊 `state.json` 會以 `patch file mismatch` 失敗）。狀態框錯誤訊息提到的「`use the patch manager`」，在手動安裝就是重做步驟 2 和 3。遊戲更新後修補會自動停用，直到對應新版的修補包發布為止。
+更新：換新的修補包版本時，結束遊戲，下載並驗證新壓縮檔（步驟 1），再替換 `MinidoracatClientPatches.jar` 並從新的 `manifest.json` 重新產生 `state.json`（步驟 2 和 3；只換新 jar 而沿用舊 `state.json` 會以 `patch file mismatch` 失敗）。狀態框的訊息提到 patch manager（例如 `run the patch manager`）時，手動安裝就是重做步驟 1 到 3，並確認啟動參數寫的是同一個版本；若訊息是 `classes not patched`，兩處都改成 `client-fixes-compat`。遊戲更新後修補會自動停用，直到對應新版的修補包發布為止。
 
 移除：結束遊戲，**先移除剛加入的啟動參數**，再刪除複製到 `.mdc-patches` 的兩個檔案。Steam 更新或「驗證遊戲檔案的完整性」可能會還原 `ProjectZomboid64.json`；重新啟用前請再次比對 `projectzomboid.jar` 與 `manifest.json` 的雜湊值。
 

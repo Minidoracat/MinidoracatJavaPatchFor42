@@ -4,7 +4,7 @@
 
 Unofficial bytecode patches for **Project Zomboid Build 42** (currently **42.22.2**). They fix vanilla bugs and hot spots we found while running a busy multiplayer server. There are two parts:
 
-- **Client patch package** for players (Windows and macOS): fixes invisible players and zombies, several disconnects and vehicle teleports. [What it fixes](#client-patches-what-they-fix) · [Install](#client-patches-install)
+- **Client patch package** for players (Windows and macOS; Linux with manual steps): fixes invisible players and zombies, several disconnects and vehicle teleports. [What it fixes](#client-patches-what-they-fix) · [Install](#client-patches-install)
 - **Server patches** for dedicated server owners: keep the main loop from freezing, stop chunks, animals and vehicles from being lost, and cut main-thread time and bandwidth. [What they fix](#server-patches-what-they-fix) · [Build and deploy](#server-build-and-deploy)
 
 Both load as a Java agent; the official `projectzomboid.jar` is not modified. After a game update the patches switch themselves off until a version built for the new game is installed. Every patch has a written root-cause analysis: see [Documentation](#documentation).
@@ -45,6 +45,8 @@ In the menu, choose `1` (install or update), then `1` (client fixes), press Ente
 
 - You do not need to uninstall before a game update: when the game changes, the patches switch themselves off and the game runs vanilla. When a game update or Steam's file check has turned them off, paste the line again (for a new game version, once a package for it is released).
 - If you use PZ_Optimization or another mod that replaces game classes, install the compatible variant (the installer recommends it).
+
+**Linux** (native Steam client): there is no installer; follow the [manual install steps](docs/client.en.md#linux), which use the macOS package.
 
 Download without the command, the game memory limit, mods that replace game classes, Windows Smart App Control, macOS details and building the package yourself: see the [client install guide](docs/client.en.md).
 
@@ -117,7 +119,7 @@ How the patches work, recommended server settings, optional tools and the reposi
 | Document | Content |
 |---|---|
 | [Patch catalog](docs/catalog.en.md) | Every patch by area: what goes wrong in vanilla, what the patch does, TIS report status; vanilla bugs we have not patched; patches retired because TIS fixed the issue |
-| [Client install guide](docs/client.en.md) | Every install option, the game memory limit, mods that replace game classes, Smart App Control, macOS details, building the package |
+| [Client install guide](docs/client.en.md) | Every install option, the game memory limit, mods that replace game classes, Smart App Control, macOS details, manual install on Linux, building the package |
 | [Server guide](docs/server.en.md) | How the patches work, recommended server settings, optional tools, repository layout |
 | [docs/patches.en.md](docs/patches.en.md) | Technical details of every patch: incident, root cause with bytecode evidence, fix, safety argument, checks, kill switch, measured results |
 | [docs/patches.md](docs/patches.md) | The same in Traditional Chinese (the original, most detailed version) |
