@@ -759,27 +759,27 @@ $modulesZh
 Write-Utf8 "$pkg\README-INSTALL.txt" $instructionsEn
 Write-Utf8 "$pkg\README-INSTALL.zh-TW.txt" $instructionsZh
 
-# ---------- macOS 套件：同一顆 agent jar，安裝器改用 Java（mdc-mac-installer.jar）＋ Install-Patches.command。
+# ---------- macOS 套件：同一顆 agent jar，安裝器改用 Java（mdc-installer.jar）＋ Install-Patches.command。
 # Mac 的啟動器（JavaAppLauncher）經 JLI_Launch 建 JVM，-javaagent 直接可用，不需要 $LOADER_NAME（實機 42.22.2 驗過）。
 $BASH = 'C:\Program Files\Git\bin\bash.exe'
 if (-not (Test-Path -LiteralPath $BASH)) { throw "找不到 Git Bash（$BASH）：macOS 啟動腳本要用 bash 驗證" }
-$macClasses = Join-Path $R 'work/mac-installer-classes'
-$macTestClasses = Join-Path $R 'work/mac-installer-test-classes'
+$macClasses = Join-Path $R 'work/installer-classes'
+$macTestClasses = Join-Path $R 'work/installer-test-classes'
 foreach ($d in @($macClasses, $macTestClasses)) {
     if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force }
     New-Item -ItemType Directory -Path $d | Out-Null
 }
 # 遊戲自帶 JRE 是 25；--release 17 只是讓安裝器不依賴新 API
-& $JAVAC -encoding UTF-8 --release 17 '-Xlint:all,-serial' -Werror -d $macClasses @((Get-ChildItem "$R\patcher\installer-mac" -Filter '*.java').FullName)
-Assert-Ok 'javac installer-mac'
-$macInstallerJar = Join-Path $DIST 'mdc-mac-installer.jar'
+& $JAVAC -encoding UTF-8 --release 17 '-Xlint:all,-serial' -Werror -d $macClasses @((Get-ChildItem "$R\patcher\installer-java" -Filter '*.java').FullName)
+Assert-Ok 'javac installer-java'
+$macInstallerJar = Join-Path $DIST 'mdc-installer.jar'
 if (Test-Path -LiteralPath $macInstallerJar) { Remove-Item -LiteralPath $macInstallerJar -Force }
-& (Join-Path $JDK 'bin/jar.exe') --create --file $macInstallerJar --date=2000-01-01T00:00:00Z --main-class MacInstaller -C $macClasses .
-Assert-Ok 'jar mdc-mac-installer.jar'
-& $JAVAC -encoding UTF-8 --release 17 -cp $macClasses -d $macTestClasses @((Get-ChildItem "$R\patcher\tests-installer-mac" -Filter '*.java').FullName)
-Assert-Ok 'javac tests-installer-mac'
-& $JAVA -cp "$macClasses;$macTestClasses" MacInstallerTest (Join-Path $R 'work/mac-installer-test')
-Assert-Ok 'MacInstallerTest'
+& (Join-Path $JDK 'bin/jar.exe') --create --file $macInstallerJar --date=2000-01-01T00:00:00Z --main-class PatchInstaller -C $macClasses .
+Assert-Ok 'jar mdc-installer.jar'
+& $JAVAC -encoding UTF-8 --release 17 -cp $macClasses -d $macTestClasses @((Get-ChildItem "$R\patcher\tests-installer-java" -Filter '*.java').FullName)
+Assert-Ok 'javac tests-installer-java'
+& $JAVA -cp "$macClasses;$macTestClasses" PatchInstallerTest (Join-Path $R 'work/installer-test')
+Assert-Ok 'PatchInstallerTest'
 
 $macCommand = "$R\deploy-client\mac\Install-Patches.command"
 if ([System.IO.File]::ReadAllText($macCommand).Contains("`r")) { throw 'Install-Patches.command 有 CR：macOS 的 bash 會把它當成指令的一部分（檢查 .gitattributes 的 eol=lf）' }
@@ -917,7 +917,7 @@ $modulesMacEn
 
 Boundaries
 - Manages only our own patches; it never removes other authors' tools.
-- The installer (mdc-mac-installer.jar) runs with the Java that comes with the game.
+- The installer (mdc-installer.jar) runs with the Java that comes with the game.
   Command line: bash Install-Patches.command [menu|status|install|quick|uninstall]
   [--modules id,...] [--all] [--non-interactive] [--memory-mb N] [--lang zh|en]. The
   one-line command opens the menu; words after it go to the installer the same way
@@ -1018,7 +1018,7 @@ $modulesMacZh
 
 安全邊界
 - 只管理自家 patch，不移除其它作者的工具。
-- 安裝器（mdc-mac-installer.jar）用遊戲自帶的 Java 執行。命令列：bash Install-Patches.command [menu|status|install|quick|uninstall]
+- 安裝器（mdc-installer.jar）用遊戲自帶的 Java 執行。命令列：bash Install-Patches.command [menu|status|install|quick|uninstall]
   [--modules id,...] [--all] [--non-interactive] [--memory-mb N] [--lang zh|en]。一行指令會開選單，
   後面加的參數也會原樣交給安裝器（/bin/bash -c "`$(curl ...)" status）。遊戲不在 Steam 資料庫裡時，用 PZ_APP 指定 Project Zomboid.app 的路徑。
 - 只在 Info.plist 加或拿掉自己那一條 -javaagent（排在 JVMOptions 最前面，比其他 agent 先啟動），以及你同意時改 -Xmx 的值；不改遊戲 JAR。
@@ -1041,7 +1041,7 @@ $macRoot = Join-Path $macApp 'Contents/Java'
 New-Item -ItemType Directory -Path $macRoot, (Join-Path $macApp 'Contents/MacOS') -Force | Out-Null
 Copy-Item -LiteralPath $JAR -Destination "$macRoot\projectzomboid.jar"
 [System.IO.File]::WriteAllBytes((Join-Path $macApp 'Contents/MacOS/JavaAppLauncher'), [byte[]]@(0))
-$vanillaPlist = "$R\patcher\tests-installer-mac\Info.plist.42.22.2"
+$vanillaPlist = "$R\patcher\tests-installer-java\Info.plist.42.22.2"
 Copy-Item -LiteralPath $vanillaPlist -Destination (Join-Path $macApp 'Contents/Info.plist')
 $e2eModules = @('core', 'profiler', 'client-fixes-standard')
 & $JAVA -jar $macInstallerJar install --non-interactive --lang en --app $macApp --package-dir $pkgMac --modules 'profiler,client-fixes-standard'
@@ -1107,7 +1107,7 @@ Write-Utf8 $bootstrapDist $bootstrap
 & $BASH -n $bootstrapDist
 Assert-Ok 'bash -n install-mac.sh'
 # 啟動腳本與一行指令：假的 HOME、Steam 資料庫與 .app（路徑含空白、括號、中文），假 java／curl 記下收到的參數
-& $BASH "$R\patcher\tests-installer-mac\command-test.sh" $pkgMac (Join-Path $R 'work/mac-command-test') $bootstrapDist.Replace('\', '/') $zipMacDist.Replace('\', '/')
+& $BASH "$R\patcher\tests-installer-java\command-test.sh" $pkgMac (Join-Path $R 'work/mac-command-test') $bootstrapDist.Replace('\', '/') $zipMacDist.Replace('\', '/')
 Assert-Ok 'command-test.sh'
 $zipMac = Join-Path $outDir $zipNameMac
 Copy-Item -LiteralPath $zipMacDist, $bootstrapDist -Destination $outDir -Force

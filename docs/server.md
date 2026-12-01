@@ -42,7 +42,7 @@ patcher/game-profiler/         DevProfiler runtime
 patcher/tests*/                行為測試（伺服器、客戶端、安裝器、profiler）
 deploy/                        伺服器 install.sh／uninstall.sh 與閘門測試
 deploy-client/                 客戶端安裝器（Manage-Patches.ps1 與 .bat 啟動檔；mac/Install-Patches.command、mac/install-online.sh）
-patcher/installer-mac/         macOS 客戶端安裝器（mdc-mac-installer.jar，用遊戲自帶的 Java 執行）
+patcher/installer-java/        macOS 客戶端安裝器（mdc-installer.jar，用遊戲自帶的 Java 執行）
 native-observer/               LD_PRELOAD／LD_AUDIT native 防護、啟動 wrapper、測試
 scripts/                       上面列出的選用工具
 docs/                          詳細修補文件、設計筆記、給 TIS 的回報

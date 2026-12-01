@@ -491,7 +491,7 @@ function Get-HeapMb([string]$opt) {   # 呼叫端先確認符合 $HEAP_ARG
     return $n
 }
 
-# 與 MacInstaller.recommendedMb 同一張表，要一起改；只有 8192 在 32 GB 的 Mac 連正式服實測過
+# 與 PatchInstaller.recommendedMb 同一張表，要一起改；只有 8192 在 32 GB 的 Mac 連正式服實測過
 function Get-RecommendedMb([int]$ramGb) {
     if ($ramGb -ge 32) { return 8192 }
     if ($ramGb -ge 16) { return 6144 }
@@ -1531,7 +1531,7 @@ function Get-AllInstallTargets($manifest, [string[]]$installed) {
     return @($targets)
 }
 
-# quick 動作（一行指令後面加 quick 時才用；規則和 MacInstaller.quickTargets 相同，要一起改）：已裝的客戶端修復變體照舊，
+# quick 動作（一行指令後面加 quick 時才用；規則和 PatchInstaller.quickTargets 相同，要一起改）：已裝的客戶端修復變體照舊，
 # 沒裝過就依記憶體選；完整版被別的 MOD 擋住而相容版裝得上時改相容版。
 # 只回傳變體：其他已裝的模組由 install 的「加裝」契約保留。
 function Get-QuickTargets($manifest, [string]$packageDir, [string]$gameRoot, [string[]]$installed) {

@@ -25,9 +25,9 @@ import java.util.zip.ZipOutputStream;
 /**
  * Mac 安裝器在假的 .app 樹上跑（路徑含空白、括號、中文）：安裝、切換、部分與全部移除（plist 逐位元組回原樣）、
  * 版本不符、外來 class 衝突與相容版建議、變造、中斷後重跑收斂、Steam 換回原版 plist、重複與其他 agent、
- * 各種不可編輯的 plist、互動選單與記憶體推薦。用法：java -cp <installer classes>:<test classes> MacInstallerTest <work dir>
+ * 各種不可編輯的 plist、互動選單與記憶體推薦。用法：java -cp <installer classes>:<test classes> PatchInstallerTest <work dir>
  */
-public final class MacInstallerTest {
+public final class PatchInstallerTest {
     static final String VANILLA = """
             <?xml version="1.0" encoding="UTF-8"?>
             <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -64,8 +64,8 @@ public final class MacInstallerTest {
 
     public static void main(String[] args) throws Exception {
         work = Path.of(args[0]).toAbsolutePath();
-        eq(MacInstaller.checkProcesses, true, "process check on by default");
-        MacInstaller.checkProcesses = false;
+        eq(PatchInstaller.checkProcesses, true, "process check on by default");
+        PatchInstaller.checkProcesses = false;
         jsonUnit();
         processRule();
         // 解析 plist 不得連網（DOCTYPE 指向 apple.com）
@@ -85,10 +85,10 @@ public final class MacInstallerTest {
         // 裝 profiler 自動帶 core
         expect(0, "install", "--non-interactive", "--modules", "profiler");
         Map<String, Object> st = state();
-        eq(List.of("core", "profiler"), MacInstaller.moduleIds(st), "state modules");
-        eq(MacInstaller.AGENT_REL, ((Map<?, ?>) st.get("agent")).get("path"), "agent path");
-        eq(first(), MacInstaller.agentArg(List.of("core", "profiler")), "first JVMOption");
-        eq(Files.readAllBytes(root.resolve(MacInstaller.AGENT_REL)).length, Files.readAllBytes(pkg.resolve(MacInstaller.AGENT_NAME)).length, "agent copied");
+        eq(List.of("core", "profiler"), PatchInstaller.moduleIds(st), "state modules");
+        eq(PatchInstaller.AGENT_REL, ((Map<?, ?>) st.get("agent")).get("path"), "agent path");
+        eq(first(), PatchInstaller.agentArg(List.of("core", "profiler")), "first JVMOption");
+        eq(Files.readAllBytes(root.resolve(PatchInstaller.AGENT_REL)).length, Files.readAllBytes(pkg.resolve(PatchInstaller.AGENT_NAME)).length, "agent copied");
         expect(0, "install", "--non-interactive", "--modules", "profiler");
         has("Already up to date");
         expect(0, "status");
@@ -96,22 +96,22 @@ public final class MacInstallerTest {
 
         // 加裝標準版、換省記憶體版；--all 沿用已裝的變體
         expect(0, "install", "--non-interactive", "--modules", STD);
-        eq(List.of("core", "profiler", STD), MacInstaller.moduleIds(state()), "add standard");
+        eq(List.of("core", "profiler", STD), PatchInstaller.moduleIds(state()), "add standard");
         expect(0, "install", "--non-interactive", "--modules", LOW);
-        eq(List.of("core", "profiler", LOW), MacInstaller.moduleIds(state()), "switch to lowmem");
+        eq(List.of("core", "profiler", LOW), PatchInstaller.moduleIds(state()), "switch to lowmem");
         has("Replacing");
         expect(2, "install", "--non-interactive", "--modules", STD + "," + LOW);
         expect(0, "install", "--non-interactive", "--all");
-        eq(List.of("core", "profiler", LOW), MacInstaller.moduleIds(state()), "--all keeps lowmem");
-        eq(first(), MacInstaller.agentArg(List.of("core", "profiler", LOW)), "plist after --all");
+        eq(List.of("core", "profiler", LOW), PatchInstaller.moduleIds(state()), "--all keeps lowmem");
+        eq(first(), PatchInstaller.agentArg(List.of("core", "profiler", LOW)), "plist after --all");
 
         // 部分移除；core 仍被需要就保留
         expect(0, "uninstall", "--non-interactive", "--modules", "profiler");
-        eq(List.of("core", LOW), MacInstaller.moduleIds(state()), "remove profiler");
-        eq(first(), MacInstaller.agentArg(List.of("core", LOW)), "plist after partial");
+        eq(List.of("core", LOW), PatchInstaller.moduleIds(state()), "remove profiler");
+        eq(first(), PatchInstaller.agentArg(List.of("core", LOW)), "plist after partial");
         expect(0, "uninstall", "--non-interactive", "--modules", "core");
         has("still needed");
-        eq(List.of("core", LOW), MacInstaller.moduleIds(state()), "core kept");
+        eq(List.of("core", LOW), PatchInstaller.moduleIds(state()), "core kept");
         expect(2, "uninstall", "--non-interactive", "--modules", "profiler");
 
         // 全部移除：plist 逐位元組回原樣、.mdc-patches 不在
@@ -128,7 +128,7 @@ public final class MacInstallerTest {
 
         // 安裝包壞掉
         fresh();
-        Files.write(pkg.resolve(MacInstaller.AGENT_NAME), new byte[] {9});
+        Files.write(pkg.resolve(PatchInstaller.AGENT_NAME), new byte[] {9});
         expect(6, "install", "--non-interactive", "--modules", STD);
         fresh();
         Files.writeString(pkg.resolve("manifest.json"), "{\"schemaVersion\": 1}");
@@ -149,7 +149,7 @@ public final class MacInstallerTest {
         // 互動選單：有衝突時預設推薦相容版
         expect(0, "uninstall", "--non-interactive", "--all");
         expectIn(0, "1\n1\n\nN\nY\n\n0\n", "menu", "--ram-gb", "32");
-        eq(List.of("core", COMPAT), MacInstaller.moduleIds(state()), "menu recommends compat on conflict");
+        eq(List.of("core", COMPAT), PatchInstaller.moduleIds(state()), "menu recommends compat on conflict");
         expect(0, "uninstall", "--non-interactive", "--all");
         // zombie/mdc 底下的外來 class 連相容版都擋
         Files.createDirectories(root.resolve("zombie/mdc"));
@@ -165,23 +165,23 @@ public final class MacInstallerTest {
         has("--modules " + COMPAT);
         vanilla();
         expect(0, "install", "--non-interactive", "--modules", COMPAT);
-        eq(List.of("core", COMPAT), MacInstaller.moduleIds(state()), "pzopt: compat installs");
-        eq(first(), MacInstaller.agentArg(List.of("core", COMPAT)), "pzopt: ours first");
+        eq(List.of("core", COMPAT), PatchInstaller.moduleIds(state()), "pzopt: compat installs");
+        eq(first(), PatchInstaller.agentArg(List.of("core", COMPAT)), "pzopt: ours first");
         eq(Files.readAllBytes(root.resolve("pzopt/overrides/zombie/iso/IsoChunk.class")).length, 1, "pzopt file untouched");
         fresh();
         pzopt("zombie/iso/IsoChunk");
         expectIn(0, "N\nY\n", "quick", "--ram-gb", "32");
-        eq(List.of("core", COMPAT), MacInstaller.moduleIds(state()), "pzopt: quick falls back to compat");
+        eq(List.of("core", COMPAT), PatchInstaller.moduleIds(state()), "pzopt: quick falls back to compat");
         fresh();
         pzopt("zombie/iso/IsoChunk");
         expectIn(0, "1\n1\n\nN\nY\n\n0\n", "menu", "--ram-gb", "32");
-        eq(List.of("core", COMPAT), MacInstaller.moduleIds(state()), "pzopt: menu recommends compat");
+        eq(List.of("core", COMPAT), PatchInstaller.moduleIds(state()), "pzopt: menu recommends compat");
         // 只有 overrides、沒有 agent jar（卸載殘留）不算衝突
         fresh();
         pzopt("zombie/iso/IsoChunk");
         Files.delete(root.resolve("pzopt/agent/pzopt-agent.jar"));
         expect(0, "install", "--non-interactive", "--modules", STD);
-        eq(List.of("core", STD), MacInstaller.moduleIds(state()), "pzopt leftovers do not block");
+        eq(List.of("core", STD), PatchInstaller.moduleIds(state()), "pzopt leftovers do not block");
         // 先裝完整版、之後才裝 pzopt：status 警告
         fresh();
         expect(0, "install", "--non-interactive", "--modules", STD);
@@ -198,9 +198,9 @@ public final class MacInstallerTest {
         // 互動選單：記憶體推薦、[L] 切換語言
         fresh();
         expectIn(0, "1\n1\n\nN\nY\n\n0\n", "menu", "--ram-gb", "32", "--lang", "en");
-        eq(List.of("core", STD), MacInstaller.moduleIds(state()), "32 GB -> standard");
+        eq(List.of("core", STD), PatchInstaller.moduleIds(state()), "32 GB -> standard");
         expectIn(0, "1\n1\n\nN\nY\n\n0\n", "menu", "--ram-gb", "16", "--lang", "en");
-        eq(List.of("core", LOW), MacInstaller.moduleIds(state()), "16 GB -> lowmem");
+        eq(List.of("core", LOW), PatchInstaller.moduleIds(state()), "16 GB -> lowmem");
         expectIn(0, "L\n4\n\n0\n", "menu", "--lang", "en");
         has("安裝狀態");
         expectIn(0, "3\nY\n\n0\n", "menu", "--lang", "zh");
@@ -211,11 +211,11 @@ public final class MacInstallerTest {
 
         // quick：沒裝 → core＋建議變體；記憶體題按 Return＝調高；全部移除只留下調過的記憶體
         fresh();
-        eq(MacInstaller.xmxMb(xmx()), MacInstaller.VANILLA_MEMORY_MB, "fixture -Xmx is the vanilla value");
+        eq(PatchInstaller.xmxMb(xmx()), PatchInstaller.VANILLA_MEMORY_MB, "fixture -Xmx is the vanilla value");
         expectIn(0, "\nY\n", "quick", "--ram-gb", "32");
-        eq(List.of("core", STD), MacInstaller.moduleIds(state()), "quick 32 GB -> standard");
+        eq(List.of("core", STD), PatchInstaller.moduleIds(state()), "quick 32 GB -> standard");
         has("3072 → 8192 MB");
-        eq(first(), MacInstaller.agentArg(List.of("core", STD)), "quick plist");
+        eq(first(), PatchInstaller.agentArg(List.of("core", STD)), "quick plist");
         eq(xmx(), "-Xmx8192m", "memory raised");
         expect(0, "status");
         has("Game memory limit: 8192 MB");
@@ -226,7 +226,7 @@ public final class MacInstallerTest {
         fresh();
         expectIn(0, "N\nY\n", "quick", "--ram-gb", "16");
         has("6144 MB is recommended");
-        eq(List.of("core", LOW), MacInstaller.moduleIds(state()), "quick 16 GB -> lowmem");
+        eq(List.of("core", LOW), PatchInstaller.moduleIds(state()), "quick 16 GB -> lowmem");
         eq(xmx(), "-Xmx3072m", "memory kept on N");
         expect(0, "uninstall", "--non-interactive", "--all");
         vanilla();
@@ -239,22 +239,22 @@ public final class MacInstallerTest {
         fresh();
         expect(0, "install", "--non-interactive", "--modules", "profiler," + LOW);
         expectIn(0, "N\nY\n", "quick", "--ram-gb", "32");
-        eq(List.of("core", "profiler", LOW), MacInstaller.moduleIds(state()), "quick keeps the installed variant");
+        eq(List.of("core", "profiler", LOW), PatchInstaller.moduleIds(state()), "quick keeps the installed variant");
         expect(0, "uninstall", "--non-interactive", "--modules", "profiler," + LOW);
-        eq(List.of("core"), MacInstaller.moduleIds(state()), "only core left");
+        eq(List.of("core"), PatchInstaller.moduleIds(state()), "only core left");
         expectIn(0, "N\nY\n", "quick", "--ram-gb", "32");
-        eq(List.of("core", STD), MacInstaller.moduleIds(state()), "quick adds a variant when only core is left");
+        eq(List.of("core", STD), PatchInstaller.moduleIds(state()), "quick adds a variant when only core is left");
         // 已是最新、這次才同意調高：只改記憶體；答 yes 這類字會再問一次
         expectIn(0, "yes\n\nY\n", "quick", "--ram-gb", "32");
         has("Please enter: Y / N");
-        eq(List.of("core", STD), MacInstaller.moduleIds(state()), "modules unchanged when only memory changes");
+        eq(List.of("core", STD), PatchInstaller.moduleIds(state()), "modules unchanged when only memory changes");
         eq(xmx(), "-Xmx8192m", "memory raised on an up-to-date install");
         // 外來 class 擋住完整版：quick 改裝相容版
         fresh();
         Files.createDirectories(root.resolve("zombie/iso"));
         Files.write(root.resolve("zombie/iso/IsoChunk.class"), new byte[] {1});
         expectIn(0, "N\nY\n", "quick", "--ram-gb", "32");
-        eq(List.of("core", COMPAT), MacInstaller.moduleIds(state()), "quick falls back to compat");
+        eq(List.of("core", COMPAT), PatchInstaller.moduleIds(state()), "quick falls back to compat");
         // 已經比建議值高：不問、不降；8 GB 與不知道記憶體：不問
         fresh();
         Files.writeString(plist, VANILLA.replace("-Xmx3072m", "-Xmx12288m"));
@@ -277,7 +277,7 @@ public final class MacInstallerTest {
             Files.writeString(plist, odd);
             expectIn(0, "Y\n", "quick", "--ram-gb", "32");
             eq(out.contains("Raise it?"), false, "no question for an unknown -Xmx");
-            eq(first(), MacInstaller.agentArg(List.of("core", STD)), "installed despite an unknown -Xmx");
+            eq(first(), PatchInstaller.agentArg(List.of("core", STD)), "installed despite an unknown -Xmx");
             expect(7, "install", "--non-interactive", "--modules", STD, "--memory-mb", "8192");
         }
         // -Xmx3g 當成 3072 MB
@@ -290,7 +290,7 @@ public final class MacInstallerTest {
         fresh();
         expect(0, "install", "--non-interactive", "--modules", STD, "--memory-mb", "6144");
         eq(xmx(), "-Xmx6144m", "--memory-mb applied");
-        eq(first(), MacInstaller.agentArg(List.of("core", STD)), "--memory-mb with the launch option");
+        eq(first(), PatchInstaller.agentArg(List.of("core", STD)), "--memory-mb with the launch option");
         expect(2, "install", "--non-interactive", "--modules", STD, "--memory-mb", "100");
         expect(2, "install", "--non-interactive", "--modules", STD, "--memory-mb", "abc");
         // --memory-mb 低於既有 -Xms（或認不得的初始堆積）：JVM 會拒絕啟動 → 7，plist 不動
@@ -310,12 +310,12 @@ public final class MacInstallerTest {
         Files.writeString(plist, VANILLA);
         expectIn(0, "\nY\n", "quick", "--ram-gb", "32");
         has("3072 → 8192 MB");
-        eq(first(), MacInstaller.agentArg(List.of("core", STD)), "quick restores the launch option");
+        eq(first(), PatchInstaller.agentArg(List.of("core", STD)), "quick restores the launch option");
         // 寫 plist 時中斷：記憶體也沒改，plist 不指向不存在的 jar
         fresh();
-        MacInstaller.failAt = "plist";
+        PatchInstaller.failAt = "plist";
         expect(12, "install", "--non-interactive", "--modules", STD, "--memory-mb", "8192");
-        MacInstaller.failAt = null;
+        PatchInstaller.failAt = null;
         noDanglingArg("install with memory interrupted at plist");
         eq(xmx(), "-Xmx3072m", "memory untouched when the plist write fails");
 
@@ -346,11 +346,11 @@ public final class MacInstallerTest {
         vanilla();
         // 已裝修補：自己那行原位，state 不變；全部移除只留下 -Xmx
         expect(0, "install", "--non-interactive", "--modules", STD);
-        byte[] stateBefore = Files.readAllBytes(root.resolve(MacInstaller.STATE_REL));
+        byte[] stateBefore = Files.readAllBytes(root.resolve(PatchInstaller.STATE_REL));
         expectIn(0, "5\n1\nY\n\n0\n", "menu", "--ram-gb", "32");
-        eq(first(), MacInstaller.agentArg(List.of("core", STD)), "launch option kept by the memory menu");
+        eq(first(), PatchInstaller.agentArg(List.of("core", STD)), "launch option kept by the memory menu");
         eq(xmx(), "-Xmx8192m", "memory menu with patches installed");
-        eq(Arrays.equals(stateBefore, Files.readAllBytes(root.resolve(MacInstaller.STATE_REL))), true, "state untouched by the memory menu");
+        eq(Arrays.equals(stateBefore, Files.readAllBytes(root.resolve(PatchInstaller.STATE_REL))), true, "state untouched by the memory menu");
         expect(0, "status");
         has("Active: yes");
         expect(0, "uninstall", "--non-interactive", "--all");
@@ -394,9 +394,9 @@ public final class MacInstallerTest {
         eq(Files.readString(plist), otherWd.replace("-Xmx3072m", "-Xmx8192m"), "memory menu skips the agent preconditions");
         // 寫入中斷 → 12、plist 不動；持鎖 → 4
         fresh();
-        MacInstaller.failAt = "plist";
+        PatchInstaller.failAt = "plist";
         expectIn(0, "5\n1\nY\n\n0\n", "menu", "--ram-gb", "32");
-        MacInstaller.failAt = null;
+        PatchInstaller.failAt = null;
         has("(code 12)");
         eq(Files.readString(plist), VANILLA, "plist untouched when the memory write fails");
         try (FileChannel ch = FileChannel.open(root.resolve(".mdc-patches.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
@@ -411,34 +411,34 @@ public final class MacInstallerTest {
         // 修補檔被變造：不刪；換回包內那份就能刪
         fresh();
         expect(0, "install", "--non-interactive", "--modules", STD);
-        Path agent = root.resolve(MacInstaller.AGENT_REL);
+        Path agent = root.resolve(PatchInstaller.AGENT_REL);
         Files.write(agent, new byte[] {7, 7});
         expect(8, "uninstall", "--non-interactive", "--all");
         expect(8, "install", "--non-interactive", "--modules", STD);
         expect(0, "status");
         has("PROBLEM");
-        Files.copy(pkg.resolve(MacInstaller.AGENT_NAME), agent, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        Files.copy(pkg.resolve(PatchInstaller.AGENT_NAME), agent, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         expect(0, "uninstall", "--non-interactive", "--all");
         vanilla();
 
         // 中斷在各步驟：重跑收斂，暫存檔被清
         for (String step : List.of("jar", "state", "plist")) {
             fresh();
-            MacInstaller.failAt = step;
+            PatchInstaller.failAt = step;
             expect(12, "install", "--non-interactive", "--modules", STD);
             noDanglingArg("install interrupted at " + step);
-            MacInstaller.failAt = null;
+            PatchInstaller.failAt = null;
             if (!step.equals("jar")) {
                 expect(0, "status");
                 if (step.equals("plist")) has("Installed but not active");
             }
             expect(0, "install", "--non-interactive", "--modules", STD);
-            eq(first(), MacInstaller.agentArg(List.of("core", STD)), "converged after " + step);
+            eq(first(), PatchInstaller.agentArg(List.of("core", STD)), "converged after " + step);
             noLeftovers();
-            MacInstaller.failAt = step;
+            PatchInstaller.failAt = step;
             expect(12, "uninstall", "--non-interactive", "--all");
             noDanglingArg("uninstall interrupted at " + step);
-            MacInstaller.failAt = null;
+            PatchInstaller.failAt = null;
             expect(0, "uninstall", "--non-interactive", "--all");
             vanilla();
             noLeftovers();
@@ -453,7 +453,7 @@ public final class MacInstallerTest {
         expect(0, "uninstall", "--non-interactive", "--modules", "profiler");
         eq(Files.readString(plist), VANILLA, "partial uninstall keeps vanilla plist");
         expect(0, "install", "--non-interactive", "--modules", STD);
-        eq(first(), MacInstaller.agentArg(List.of("core", STD)), "reinstall restores option");
+        eq(first(), PatchInstaller.agentArg(List.of("core", STD)), "reinstall restores option");
         Files.writeString(plist, VANILLA);
         expect(0, "uninstall", "--non-interactive", "--all");
         vanilla();
@@ -477,8 +477,8 @@ public final class MacInstallerTest {
         expect(0, "install", "--non-interactive", "--modules", STD);
         has("other Java agents");
         List<String> opts = InfoPlist.parse(Files.readAllBytes(plist)).options;
-        eq(opts.get(0), MacInstaller.agentArg(List.of("core", STD)), "ours first");
-        eq(opts.stream().filter(MacInstaller::isOurArg).count(), 1L, "duplicates collapsed");
+        eq(opts.get(0), PatchInstaller.agentArg(List.of("core", STD)), "ours first");
+        eq(opts.stream().filter(PatchInstaller::isOurArg).count(), 1L, "duplicates collapsed");
         eq(opts.contains("-javaagent:/opt/other.jar"), true, "other agent kept");
         expect(0, "uninstall", "--non-interactive", "--all");
         eq(Files.readString(plist), VANILLA.replace("\t\t<string>-Xmx3072m</string>\n", "\t\t<string>-javaagent:/opt/other.jar</string>\n\t\t<string>-Xmx3072m</string>\n"),
@@ -494,7 +494,7 @@ public final class MacInstallerTest {
             };
             Files.write(plist, orig);
             expect(0, "install", "--non-interactive", "--modules", STD);
-            eq(first(), MacInstaller.agentArg(List.of("core", STD)), variant + " install");
+            eq(first(), PatchInstaller.agentArg(List.of("core", STD)), variant + " install");
             if (variant.equals("crlf")) eq(new String(Files.readAllBytes(plist), StandardCharsets.UTF_8).replace("\r\n", "").contains("\n"), false, "crlf kept");
             expect(0, "uninstall", "--non-interactive", "--all");
             eq(Arrays.equals(Files.readAllBytes(plist), orig), true, variant + " round trip");
@@ -533,14 +533,14 @@ public final class MacInstallerTest {
         expect(0, "install", "--non-interactive", "--modules", STD);
         Files.write(plist, "bplist00\u0000\u00ff".getBytes(StandardCharsets.ISO_8859_1));
         expect(7, "uninstall", "--non-interactive", "--all");
-        eq(Files.isRegularFile(root.resolve(MacInstaller.AGENT_REL)), true, "jar kept when plist unreadable");
+        eq(Files.isRegularFile(root.resolve(PatchInstaller.AGENT_REL)), true, "jar kept when plist unreadable");
         expect(0, "status");
         has("cannot tell whether active");
         // state 記的修補檔位置不對 → 7，不寫任何東西
         fresh();
         expect(0, "install", "--non-interactive", "--modules", STD);
-        Path statePath = root.resolve(MacInstaller.STATE_REL);
-        Files.writeString(statePath, Files.readString(statePath).replace(MacInstaller.AGENT_REL, ".mdc-patches/other.jar"));
+        Path statePath = root.resolve(PatchInstaller.STATE_REL);
+        Files.writeString(statePath, Files.readString(statePath).replace(PatchInstaller.AGENT_REL, ".mdc-patches/other.jar"));
         byte[] plistBefore = Files.readAllBytes(plist);
         expect(7, "install", "--non-interactive", "--modules", LOW);
         eq(Arrays.equals(plistBefore, Files.readAllBytes(plist)), true, "plist untouched on bad state path");
@@ -592,7 +592,7 @@ public final class MacInstallerTest {
         fresh();
         expect(0, "status", "--app-dir-mode");
         eq(run(new String[] {"status", "--app", work.resolve("nothing").toString(), "--package-dir", pkg.toString()}, ""), 3, "not a game");
-        System.out.println("MacInstallerTest OK (" + checks + " checks)");
+        System.out.println("PatchInstallerTest OK (" + checks + " checks)");
     }
 
     // ------------------------------------------------------------------ fixtures
@@ -615,8 +615,8 @@ public final class MacInstallerTest {
         pkg = work.resolve("pkg dir");
         Files.createDirectories(pkg);
         byte[] agent = "fake agent jar".getBytes(StandardCharsets.UTF_8);
-        Files.write(pkg.resolve(MacInstaller.AGENT_NAME), agent);
-        String jarSha = MacInstaller.sha256(root.resolve("projectzomboid.jar"));
+        Files.write(pkg.resolve(PatchInstaller.AGENT_NAME), agent);
+        String jarSha = PatchInstaller.sha256(root.resolve("projectzomboid.jar"));
         Files.writeString(pkg.resolve("manifest.json"), """
                 {"schemaVersion": 2, "gameVersion": "42.22.2", "packageVersion": "9.9.9", "jarSha256": "%s",
                  "agent": {"source": "MinidoracatClientPatches.jar", "sha256": "%s"},
@@ -630,7 +630,7 @@ public final class MacInstallerTest {
                   {"id": "client-fixes-compat", "name": "C", "nameEn": "C", "version": "x1", "requires": ["core"], "exclusiveGroup": "client-fixes",
                    "patchedClasses": ["zombie/vehicles/BaseVehicle"]}
                  ]}
-                """.formatted(jarSha, MacInstaller.sha256(agent)));
+                """.formatted(jarSha, PatchInstaller.sha256(agent)));
     }
 
     /** 放 PZ_Optimization agent 形態的檔案：agent jar＋pzopt/overrides/ 底下的 cls.class（內容 1 byte）。 */
@@ -654,7 +654,7 @@ public final class MacInstallerTest {
 
     static int run(String[] args, String input) {
         ByteArrayOutputStream b = new ByteArrayOutputStream();
-        int code = MacInstaller.run(args, new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)), new PrintStream(b, true, StandardCharsets.UTF_8));
+        int code = PatchInstaller.run(args, new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)), new PrintStream(b, true, StandardCharsets.UTF_8));
         out = b.toString(StandardCharsets.UTF_8);
         return code;
     }
@@ -693,7 +693,7 @@ public final class MacInstallerTest {
     }
 
     static Map<String, Object> state() throws IOException {
-        return Json.obj(Json.parse(Files.readString(root.resolve(MacInstaller.STATE_REL))), "state");
+        return Json.obj(Json.parse(Files.readString(root.resolve(PatchInstaller.STATE_REL))), "state");
     }
 
     static String first() throws IOException {
@@ -704,7 +704,7 @@ public final class MacInstallerTest {
 
     static String xmx() throws IOException {
         List<String> o = InfoPlist.parse(Files.readAllBytes(plist)).options;
-        return o.get(MacInstaller.xmxIndex(o));
+        return o.get(PatchInstaller.xmxIndex(o));
     }
 
     static void vanilla() throws IOException {
@@ -715,13 +715,13 @@ public final class MacInstallerTest {
 
     /** 不做 journal 的安全論證：任何中斷點上，plist 有本包參數時 jar 一定在。 */
     static void noDanglingArg(String where) throws IOException {
-        if (new String(Files.readAllBytes(plist), StandardCharsets.UTF_8).contains(MacInstaller.AGENT_NAME)) {
-            eq(Files.isRegularFile(root.resolve(MacInstaller.AGENT_REL)), true, "plist points at an existing jar (" + where + ")");
+        if (new String(Files.readAllBytes(plist), StandardCharsets.UTF_8).contains(PatchInstaller.AGENT_NAME)) {
+            eq(Files.isRegularFile(root.resolve(PatchInstaller.AGENT_REL)), true, "plist points at an existing jar (" + where + ")");
         }
     }
 
     static void noLeftovers() {
-        for (Path p : List.of(contents.resolve("Info.plist.mdc-new"), root.resolve(MacInstaller.AGENT_REL + ".mdc-new"), root.resolve(MacInstaller.STATE_REL + ".mdc-new"))) {
+        for (Path p : List.of(contents.resolve("Info.plist.mdc-new"), root.resolve(PatchInstaller.AGENT_REL + ".mdc-new"), root.resolve(PatchInstaller.STATE_REL + ".mdc-new"))) {
             eq(Files.exists(p), false, "leftover " + p.getFileName());
         }
     }
@@ -750,11 +750,11 @@ public final class MacInstallerTest {
 
     static void processRule() {
         Path a = Path.of("/Users/x/Steam/ProjectZomboid/Project Zomboid.app");
-        eq(MacInstaller.isGameProcess(a + "/Contents/MacOS/JavaAppLauncher", "", a), true, "launcher");
-        eq(MacInstaller.isGameProcess(a + "/Contents/PlugIns/jre-aarch64/Contents/Home/bin/java", "", a), true, "game JRE");
-        eq(MacInstaller.isGameProcess("/usr/bin/java", "java -cp x zombie.network.GameServer", a), true, "server cmdline");
-        eq(MacInstaller.isGameProcess("/usr/bin/java", "java zombie.gameStates.MainScreenState", a), true, "client cmdline");
-        eq(MacInstaller.isGameProcess("/Applications/Safari.app/Contents/MacOS/Safari", "Safari", a), false, "other app");
-        eq(MacInstaller.isGameProcess("", "", a), false, "unknown");
+        eq(PatchInstaller.isGameProcess(a + "/Contents/MacOS/JavaAppLauncher", "", a), true, "launcher");
+        eq(PatchInstaller.isGameProcess(a + "/Contents/PlugIns/jre-aarch64/Contents/Home/bin/java", "", a), true, "game JRE");
+        eq(PatchInstaller.isGameProcess("/usr/bin/java", "java -cp x zombie.network.GameServer", a), true, "server cmdline");
+        eq(PatchInstaller.isGameProcess("/usr/bin/java", "java zombie.gameStates.MainScreenState", a), true, "client cmdline");
+        eq(PatchInstaller.isGameProcess("/Applications/Safari.app/Contents/MacOS/Safari", "Safari", a), false, "other app");
+        eq(PatchInstaller.isGameProcess("", "", a), false, "unknown");
     }
 }

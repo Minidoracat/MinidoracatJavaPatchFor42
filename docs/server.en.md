@@ -61,7 +61,7 @@ patcher/game-profiler/         DevProfiler runtime
 patcher/tests*/                behavior tests (server, client, installer, profiler)
 deploy/                        server install.sh / uninstall.sh and gate tests
 deploy-client/                 client installers (Manage-Patches.ps1 and .bat launchers; mac/Install-Patches.command, mac/install-online.sh)
-patcher/installer-mac/         macOS client installer (mdc-mac-installer.jar, run with the game's own Java)
+patcher/installer-java/        macOS client installer (mdc-installer.jar, run with the game's own Java)
 native-observer/               LD_PRELOAD / LD_AUDIT native guards, startup wrapper, tests
 scripts/                       optional tools listed above
 docs/                          detailed patch documentation, design notes, reports to TIS

@@ -5,4 +5,4 @@
 *.java text
 *.md text
 *.command text eol=lf
-patcher/tests-installer-mac/Info.plist.* -text
+patcher/tests-installer-java/Info.plist.* -text

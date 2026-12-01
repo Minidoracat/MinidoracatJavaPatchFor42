@@ -4,7 +4,7 @@
 # bash 3.2 (macOS default): no associative arrays, mapfile or ${x,,}.
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
-INSTALLER="$DIR/mdc-mac-installer.jar"
+INSTALLER="$DIR/mdc-installer.jar"
 STEAM="$HOME/Library/Application Support/Steam"
 
 fail() {
@@ -21,8 +21,8 @@ fail() {
 [ $# -gt 0 ] && HAS_ARGS=1
 
 if [ ! -f "$INSTALLER" ]; then
-    fail 6 "這個檔案旁邊找不到 mdc-mac-installer.jar。請把整個 zip 重新解壓，檔案放在一起。" \
-        "mdc-mac-installer.jar is missing next to this file. Extract the whole zip again and keep the files together."
+    fail 6 "這個檔案旁邊找不到 mdc-installer.jar。請把整個 zip 重新解壓，檔案放在一起。" \
+        "mdc-installer.jar is missing next to this file. Extract the whole zip again and keep the files together."
 fi
 
 is_app() {

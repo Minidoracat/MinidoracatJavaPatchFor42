@@ -528,7 +528,7 @@ rest 644, checked by reading the central directory back). The agent jar is the s
 loader DLL is needed (42.22.2 on an Apple M2 Pro with macOS 27: `[mdc-agent] ARMED: 18 patched classes`,
 `compatible=true`). The game root is `Project Zomboid.app/Contents/Java` (classpath
 `Contents/Java/:Contents/Java/projectzomboid.jar`), which is also where `MdcPatchRuntime` finds `projectzomboid.jar`.
-The installer is a Java program, `mdc-mac-installer.jar` (`patcher/installer-mac/`, run with the game's own JRE),
+The installer is a Java program, `mdc-installer.jar` (`patcher/installer-java/`, run with the game's own JRE),
 started by `deploy-client/mac/Install-Patches.command` (bash 3.2), which finds the app (`PZ_APP`, the default Steam
 library, `libraryfolders.vdf`, then asks the player to drag it in) and a Java that runs (`jre-aarch64`, then
 `jre-x86_64`). It only touches the agent jar and `state.json` in `Contents/Java/.mdc-patches/` (schema 2, the same
@@ -540,13 +540,13 @@ game's own shape, a `WorkingDirectory` other than `$APP_ROOT/Contents/Java`, a `
 `Contents/Java` is refused with code 7; when the plist cannot be read as text (a binary plist, for example), removing
 everything also stops with code 7 and keeps the jar. There is no journal: new content is written to a temporary file
 in the same folder, checked by SHA and renamed atomically, in the order jar, state, plist when enabling and plist,
-state, jar when disabling, so no interruption leaves the plist pointing at a missing jar (`MacInstallerTest` asserts
+state, jar when disabling, so no interruption leaves the plist pointing at a missing jar (`PatchInstallerTest` asserts
 this at every interruption point); running it again converges. Exit codes are the Windows ones (0–8) plus 12 (cannot
 write into the app). Double-clicking the `.command` is blocked by Gatekeeper (not notarized; `spctl` reports
 `rejected`), so the instructions say to type `bash ` in Terminal and drag the file in. Both Steam launch options
 ("Play Project Zomboid" and Compatibility Mode, which adds `-safemode`) start the same `.app`; `open` (also with
 `--args -safemode`) and running `JavaAppLauncher` directly from another working directory were both ARMED.
-Build checks: `MacInstallerTest` (a fake .app whose path has spaces, parentheses and Chinese),
+Build checks: `PatchInstallerTest` (a fake .app whose path has spaces, parentheses and Chinese),
 `command-test.sh` (a fake HOME and Steam library) and an end-to-end run on a Mac layout (install, then
 `AgentLoadCheck` in `Contents/Java` with the relative `-javaagent` from the plist must be `armed`,
 `MdcStateAcceptCheck` reads the record with the runtime's own `readInstallation`, and after removing everything the
@@ -569,14 +569,14 @@ is exactly one `-Xmx<number>[mMgG]` and it is below the recommendation (8192 MB 
 value in place in the same plist write, and `--memory-mb N` (at least 3072) sets it non-interactively. This is the only
 exception to "only the launch-option line changes": removing everything keeps the raised value, because removing the
 patches should not bring the crash back, and the original value could not be recorded reliably anyway (a Steam
-verification puts 3072 back behind the installer's back). `MacInstallerTest` covers the variants, the questions,
+verification puts 3072 back behind the installer's back). `PatchInstallerTest` covers the variants, the questions,
 unknown `-Xmx` forms and an interruption while writing the plist; `command-test.sh` drives the built `install-mac.sh`
 with a fake `curl` (URL, arguments, temporary folder removed, truncated zip and failed download stop with code 6 before
 the installer runs, half a script runs nothing).
 
 **Windows memory limit (from 0.3.4)**: the vanilla `ProjectZomboid64.json` has `-Xmx3072m` with ZGC, like the Mac
 `Info.plist`, so the Windows installer follows the Mac rules and the same recommendation table (8192 MB with 32 GB of
-RAM or more, 6144 with 16 GB, 4096 with 12 GB; `Get-RecommendedMb` and `MacInstaller.recommendedMb` must change
+RAM or more, 6144 with 16 GB, 4096 with 12 GB; `Get-RecommendedMb` and `PatchInstaller.recommendedMb` must change
 together). The launcher orders the options as top-level `vmArgs`, then the command line, then the `windows` section,
 and the JVM takes the last `-Xmx`/`-XX:MaxHeapSize` (measured: a command-line `-Xmx8g` beat the json's `-Xmx32072m`).
 So the value is only recognized when the whole json, `windows` section included, has exactly one, in the top level,
@@ -677,7 +677,7 @@ equals the current value (`-Xmx3g` keeps its spelling when restoring the default
 PZ_Optimization is present: it rewrites the json's `-Xmx` itself when the game starts (2026-10-20 log:
 `gcHeap=auto … -> 4096 MB … (launcher JSON updated)`). No CLI action was added; non-interactive use is still
 `install -MemoryMb`/`--memory-mb`. Tests: `Run-InstallerTests.ps1` 87–93 and the "main menu [5]" part of
-`MacInstallerTest` (interrupted write code 12, lock code 4, a WorkingDirectory mismatch still allowed).
+`PatchInstallerTest` (interrupted write code 12, lock code 4, a WorkingDirectory mismatch still allowed).
 
 **Coexisting with other mods that replace game classes (client package 0.2.10 on; agent since 0.3.0)**:
 PZ_Optimization (Workshop 3805285544) also replaces `AnimationPlayer`, `ImageData`, `TextureID`, `TextureIDAssetManager`,

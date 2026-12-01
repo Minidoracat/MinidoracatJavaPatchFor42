@@ -47,7 +47,7 @@ import java.util.zip.ZipFile;
  * 停用順序 plist → state → jar，任何中斷點都不會留下「plist 指著不存在的 jar」；中斷後重跑安裝或移除即可收斂。
  * 退出碼 0–8 與 Windows 的 Manage-Patches.ps1 相同；12＝寫不進遊戲 app。
  */
-public final class MacInstaller {
+public final class PatchInstaller {
     static final int OK = 0, INTERNAL = 1, USAGE = 2, GAMEDIR = 3, RUNNING = 4, JAR = 5, PACKAGE = 6, CONFLICT = 7,
             TAMPERED = 8, WRITE = 12;
     static final String AGENT_NAME = "MinidoracatClientPatches.jar";
@@ -58,7 +58,7 @@ public final class MacInstaller {
     static final Set<String> MODULE_IDS = Set.of("core", "profiler", "client-fixes-standard", "client-fixes-lowmem",
             "client-fixes-compat");
     static final String COMPAT = "client-fixes-compat";
-    /** 遊戲原版 Info.plist 的 -Xmx3072m（patcher/tests-installer-mac/Info.plist.42.22.2）；--memory-mb 不得低於它。 */
+    /** 遊戲原版 Info.plist 的 -Xmx3072m（patcher/tests-installer-java/Info.plist.42.22.2）；--memory-mb 不得低於它。 */
     static final int VANILLA_MEMORY_MB = 3072;
 
     static final class Fail extends RuntimeException {
@@ -80,7 +80,7 @@ public final class MacInstaller {
     private Path pkgDir;
     private Map<String, Object> manifest;
 
-    private MacInstaller(InputStream in, PrintStream out) {
+    private PatchInstaller(InputStream in, PrintStream out) {
         this.in = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
         this.out = out;
     }
@@ -91,7 +91,7 @@ public final class MacInstaller {
     }
 
     static int run(String[] args, InputStream in, PrintStream out) {
-        MacInstaller m = new MacInstaller(in, out);
+        PatchInstaller m = new PatchInstaller(in, out);
         try {
             m.main0(args);
             return OK;
@@ -235,7 +235,7 @@ public final class MacInstaller {
 
     private static Path defaultPackageDir() {
         try {
-            Path p = Path.of(MacInstaller.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            Path p = Path.of(PatchInstaller.class.getProtectionDomain().getCodeSource().getLocation().toURI());
             return Files.isDirectory(p) ? p : p.getParent();
         } catch (Exception e) {
             return null;
@@ -840,7 +840,7 @@ public final class MacInstaller {
                 entries.add(e);
             }
             byte[] newState = stateBytes(jarSha, Json.str(manifest, "packageVersion", ""), newAgentSha, entries);
-            byte[] newPlist = plist.edit(MacInstaller::isOurArg, agentArg(target));
+            byte[] newPlist = plist.edit(PatchInstaller::isOurArg, agentArg(target));
             if (newMb != null) {
                 InfoPlist base = newPlist == null ? plist : InfoPlist.parse(newPlist);
                 newPlist = base.replace(xmxIndex(base.options), "-Xmx" + newMb + "m");
@@ -933,9 +933,9 @@ public final class MacInstaller {
             if (plist.problem != null) {
                 throw new Fail(CONFLICT, L("Info.plist 的格式和遊戲原本的不同（" + plist.problem + "），無法改啟動參數。", "Info.plist does not look like the game's own file (" + plist.problem + "), so the launch option cannot be changed. ") + restoreHint());
             }
-            boolean active = plist.options.stream().anyMatch(MacInstaller::isOurArg);
+            boolean active = plist.options.stream().anyMatch(PatchInstaller::isOurArg);
             // Steam 換回原版 plist 時（沒有自家參數）維持沒啟用，不替玩家加回去
-            byte[] newPlist = active ? plist.edit(MacInstaller::isOurArg, agentArg(kept)) : null;
+            byte[] newPlist = active ? plist.edit(PatchInstaller::isOurArg, agentArg(kept)) : null;
             byte[] newState = stateBytes(Json.str(state, "jarSha256"), Json.str(state, "packageVersion", ""), stateAgentSha(state), entries);
             head(L("移除計畫", "Removal plan"));
             info(L("  移除：", "  Removing: ") + labels(requested.stream().filter(r -> !kept.contains(r)).toList()));
@@ -971,7 +971,7 @@ public final class MacInstaller {
         }
         byte[] newPlist = null;
         if (plist.problem == null) {
-            newPlist = plist.edit(MacInstaller::isOurArg, null);
+            newPlist = plist.edit(PatchInstaller::isOurArg, null);
         } else if (plist.text == null || plist.text.contains(AGENT_NAME)) {
             throw new Fail(CONFLICT, L("Info.plist 的格式和遊戲原本的不同（" + plist.problem + "），裡面可能還有本包的啟動參數，沒辦法安全地拿掉。",
                     "Info.plist does not look like the game's own file (" + plist.problem + ") and may still have this package's launch option, which cannot be removed safely. ") + restoreHint());
@@ -1024,7 +1024,7 @@ public final class MacInstaller {
         info(L("  遊戲記憶體上限：", "  Game memory limit: ") + (xi >= 0 ? xmxMb(plist.options.get(xi)) + " MB" : L("無法判斷", "unknown")));
         Map<String, Object> state = readState();
         List<String> ids = moduleIds(state);
-        List<String> ours = plist.problem == null ? plist.options.stream().filter(MacInstaller::isOurArg).toList() : List.of();
+        List<String> ours = plist.problem == null ? plist.options.stream().filter(PatchInstaller::isOurArg).toList() : List.of();
         if (ids.isEmpty()) {
             info(L("  安裝狀態：未安裝任何模組", "  Install status: no modules installed"));
             if (!ours.isEmpty()) warn(L("Info.plist 有本包的啟動參數，但沒有安裝紀錄：遊戲可能開不起來，請執行「全部移除」。", "Info.plist has this package's launch option but there is no install record: the game may not start; run \"Remove everything\". ") + String.join(" ", ours));

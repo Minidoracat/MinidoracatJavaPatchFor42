@@ -63,7 +63,7 @@ printf '"libraryfolders"\n{\n\t"0"\n\t{\n\t\t"path"\t\t"%s"\n\t}\n\t"1"\n\t{\n\t
     "$W/nowhere" "$LIB" > "$H/Library/Application Support/Steam/steamapps/libraryfolders.vdf"
 run 0 "$H" status --lang en < /dev/null
 RAM="$(sed -n '9p' "$ARGS_OUT")"
-expect_args -jar "$P/mdc-mac-installer.jar" --app "$APP" --package-dir "$P" --ram-gb "$RAM" status --lang en
+expect_args -jar "$P/mdc-installer.jar" --app "$APP" --package-dir "$P" --ram-gb "$RAM" status --lang en
 case "$RAM" in '' | *[!0-9]*) fail "ram-gb not a number: $RAM" ;; esac
 grep -q 'jre-x86_64' "$ARGS_OUT" || fail "x86_64 java not chosen"
 
@@ -71,7 +71,7 @@ grep -q 'jre-x86_64' "$ARGS_OUT" || fail "x86_64 java not chosen"
 OTHER="$W/other place/ProjectZomboid"
 make_app "$OTHER/Project Zomboid.app" yes
 PZ_APP="$OTHER" run 0 "$H" < /dev/null
-expect_args -jar "$P/mdc-mac-installer.jar" --app "$OTHER/Project Zomboid.app" --package-dir "$P" --ram-gb "$RAM"
+expect_args -jar "$P/mdc-installer.jar" --app "$OTHER/Project Zomboid.app" --package-dir "$P" --ram-gb "$RAM"
 grep -q 'jre-aarch64' "$ARGS_OUT" || fail "aarch64 java not chosen"
 
 # 3) 找不到遊戲：拖進視窗（Terminal 會加反斜線與結尾空白）；空輸入或讀到底 → 3
@@ -79,10 +79,10 @@ EMPTY="$W/empty home"
 mkdir -p "$EMPTY"
 ESCAPED="$(printf '%s' "$OTHER/Project Zomboid.app" | sed 's/[ ()]/\\&/g') "
 printf 'not/a/game\n%s\n' "$ESCAPED" | run 0 "$EMPTY" install
-expect_args -jar "$P/mdc-mac-installer.jar" --app "$OTHER/Project Zomboid.app" --package-dir "$P" --ram-gb "$RAM" install
+expect_args -jar "$P/mdc-installer.jar" --app "$OTHER/Project Zomboid.app" --package-dir "$P" --ram-gb "$RAM" install
 grep -q 'Not Project Zomboid.app: not/a/game' "$W/out.txt" || fail "bad drag input not reported"
 printf "'%s'\n" "$OTHER" | run 0 "$EMPTY"
-expect_args -jar "$P/mdc-mac-installer.jar" --app "$OTHER/Project Zomboid.app" --package-dir "$P" --ram-gb "$RAM"
+expect_args -jar "$P/mdc-installer.jar" --app "$OTHER/Project Zomboid.app" --package-dir "$P" --ram-gb "$RAM"
 printf '\n' | run 3 "$EMPTY"
 run 3 "$EMPTY" < /dev/null
 
@@ -93,7 +93,7 @@ printf '#!/bin/bash\nexit 1\n' > "$BROKEN/Contents/PlugIns/jre-x86_64/Contents/H
 PZ_APP="$BROKEN" run 3 "$H" status < /dev/null
 
 # 5) 安裝器 jar 不在旁邊 → 6
-rm "$P/mdc-mac-installer.jar"
+rm "$P/mdc-installer.jar"
 run 6 "$H" status < /dev/null
 
 # 6) 一行指令（install-mac.sh）：假 curl 交出建置出來的 zip
