@@ -82,6 +82,39 @@ public final class PatchInstallerTest {
             </dict>
             </plist>
             """;
+    // synthetic：以本機 Windows 版 ProjectZomboid64.json 改 LF、library path 改 linux64/；拿到真 Linux 檔後會換掉
+    static final String VANILLA_JSON = """
+            {
+            \t"mainClass": "zombie/gameStates/MainScreenState",
+            \t"classpath": [
+            \t\t".",
+            \t\t"projectzomboid.jar"
+            \t],
+            \t"vmArgs": [
+            \t\t"-Djava.awt.headless=true",
+            \t\t"--enable-native-access=ALL-UNNAMED",
+            \t\t"--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED",
+            \t\t"-Xmx3072m",
+            \t\t"-Dzomboid.steam=1",
+            \t\t"-Dzomboid.znetlog=1",
+            \t\t"-Djava.library.path=linux64/:.",
+            \t\t"-XX:-CreateCoredumpOnCrash",
+            \t\t"-XX:-OmitStackTraceInFastThrow"
+            \t],
+            \t"windows": {
+            \t\t"6.1": {
+            \t\t\t"vmArgs": [
+            \t\t\t\t"-XX:+UseG1GC"
+            \t\t\t]
+            \t\t},
+            \t\t"10.0.17134": {
+            \t\t\t"vmArgs": [
+            \t\t\t\t"-XX:+UseZGC"
+            \t\t\t]
+            \t\t}
+            \t}
+            }
+            """;
     static final String STD = "client-fixes-standard", LOW = "client-fixes-lowmem", COMPAT = "client-fixes-compat";
 
     static Layout layout;
@@ -118,6 +151,44 @@ public final class PatchInstallerTest {
         };
     }
 
+    static Layout linuxLayout() {
+        return new Layout() {
+            @Override public String name() { return "Linux"; }
+            @Override public String argFlag() { return "--game-dir"; }
+            @Override public String vanilla() { return VANILLA_JSON; }
+            @Override public String unreadable() { return "{bad"; }
+            @Override public String line(String opt) { return "\t\t\"" + opt + "\",\n"; }
+            @Override public String configFileName() { return "ProjectZomboid64.json"; }
+            @Override public String optionsName() { return "vmArgs"; }
+            @Override public String machineEn() { return "computer"; }
+            @Override public int vanillaMemoryMb() { return LinuxPlatform.VANILLA_MEMORY_MB; }
+            @Override public LaunchConfig parse(byte[] bytes) { return LauncherJson.parse(bytes); }
+
+            @Override
+            public LayoutPaths setup(Path w) throws IOException {
+                Path game = w.resolve("Steam 遊戲 (test)/ProjectZomboid");
+                Path r = game.resolve("projectzomboid");
+                Path cfg = r.resolve("ProjectZomboid64.json");
+                Files.createDirectories(r);
+                Files.write(r.resolve("ProjectZomboid64"), new byte[] {1});
+                Files.writeString(cfg, VANILLA_JSON);
+                return new LayoutPaths(r, game, r, cfg);
+            }
+        };
+    }
+
+    interface Group {
+        void run() throws Exception;
+    }
+
+    static int runGroup(String name, Group g) throws Exception {
+        int before = checks;
+        g.run();
+        int delta = checks - before;
+        System.out.println("  " + name + ": " + delta + " checks");
+        return delta;
+    }
+
     public static void main(String[] args) throws Exception {
         work = Path.of(args[0]).toAbsolutePath();
         eq(PatchInstaller.checkProcesses, true, "process check on by default");
@@ -132,6 +203,14 @@ public final class PatchInstallerTest {
         Layout mac = macLayout();
         common(mac);
         macOnly(mac);
+        Layout linux = linuxLayout();
+        runGroup("launcherJsonRoundTrip", PatchInstallerTest::launcherJsonRoundTrip);
+        runGroup("common(linux)", () -> common(linux));
+        runGroup("linuxProcessRule", PatchInstallerTest::linuxProcessRule);
+        runGroup("linuxResolve", () -> linuxResolve(linux, mac));
+        runGroup("linuxGate", () -> linuxGate(linux));
+        runGroup("linuxElsewhere", () -> linuxElsewhere(linux));
+        runGroup("manualInstallTakeover", () -> manualInstallTakeover(linux));
         System.out.println("PatchInstallerTest OK (" + checks + " checks)");
     }
 
@@ -827,5 +906,283 @@ public final class PatchInstallerTest {
         eq(MacPlatform.isGameProcess("/usr/bin/java", "java zombie.gameStates.MainScreenState", a), true, "client cmdline");
         eq(MacPlatform.isGameProcess("/Applications/Safari.app/Contents/MacOS/Safari", "Safari", a), false, "other app");
         eq(MacPlatform.isGameProcess("", "", a), false, "unknown");
+    }
+
+    static void launcherJsonRoundTrip() {
+        String arg = PatchInstaller.agentArg(List.of("core", STD));
+        String crlf = VANILLA_JSON.replace("\n", "\r\n");
+        String noTrailing = VANILLA_JSON.stripTrailing();
+        List<Map.Entry<String, String>> shapes = List.of(
+                Map.entry("crlf", crlf),
+                Map.entry("lf", VANILLA_JSON),
+                Map.entry("bom", "\uFEFF" + crlf),
+                Map.entry("spaces", VANILLA_JSON.replace("\t", "    ")),
+                Map.entry("sed", VANILLA_JSON.replace("\"vmArgs\": [", "\"vmArgs\": [\"-javaagent:pzopt/agent/pzopt-agent.jar\",")),
+                Map.entry("python-dump", noTrailing),
+                Map.entry("compact", "{\"mainClass\":\"x\",\"classpath\":[\".\",\"projectzomboid.jar\"],\"vmArgs\":[\"-Xmx3072m\",\"-XX:+UseZGC\"]}"),
+                Map.entry("empty", "{\"classpath\":[\".\"],\"vmArgs\":[]}"),
+                Map.entry("empty-ws", "{\n\t\"vmArgs\": [\n\t],\n\t\"classpath\": []\n}\n"),
+                Map.entry("escapes", VANILLA_JSON.replace("\"-Xmx3072m\",", "\"-Dx=\\\"a b\\\"\",\n\t\t\"-Dp=C:\\\\x\\u00e9\",\n\t\t\"-D名=值\",\n\t\t\"-Xmx3072m\",")),
+                Map.entry("duplicates-and-last", VANILLA_JSON
+                        .replace("\t\t\"-Xmx3072m\",\n", "\t\t\"-javaagent:/x/.mdc-patches/MinidoracatClientPatches.jar=modules=core\",\n\t\t\"-javaagent:/opt/other.jar\",\n\t\t\"-Xmx3072m\",\n")
+                        .replace("\t\t\"-XX:-OmitStackTraceInFastThrow\"\n", "\t\t\"-XX:-OmitStackTraceInFastThrow\",\n\t\t\"-javaagent:.mdc-patches/MinidoracatClientPatches.jar=modules=core,profiler\"\n")),
+                Map.entry("only-ours", "{\"vmArgs\": [\n\t\"-javaagent:.mdc-patches/MinidoracatClientPatches.jar=modules=core\"\n]}")
+        );
+        for (Map.Entry<String, String> e : shapes) {
+            String name = e.getKey(), orig = e.getValue();
+            byte[] origBytes = orig.getBytes(StandardCharsets.UTF_8);
+            LauncherJson p = LauncherJson.parse(origBytes);
+            eq(String.valueOf(p.problem), "null", name + " parse");
+            byte[] installed = p.edit(PatchInstaller::isOurArg, arg);
+            LauncherJson q = LauncherJson.parse(installed);
+            eq(String.valueOf(q.problem), "null", name + " reparse");
+            eq(q.options.get(0), arg, name + " ours first");
+            eq(q.options.subList(1, q.options.size()), p.options.stream().filter(a -> !PatchInstaller.isOurArg(a)).toList(), name + " others kept");
+            byte[] removed = q.edit(PatchInstaller::isOurArg, null);
+            byte[] expectedRemoved = p.options.stream().anyMatch(PatchInstaller::isOurArg)
+                    ? p.encode(p.strip(PatchInstaller::isOurArg))
+                    : origBytes;
+            eq(Arrays.equals(removed, expectedRemoved), true, name + " byte round trip");
+            eq(String.valueOf(LauncherJson.parse(installed).edit(PatchInstaller::isOurArg, arg)), "null", name + " idempotent");
+            int xi = q.options.indexOf("-Xmx3072m");
+            if (xi >= 0) {
+                byte[] mem = q.replace(xi, "-Xmx8192m");
+                byte[] removedMem = LauncherJson.parse(mem).edit(PatchInstaller::isOurArg, null);
+                byte[] expectedRemovedMem = new String(expectedRemoved, StandardCharsets.UTF_8)
+                        .replace("-Xmx3072m", "-Xmx8192m").getBytes(StandardCharsets.UTF_8);
+                eq(Arrays.equals(removedMem, expectedRemovedMem), true, name + " removal keeps only -Xmx");
+                eq(Arrays.equals(LauncherJson.parse(mem).replace(xi, "-Xmx3072m"), installed), true, name + " restore default");
+            }
+        }
+        String dup = shapes.get(10).getValue();
+        eq(LauncherJson.parse(dup.getBytes(StandardCharsets.UTF_8)).strip(PatchInstaller::isOurArg),
+                VANILLA_JSON.replace("\t\t\"-Xmx3072m\",\n", "\t\t\"-javaagent:/opt/other.jar\",\n\t\t\"-Xmx3072m\",\n"),
+                "strip leaves the player's file without ours");
+        for (String bad : List.of("{\"vmArgs\": [1]}", "{\"vmArgs\": \"x\"}", "{\"a\": {\"vmArgs\": [\"x\"]}}", "{\"vmArgs\": [\"a\"]", "[]", "{\"\\u0076mArgs\": [\"a\"]}")) {
+            LauncherJson p = LauncherJson.parse(bad.getBytes(StandardCharsets.UTF_8));
+            eq(p.problem != null, true, "rejects " + bad);
+        }
+        eq(LauncherJson.parse(new byte[] {(byte) 0xFF, (byte) 0xFE}).problem != null, true, "rejects invalid UTF-8");
+    }
+
+    static void linuxProcessRule() {
+        Path r = Path.of("/home/player/.local/share/Steam/steamapps/common/ProjectZomboid/projectzomboid");
+        eq(LinuxPlatform.isGameProcess(r + "/ProjectZomboid64", "", r), true, "native launcher");
+        eq(LinuxPlatform.isGameProcess(r + "/jre64/bin/java", "", r), true, "game JRE");
+        eq(LinuxPlatform.isGameProcess("/other/Steam/ProjectZomboid/projectzomboid/ProjectZomboid64", "", r), true, "other PZ launcher");
+        eq(LinuxPlatform.isGameProcess("/usr/bin/java", "java -cp x zombie.network.GameServer", r), true, "server cmdline");
+        eq(LinuxPlatform.isGameProcess("/usr/bin/java", "java zombie.gameStates.MainScreenState", r), true, "client cmdline");
+        eq(LinuxPlatform.isGameProcess("/usr/bin/java", "java -version", r), false, "system java");
+        eq(LinuxPlatform.isGameProcess(r + "2/jre64/bin/java", "", r), false, "sibling dir prefix");
+        eq(LinuxPlatform.isGameProcess("", "", r), false, "unknown");
+    }
+
+    static void linuxResolve(Layout linux, Layout mac) throws Exception {
+        layout = linux;
+        fresh();
+        expect(0, "status");
+        expect(0, "status", "--parent-dir-mode");
+
+        // Proton/Windows 版面（只有 ProjectZomboid64.exe）→ 3，含 Proton 與操作提示
+        fresh();
+        Files.delete(root.resolve("ProjectZomboid64"));
+        Files.write(root.resolve("ProjectZomboid64.exe"), new byte[] {1});
+        expect(3, "status");
+        has("Proton");
+        has("Compatibility");
+        expect(3, "status", "--lang", "zh");
+        has("Proton");
+        has("相容性");
+        // 若同時有原生檔（ProjectZomboid64），原生優先
+        Files.write(root.resolve("ProjectZomboid64"), new byte[] {1});
+        expect(0, "status");
+
+        // 缺 ProjectZomboid64.json 或缺 ProjectZomboid64 → 3
+        fresh();
+        Files.delete(config);
+        expect(3, "status");
+        fresh();
+        Files.delete(root.resolve("ProjectZomboid64"));
+        expect(3, "status");
+
+        // --app 與 --game-dir 互斥，缺兩者 → 2
+        fresh();
+        LayoutPaths macPaths = mac.setup(work.resolve("mac-side"));
+        eq(run(new String[] {"status", "--app", macPaths.target().toString(), "--game-dir", target.toString(), "--package-dir", pkg.toString()}, ""),
+                2, "--app and --game-dir together");
+        eq(run(new String[] {"status", "--package-dir", pkg.toString()}, ""), 2, "neither --app nor --game-dir");
+
+        // 記憶體詢問使用 Windows 的「可能不夠用」文案，不用 Mac 實證句
+        fresh();
+        expectIn(0, "N\nY\n", "quick", "--ram-gb", "32", "--lang", "en");
+        has("may not be enough");
+        eq(out.contains("a few minutes after joining"), false, "no Mac OOM wording in EN");
+        fresh();
+        expectIn(0, "N\nY\n", "quick", "--ram-gb", "32", "--lang", "zh");
+        has("可能不夠用");
+        eq(out.contains("連線幾分鐘後會閃退"), false, "no Mac OOM wording in ZH");
+    }
+
+    static void linuxGate(Layout linux) throws Exception {
+        layout = linux;
+
+        // classpath 有 pzopt/aot/pzopt.jar → 7 含 AOT 訊息；主選單 [5] 照常可用並警告 PZ_Optimization
+        fresh();
+        String aot = VANILLA_JSON.replace("\t\t\".\",\n\t\t\"projectzomboid.jar\"", "\t\t\"pzopt/aot/pzopt.jar\"");
+        Files.writeString(config, aot);
+        expect(7, "install", "--non-interactive", "--modules", STD);
+        has("pzopt/aot/pzopt.jar");
+        has("Warm-start cache");
+        expect(7, "install", "--non-interactive", "--modules", STD, "--lang", "zh");
+        has("AOT");
+        expectIn(0, "5\n1\nY\n\n0\n", "menu", "--ram-gb", "32");
+        has("PZ_Optimization was detected");
+        eq(Files.readString(config), aot.replace("-Xmx3072m", "-Xmx8192m"), "menu [5] works even when AOT blocks install");
+
+        // 頂層有 -Dpzopt.* → 主選單 [5] 也警告 PZ_Optimization
+        fresh();
+        Files.writeString(config, VANILLA_JSON.replace("\"-Xmx3072m\",", "\"-Dpzopt.gcHeap=auto\",\n\t\t\"-Xmx3072m\","));
+        expectIn(0, "5\n0\n0\n", "menu", "--ram-gb", "32");
+        has("PZ_Optimization was detected");
+
+        // projectzomboid.jar 前有別的 jar、缺少 projectzomboid.jar、缺少 classpath → 7
+        fresh();
+        Files.writeString(config, VANILLA_JSON.replace("\t\t\".\",\n", "\t\t\"other.jar\",\n"));
+        expect(7, "install", "--non-interactive", "--modules", STD);
+        Files.writeString(config, VANILLA_JSON.replace("\t\t\".\",\n\t\t\"projectzomboid.jar\"", "\t\t\".\""));
+        expect(7, "install", "--non-interactive", "--modules", STD);
+        Files.writeString(config, VANILLA_JSON.replace("\t\"classpath\": [\n\t\t\".\",\n\t\t\"projectzomboid.jar\"\n\t],\n", ""));
+        expect(7, "install", "--non-interactive", "--modules", STD);
+
+        // root 裡有 pzexe.jar 不擋安裝
+        fresh();
+        Files.write(root.resolve("pzexe.jar"), new byte[] {1});
+        expect(0, "install", "--non-interactive", "--modules", STD);
+
+        // 全部移除遇到不可編輯的 json：文字含自家 jar 名 → 7；不含 → 照常清檔
+        fresh();
+        Files.writeString(config, "{bad");
+        Files.createDirectories(root.resolve(".mdc-patches"));
+        Files.writeString(root.resolve(".mdc-patches/x.txt"), "x");
+        expect(0, "uninstall", "--non-interactive", "--all");
+        has("still has files");
+        Files.writeString(config, "{bad MinidoracatClientPatches.jar");
+        expect(7, "uninstall", "--non-interactive", "--all");
+
+        fresh();
+        expect(0, "install", "--non-interactive", "--modules", STD);
+        Files.write(config, new byte[] {(byte) 0xFF, (byte) 0xFE});
+        expect(7, "uninstall", "--non-interactive", "--all");
+        eq(Files.isRegularFile(root.resolve(PatchInstaller.AGENT_REL)), true, "jar kept when json invalid UTF-8");
+        expect(0, "status");
+        has("cannot tell whether active");
+
+        // 尾端無換行的檔案（python json.dump 形態）：安裝再全部移除逐位元組回到原檔
+        fresh();
+        byte[] noTrail = VANILLA_JSON.stripTrailing().getBytes(StandardCharsets.UTF_8);
+        Files.write(config, noTrail);
+        expect(0, "install", "--non-interactive", "--modules", STD);
+        expect(0, "uninstall", "--non-interactive", "--all");
+        eq(Arrays.equals(Files.readAllBytes(config), noTrail), true, "no trailing newline round trip");
+    }
+
+    static void linuxElsewhere(Layout linux) throws Exception {
+        layout = linux;
+
+        // 巢狀區段有 -Xmx → 安裝不問、--memory-mb 回 7、主選單 [5] 說明原因
+        fresh();
+        String nestedXmx = VANILLA_JSON.replace("\"-XX:+UseZGC\"", "\"-Xmx4096m\"");
+        Files.writeString(config, nestedXmx);
+        expectIn(0, "Y\n", "quick", "--ram-gb", "32");
+        eq(out.contains("Raise it?"), false, "no memory question when nested -Xmx exists");
+        eq(first(), PatchInstaller.agentArg(List.of("core", STD)), "installed with nested -Xmx");
+        eq(xmx(), "-Xmx3072m", "top-level -Xmx kept");
+        expect(7, "install", "--non-interactive", "--modules", STD, "--memory-mb", "8192");
+        expectIn(0, "5\n\n0\n", "menu", "--ram-gb", "32");
+        has("now: unknown");
+        has("(code 7)");
+        has("Another section of ProjectZomboid64.json");
+        expectIn(0, "5\n\n0\n", "menu", "--ram-gb", "32", "--lang", "zh");
+        has("其他區段");
+
+        // 巢狀區段有 -javaagent → install 與 status 都提示其他 Java agent
+        fresh();
+        Files.writeString(config, VANILLA_JSON.replace("\"-XX:+UseZGC\"", "\"-javaagent:/opt/nested.jar\""));
+        expect(0, "install", "--non-interactive", "--modules", STD);
+        has("other Java agents");
+        has("/opt/nested.jar");
+        expect(0, "status");
+        has("other Java agents");
+        has("/opt/nested.jar");
+
+        // 巢狀區段有 -Xms → 擋調低於它，並允許等於它
+        fresh();
+        String nestedXms = VANILLA_JSON.replace("\"-Xmx3072m\"", "\"-Xmx8192m\"").replace("\"-XX:+UseZGC\"", "\"-Xms4096m\"");
+        Files.writeString(config, nestedXms);
+        expect(7, "install", "--non-interactive", "--modules", STD, "--memory-mb", "3072");
+        has("-Xms4096m");
+        eq(Files.readString(config), nestedXms, "json untouched when nested -Xms is larger");
+        expectIn(0, "5\n3\n\n0\n", "menu", "--ram-gb", "32");
+        has("(code 7)");
+        has("-Xms4096m");
+        eq(Files.readString(config), nestedXms, "restore default blocked by nested -Xms");
+        expect(0, "install", "--non-interactive", "--modules", STD, "--memory-mb", "4096");
+        eq(xmx(), "-Xmx4096m", "--memory-mb equal to nested -Xms allowed");
+    }
+
+    static void manualInstallTakeover(Layout linux) throws Exception {
+        layout = linux;
+
+        // 照 docs/client.md#linux 手動 jq 步驟做出來的產物：status 正常、可直接全部移除回原版，也可由安裝器接管升級／換變體
+        fresh();
+        Path dir = Files.createDirectories(root.resolve(PatchInstaller.DIR_REL));
+        Files.copy(pkg.resolve(PatchInstaller.AGENT_NAME), root.resolve(PatchInstaller.AGENT_REL));
+        String jarSha = PatchInstaller.sha256(root.resolve("projectzomboid.jar"));
+        String agentSha = PatchInstaller.sha256(pkg.resolve(PatchInstaller.AGENT_NAME));
+        String manualState = """
+                {
+                  "schemaVersion": 2,
+                  "packageVersion": "9.9.9",
+                  "jarSha256": "%s",
+                  "agent": {
+                    "path": ".mdc-patches/MinidoracatClientPatches.jar",
+                    "sha256": "%s"
+                  },
+                  "modules": [
+                    {
+                      "id": "core",
+                      "name": "核心",
+                      "version": "c1",
+                      "requires": []
+                    },
+                    {
+                      "id": "client-fixes-standard",
+                      "name": "S",
+                      "version": "s1",
+                      "requires": ["core"]
+                    }
+                  ]
+                }
+                """.formatted(jarSha, agentSha);
+        Files.writeString(dir.resolve("state.json"), manualState);
+        String manualJson = VANILLA_JSON.replace("\n\t\"vmArgs\": [\n", "\n\t\"vmArgs\": [\n\t\t\"-javaagent:.mdc-patches/MinidoracatClientPatches.jar=modules=core,client-fixes-standard\",\n");
+        Files.writeString(config, manualJson);
+
+        expect(0, "status");
+        has("Active: yes");
+        has("— OK");
+        expect(0, "uninstall", "--non-interactive", "--all");
+        vanilla();
+
+        // 再建一次手動安裝，由安裝器接管切換成 lowmem 後再全部移除
+        Files.createDirectories(dir);
+        Files.copy(pkg.resolve(PatchInstaller.AGENT_NAME), root.resolve(PatchInstaller.AGENT_REL));
+        Files.writeString(dir.resolve("state.json"), manualState);
+        Files.writeString(config, manualJson);
+        expect(0, "install", "--non-interactive", "--modules", LOW);
+        eq(List.of("core", LOW), PatchInstaller.moduleIds(state()), "installer takes over manual install");
+        eq(first(), PatchInstaller.agentArg(List.of("core", LOW)), "manual install option replaced");
+        expect(0, "uninstall", "--non-interactive", "--all");
+        vanilla();
     }
 }

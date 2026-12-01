@@ -152,7 +152,7 @@ public final class PatchInstaller {
 
     // ------------------------------------------------------------------ 參數
     private void main0(String[] args) throws Exception {
-        String action = "menu", appArg = null, pkgArg = null, lang = "auto", memoryArg = null;
+        String action = "menu", appArg = null, gameDirArg = null, pkgArg = null, lang = "auto", memoryArg = null;
         List<String> requested = new ArrayList<>();
         boolean all = false;
         for (int k = 0; k < args.length; k++) {
@@ -161,11 +161,12 @@ public final class PatchInstaller {
                 case "menu", "status", "install", "uninstall", "quick" -> action = a;
                 case "--all" -> all = true;
                 case "--non-interactive" -> interactive = false;
-                case "--app", "--package-dir", "--modules", "--ram-gb", "--lang", "--memory-mb" -> {
+                case "--app", "--game-dir", "--package-dir", "--modules", "--ram-gb", "--lang", "--memory-mb" -> {
                     if (k + 1 >= args.length) throw new Fail(USAGE, "missing value for " + a);
                     String v = args[++k];
                     switch (a) {
                         case "--app" -> appArg = v;
+                        case "--game-dir" -> gameDirArg = v;
                         case "--package-dir" -> pkgArg = v;
                         case "--modules" -> {
                             for (String p : v.split(",")) if (!p.isBlank()) requested.add(p.trim());
@@ -182,7 +183,7 @@ public final class PatchInstaller {
                     }
                 }
                 default -> throw new Fail(USAGE, "unknown argument: " + a
-                        + "\nusage: [menu|status|install|quick|uninstall] --app <Project Zomboid.app> [--package-dir <dir>]"
+                        + "\nusage: [menu|status|install|quick|uninstall] (--app <Project Zomboid.app> | --game-dir <dir>) [--package-dir <dir>]"
                         + " [--modules id,...] [--all] [--non-interactive] [--ram-gb N] [--memory-mb N] [--lang auto|zh|en]");
             }
         }
@@ -191,7 +192,7 @@ public final class PatchInstaller {
         if (action.equals("menu") && !interactive) {
             throw new Fail(USAGE, L("--non-interactive 必須搭配 status、install 或 uninstall。", "--non-interactive requires status, install or uninstall."));
         }
-        platform = resolvePlatform(appArg);
+        platform = resolvePlatform(appArg, gameDirArg);
         root = platform.gameRoot();
         if (memoryArg != null) {
             // 下限是平台的原版值，平台解析後才知道
@@ -249,9 +250,12 @@ public final class PatchInstaller {
         }
     }
 
-    private Platform resolvePlatform(String appArg) {
-        if (appArg == null || appArg.isBlank()) throw new Fail(USAGE, "--app is required");
-        return MacPlatform.resolve(appArg, zh);
+    private Platform resolvePlatform(String appArg, String gameDirArg) {
+        boolean hasApp = appArg != null && !appArg.isBlank();
+        boolean hasGameDir = gameDirArg != null && !gameDirArg.isBlank();
+        if (hasApp && hasGameDir) throw new Fail(USAGE, "--app and --game-dir cannot be used together");
+        if (!hasApp && !hasGameDir) throw new Fail(USAGE, "--app or --game-dir is required");
+        return hasApp ? MacPlatform.resolve(appArg, zh) : LinuxPlatform.resolve(gameDirArg, zh);
     }
 
     // ------------------------------------------------------------------ 安裝包

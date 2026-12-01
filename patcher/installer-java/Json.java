@@ -153,7 +153,7 @@ final class Json {
         } else throw new IllegalArgumentException("unsupported JSON value " + v.getClass());
     }
 
-    private static void quote(StringBuilder b, String s) {
+    static void quote(StringBuilder b, String s) {
         b.append('"');
         for (int k = 0; k < s.length(); k++) {
             char c = s.charAt(k);
