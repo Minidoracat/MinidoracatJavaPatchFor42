@@ -17,6 +17,8 @@ final class LauncherJson extends LaunchConfig {
     int open = -1, close = -1;
     /** 頂層 classpath 字串陣列；缺少或不是字串陣列時為 null。 */
     List<String> classpath;
+    /** Json.parse 的結果；解析失敗時為 null。不可編輯時用它看解碼後的字串（原文可能用 \\u 跳脫）。 */
+    private Object tree;
 
     private LauncherJson(byte[] bytes) {
         super(bytes);
@@ -29,7 +31,7 @@ final class LauncherJson extends LaunchConfig {
             return p;
         }
         try {
-            Map<String, Object> top = Json.obj(Json.parse(p.text), "top");
+            Map<String, Object> top = Json.obj(p.tree = Json.parse(p.text), "top");
             p.locate();
             if (p.problem == null && !p.options.equals(top.get("vmArgs"))) {
                 p.problem = "vmArgs text and parser do not agree";
@@ -44,6 +46,21 @@ final class LauncherJson extends LaunchConfig {
             p.problem = "cannot read: " + e.getMessage();
         }
         return p;
+    }
+
+    @Override
+    boolean mayMention(String name) {
+        return super.mayMention(name) || mentions(tree, name);
+    }
+
+    private static boolean mentions(Object v, String name) {
+        if (v instanceof String s) return s.contains(name);
+        if (v instanceof Map<?, ?> m) {
+            for (Map.Entry<?, ?> e : m.entrySet()) if (mentions(e.getKey(), name) || mentions(e.getValue(), name)) return true;
+        } else if (v instanceof List<?> l) {
+            for (Object item : l) if (mentions(item, name)) return true;
+        }
+        return false;
     }
 
     private static List<String> stringListOrNull(Object v) {

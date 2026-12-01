@@ -12,18 +12,24 @@ LOC="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
 ZH=
 case "$LOC" in zh*) ZH=1 ;; esac
 case "${LANGUAGE:-}" in zh*) ZH=1 ;; esac
+ENV_ZH="$ZH"
 USER_LANG=
 PREV=
+ARGS=()
 for A in "$@"; do
     if [ "$PREV" = --lang ]; then
+        USER_LANG=1
         case "$A" in
             zh) ZH=1 ;;
             en) ZH= ;;
+            # auto 用上面的環境規則定下來，Java 的 Locale 不看 LANGUAGE、會和這裡選的不同
+            auto) ZH="$ENV_ZH"; if [ -n "$ENV_ZH" ]; then A=zh; else A=en; fi ;;
         esac
     fi
-    [ "$A" = --lang ] && USER_LANG=1
+    ARGS+=("$A")
     PREV="$A"
 done
+set -- ${ARGS[@]+"${ARGS[@]}"}
 
 say() {
     if [ -n "$ZH" ]; then
@@ -101,12 +107,12 @@ if [ -z "$GAME_DIR" ]; then
         try_dir "$STEAM_ROOT/steamapps/common/ProjectZomboid"
         VDF="$STEAM_ROOT/steamapps/libraryfolders.vdf"
         if [ -z "$GAME_DIR" ] && [ -f "$VDF" ]; then
+            # 一次還原 \" 與 \\；先存進變數再用 here-string，反斜線不會再被 here-document 處理一次
+            LIBS="$(tr -d '\r' < "$VDF" | sed -n 's/^[[:space:]]*"path"[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' | sed 's/\\\(["\\]\)/\1/g')"
             while IFS= read -r LIB; do
                 [ -z "$LIB" ] && continue
                 try_dir "$LIB/steamapps/common/ProjectZomboid"
-            done <<EOF
-$(tr -d '\r' < "$VDF" | sed -n 's/^[[:space:]]*"path"[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' | sed 's/\\\\/\\/g')
-EOF
+            done <<< "$LIBS"
         fi
     done
 fi

@@ -1011,6 +1011,11 @@ public final class PatchInstallerTest {
         eq(run(new String[] {"status", "--app", macPaths.target().toString(), "--game-dir", target.toString(), "--package-dir", pkg.toString()}, ""),
                 2, "--app and --game-dir together");
         eq(run(new String[] {"status", "--package-dir", pkg.toString()}, ""), 2, "neither --app nor --game-dir");
+        eq(run(new String[] {"status", "--app", "", "--game-dir", target.toString(), "--package-dir", pkg.toString()}, ""), 2, "empty --app still counts as given");
+        eq(run(new String[] {"status", "--game-dir", " ", "--package-dir", pkg.toString()}, ""), 2, "blank --game-dir");
+        // 每個 --memory-mb 都檢查，而且在找遊戲資料夾之前
+        expect(2, "install", "--non-interactive", "--modules", STD, "--memory-mb", "abc", "--memory-mb", "6144");
+        eq(run(new String[] {"status", "--game-dir", work.resolve("no-such-game").toString(), "--memory-mb", "abc"}, ""), 2, "bad --memory-mb before the game folder is checked");
 
         // 記憶體詢問使用 Windows 的「可能不夠用」文案，不用 Mac 實證句
         fresh();
@@ -1058,6 +1063,27 @@ public final class PatchInstallerTest {
         fresh();
         Files.write(root.resolve("pzexe.jar"), new byte[] {1});
         expect(0, "install", "--non-interactive", "--modules", STD);
+
+        // projectzomboid.jar 是符號連結 → 7（遊戲裡的修補只認真正的檔案）；Steam 根是符號連結時行程偵測也認得實體路徑（建不了就略過）
+        fresh();
+        Path jarLink = root.resolve("projectzomboid.jar");
+        Path realJar = work.resolve("real-projectzomboid.jar");
+        Files.move(jarLink, realJar);
+        try {
+            Files.createSymbolicLink(jarLink, realJar);
+            expect(7, "install", "--non-interactive", "--modules", STD);
+            has("symbolic link");
+            Files.delete(jarLink);
+            Files.move(realJar, jarLink);
+            Path rootLink = work.resolve("steam-link");
+            Files.createSymbolicLink(rootLink, root);
+            Platform viaLink = LinuxPlatform.resolve(rootLink.toString(), false);
+            eq(viaLink.isGameProcess(root.toRealPath().resolve("jre64/bin/java").toString(), "java -jar other.jar"), true, "process under the real path of a linked game folder");
+            Files.delete(rootLink);
+        } catch (UnsupportedOperationException | IOException e) {
+            System.out.println("SKIP symlink case (linux jar/root): " + e);
+            if (!Files.exists(jarLink, java.nio.file.LinkOption.NOFOLLOW_LINKS)) Files.move(realJar, jarLink);
+        }
 
         // 全部移除遇到不可編輯的 json：文字含自家 jar 名 → 7；不含 → 照常清檔
         fresh();
@@ -1128,6 +1154,37 @@ public final class PatchInstallerTest {
         eq(Files.readString(config), nestedXms, "restore default blocked by nested -Xms");
         expect(0, "install", "--non-interactive", "--modules", STD, "--memory-mb", "4096");
         eq(xmx(), "-Xmx4096m", "--memory-mb equal to nested -Xms allowed");
+
+        // 巢狀區段有 -Xms 大於建議值 → 安裝時不問（調了也開不起來）
+        fresh();
+        Files.writeString(config, VANILLA_JSON.replace("\"-XX:+UseZGC\"", "\"-Xms8g\""));
+        expectIn(0, "Y\n", "quick", "--ram-gb", "16");
+        eq(out.contains("Raise it?"), false, "no memory question when nested -Xms is larger than the recommendation");
+        eq(xmx(), "-Xmx3072m", "top-level -Xmx kept with nested -Xms8g");
+
+        // 巢狀區段有自家那一條 → 安裝、移除都 7，jar／json 不動；status 提示
+        fresh();
+        expect(0, "install", "--non-interactive", "--modules", STD);
+        String nestedOurs = Files.readString(config).replace("\"-XX:+UseZGC\"", "\"" + PatchInstaller.agentArg(List.of("core", STD)) + "\"");
+        Files.writeString(config, nestedOurs);
+        expect(7, "uninstall", "--non-interactive", "--all");
+        has("another section");
+        eq(Files.isRegularFile(root.resolve(PatchInstaller.AGENT_REL)), true, "jar kept when a nested section has our option");
+        eq(Files.readString(config), nestedOurs, "json untouched when a nested section has our option");
+        expect(7, "uninstall", "--non-interactive", "--modules", STD);
+        expect(7, "install", "--non-interactive", "--modules", STD);
+        expect(0, "status");
+        has("another section");
+        fresh();
+        Files.writeString(config, VANILLA_JSON.replace("\"-XX:+UseZGC\"", "\"" + PatchInstaller.agentArg(List.of("core", STD)) + "\""));
+        expect(7, "install", "--non-interactive", "--modules", STD);
+
+        // 不可編輯的 json 把 key 與 jar 名寫成 \\u 跳脫：原文找不到 jar 名，解碼後仍是自家參數 → 全部移除 7、jar 保留
+        fresh();
+        expect(0, "install", "--non-interactive", "--modules", STD);
+        Files.writeString(config, Files.readString(config).replace("\"vmArgs\"", "\"\\u0076mArgs\"").replace(PatchInstaller.AGENT_NAME, "\\u004d" + PatchInstaller.AGENT_NAME.substring(1)));
+        expect(7, "uninstall", "--non-interactive", "--all");
+        eq(Files.isRegularFile(root.resolve(PatchInstaller.AGENT_REL)), true, "jar kept when the unreadable json has an escaped launch option");
     }
 
     static void manualInstallTakeover(Layout linux) throws Exception {

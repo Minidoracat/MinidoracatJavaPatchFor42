@@ -44,6 +44,11 @@ abstract class LaunchConfig {
         return all;
     }
 
+    /** 不可編輯時（problem 非 null）判斷檔內是否可能還有 name：讀不出文字或原文含 name 就算。 */
+    boolean mayMention(String name) {
+        return text == null || text.contains(name);
+    }
+
     final byte[] encode(String t) {
         byte[] body = t.getBytes(StandardCharsets.UTF_8);
         if (!bom) return body;

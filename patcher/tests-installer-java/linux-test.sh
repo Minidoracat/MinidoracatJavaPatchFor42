@@ -5,18 +5,21 @@
 #   missing-jar、root、ram-gb、args-passthrough、lang-matrix（5 種）。
 # - bootstrap 段：curl-ok、shasum-fallback、wget-fallback、no-downloader、truncated、download-fail、
 #   half-script、temp-removed、args-forwarded、darwin、stdin-not-tty。
-# 用法（工作目錄建議用 work/lt；後三個參數省略時自動由 deploy-client/linux 合成假套件與 tar.gz）：
+# 用法（工作目錄建議用 work/lt，測試只清它底下的 linux-test/；後三個參數省略時自動由 deploy-client/linux 合成假套件與 tar.gz）：
 #   bash patcher/tests-installer-java/linux-test.sh <工作資料夾> [<pkg-linux 資料夾> <install-linux.sh> <Linux tar.gz>]
 # 路徑一律用 pwd -P：Git Bash 從父行程繼承到 D:/… 形式的 PWD 時，pwd 會回 D:/…，放進 PATH 會被冒號切開。
+# 輸入用 here-string（<<<）餵給 run_launch，不用管線：管線右邊在子 shell 跑，FAILS 的累加會遺失。
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd -P)"
 
-W="$1"
+W="$1/linux-test"
 PKG_ARG="${2:-}"
 BOOT_ARG="${3:-}"
 TAR_ARG="${4:-}"
+# 測試者自己設的 PZ_DIR 會讓案例找到真的遊戲並裝進去
+unset PZ_DIR
 
 rm -rf "$W"
 mkdir -p "$W"
@@ -250,6 +253,21 @@ printf '"libraryfolders"\r\n{\r\n\t"0"\r\n\t{\r\n\t\t"path"\t\t"%s"\r\n\t}\r\n\t
 run_launch 0 "$H5" status --lang en < /dev/null
 expect_args -jar "$P/mdc-installer.jar" --game-dir "$G5" --package-dir "$P" --ram-gb "$RAM" status --lang en
 
+# 5b) vdf-escapes：路徑含字面 " 與 \（VDF 存成 \" 與 \\；檔案系統建不了這種名稱就略過）
+LIB5B="$W/lib \"q\" \\b"
+if mkdir -p "$LIB5B" 2>/dev/null && [ -d "$LIB5B" ]; then
+    begin_case "vdf-escapes"
+    H5B="$W/h-vdf-escapes"
+    make_native "$LIB5B/steamapps/common/ProjectZomboid/projectzomboid" ok
+    mkdir -p "$H5B/.local/share/Steam/steamapps"
+    printf '"libraryfolders"\n{\n\t"0"\n\t{\n\t\t"path"\t\t"%s"\n\t}\n}\n' \
+        "$(printf '%s' "$LIB5B" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')" > "$H5B/.local/share/Steam/steamapps/libraryfolders.vdf"
+    run_launch 0 "$H5B" status --lang en < /dev/null
+    expect_args -jar "$P/mdc-installer.jar" --game-dir "$LIB5B/steamapps/common/ProjectZomboid/projectzomboid" --package-dir "$P" --ram-gb "$RAM" status --lang en
+else
+    echo "SKIP vdf-escapes: this file system cannot hold \" or \\ in a folder name"
+fi
+
 # 6) pz-dir-env（兩種層級：ProjectZomboid 與 ProjectZomboid/projectzomboid）
 begin_case "pz-dir-env"
 OTHER_PARENT="$W/other place/ProjectZomboid"
@@ -265,7 +283,7 @@ begin_case "proton-only"
 HP="$W/h-proton"
 PROT_ONLY="$HP/.local/share/Steam/steamapps/common/ProjectZomboid"
 make_proton "$PROT_ONLY"
-printf '%s\n' "$OTHER_PARENT" | run_launch 3 "$HP" status --lang en
+run_launch 3 "$HP" status --lang en <<< "$OTHER_PARENT"
 assert_no_java
 assert_grep "Proton" "$W/out.txt" "proton rejection message missing"
 assert_grep "Compatibility" "$W/out.txt" "Steam compatibility guidance missing"
@@ -293,23 +311,23 @@ begin_case "pasted-path"
 EMPTY="$W/empty-home"
 mkdir -p "$EMPTY"
 ESCAPED="$(printf '%s' "$OTHER_ROOT" | sed 's/[ ()]/\\&/g')  "
-printf 'not/a/game\n%s\n' "$ESCAPED" | run_launch 0 "$EMPTY" install --lang en
+run_launch 0 "$EMPTY" install --lang en <<< "not/a/game"$'\n'"$ESCAPED"
 expect_args -jar "$P/mdc-installer.jar" --game-dir "$OTHER_ROOT" --package-dir "$P" --ram-gb "$RAM" install --lang en
 assert_grep "Not a native Linux Project Zomboid folder: not/a/game" "$W/out.txt" "bad pasted path message missing"
 
-printf "'%s' \n" "$OTHER_PARENT" | run_launch 0 "$EMPTY" --lang en
+run_launch 0 "$EMPTY" --lang en <<< "'$OTHER_PARENT' "
 expect_args -jar "$P/mdc-installer.jar" --game-dir "$OTHER_ROOT" --package-dir "$P" --ram-gb "$RAM" --lang en
 
-printf '"%s"  \n' "$OTHER_ROOT" | run_launch 0 "$EMPTY" --lang en
+run_launch 0 "$EMPTY" --lang en <<< "\"$OTHER_ROOT\"  "
 expect_args -jar "$P/mdc-installer.jar" --game-dir "$OTHER_ROOT" --package-dir "$P" --ram-gb "$RAM" --lang en
 
-printf '%s\n' "$PROT_ONLY" | run_launch 3 "$EMPTY" --lang en
+run_launch 3 "$EMPTY" --lang en <<< "$PROT_ONLY"
 assert_no_java
 assert_grep "Proton" "$W/out.txt" "pasted proton path should fail with Proton message"
 
 # 10) cancel → 3
 begin_case "cancel"
-printf '\n' | run_launch 3 "$EMPTY" --lang en
+run_launch 3 "$EMPTY" --lang en <<< ""
 assert_no_java
 run_launch 3 "$EMPTY" --lang en < /dev/null
 assert_no_java
@@ -405,6 +423,11 @@ check_lang_matrix "" "" "zh_TW.UTF-8" "" status --lang en
 expect_args -jar "$P/mdc-installer.jar" --game-dir "$G1" --package-dir "$P" --ram-gb "$RAM" status --lang en
 check_lang_matrix "" "" "en_US.UTF-8" "" --lang zh status
 expect_args -jar "$P/mdc-installer.jar" --game-dir "$G1" --package-dir "$P" --ram-gb "$RAM" --lang zh status
+# 16f: --lang auto 換成和沒指定時同一套環境規則的結果，Java 不再自己猜
+check_lang_matrix "C" "" "" "zh_TW:en" status --lang auto
+expect_args -jar "$P/mdc-installer.jar" --game-dir "$G1" --package-dir "$P" --ram-gb "$RAM" status --lang zh
+check_lang_matrix "" "" "en_US.UTF-8" "" --lang auto status
+expect_args -jar "$P/mdc-installer.jar" --game-dir "$G1" --package-dir "$P" --ram-gb "$RAM" --lang en status
 
 # ------------------------------------------------------------------ bootstrap 段
 FB_CURL="$W/fb-curl"

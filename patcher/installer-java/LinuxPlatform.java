@@ -27,11 +27,18 @@ final class LinuxPlatform implements Platform {
             "MOD 多的伺服器可能不夠用：不夠時遊戲會變卡，嚴重時閃退（console 出現 OutOfMemoryError）。",
             "On a server with many mods that may not be enough: the game gets laggy, and in bad cases closes (OutOfMemoryError in the console).");
 
-    private final Path root, jsonPath;
+    private final Path root, realRoot, jsonPath;
 
     LinuxPlatform(Path root) {
         this.root = root;
         this.jsonPath = root.resolve("ProjectZomboid64.json");
+        Path real;
+        try {
+            real = root.toRealPath(); // /proc/<pid>/exe 是實體路徑；Steam 根常是符號連結（~/.steam/steam）
+        } catch (IOException e) {
+            real = root;
+        }
+        this.realRoot = real;
     }
 
     /** 接受 projectzomboid 資料夾本身，或上一層 ProjectZomboid 資料夾；先判原生版，只看到 .exe 時明確拒絕 Proton。 */
@@ -84,6 +91,12 @@ final class LinuxPlatform implements Platform {
     @Override
     public void checkInstallGate(LaunchConfig config, boolean zh, String restoreHint) throws IOException {
         LauncherJson j = (LauncherJson) config;
+        if (Files.isSymbolicLink(root.resolve("projectzomboid.jar"))) {
+            throw new PatchInstaller.Fail(PatchInstaller.CONFLICT, (zh
+                    ? "projectzomboid.jar 是符號連結：修補在遊戲裡只認真正的檔案，裝了也不會啟用。"
+                    : "projectzomboid.jar is a symbolic link: in the game the patches only accept the real file, so they would not switch on. ")
+                    + restoreHint);
+        }
         if (j.classpath == null) {
             throw new PatchInstaller.Fail(PatchInstaller.CONFLICT, (zh
                     ? "ProjectZomboid64.json 的格式和原本的不同（找不到 classpath 字串陣列），不知道怎麼安全地確認遊戲版本。"
@@ -137,7 +150,7 @@ final class LinuxPlatform implements Platform {
 
     @Override
     public boolean isGameProcess(String exe, String cmdline) {
-        return isGameProcess(exe, cmdline, root);
+        return isGameProcess(exe, cmdline, root) || !realRoot.equals(root) && isGameProcess(exe, "", realRoot);
     }
 
     /** 遊戲（或用遊戲 JRE 跑的另一個管理器）：執行檔在遊戲資料夾底下、檔名是 ProjectZomboid64，或命令列帶遊戲主類別。 */

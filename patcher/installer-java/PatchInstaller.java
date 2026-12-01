@@ -152,8 +152,8 @@ public final class PatchInstaller {
 
     // ------------------------------------------------------------------ 參數
     private void main0(String[] args) throws Exception {
-        String action = "menu", appArg = null, gameDirArg = null, pkgArg = null, lang = "auto", memoryArg = null;
-        List<String> requested = new ArrayList<>();
+        String action = "menu", appArg = null, gameDirArg = null, pkgArg = null, lang = "auto";
+        List<String> requested = new ArrayList<>(), memoryArgs = new ArrayList<>();
         boolean all = false;
         for (int k = 0; k < args.length; k++) {
             String a = args[k];
@@ -178,7 +178,7 @@ public final class PatchInstaller {
                                 throw new Fail(USAGE, "--ram-gb must be a number");
                             }
                         }
-                        case "--memory-mb" -> memoryArg = v;
+                        case "--memory-mb" -> memoryArgs.add(v);
                         default -> lang = v;
                     }
                 }
@@ -192,15 +192,18 @@ public final class PatchInstaller {
         if (action.equals("menu") && !interactive) {
             throw new Fail(USAGE, L("--non-interactive 必須搭配 status、install 或 uninstall。", "--non-interactive requires status, install or uninstall."));
         }
-        platform = resolvePlatform(appArg, gameDirArg);
-        root = platform.gameRoot();
-        if (memoryArg != null) {
-            // 下限是平台的原版值，平台解析後才知道
-            if (!memoryArg.matches("\\d{1,7}") || Integer.parseInt(memoryArg) < platform.vanillaMemoryMb()) {
-                throw new Fail(USAGE, "--memory-mb must be a number of MB, at least " + platform.vanillaMemoryMb());
-            }
-            memoryMb = Integer.parseInt(memoryArg);
+        // 平台只看用了哪個旗標（給了空字串也算給了）；--memory-mb 的下限是該平台的原版值，碰遊戲檔之前每一個都檢查
+        if (appArg != null && gameDirArg != null) throw new Fail(USAGE, "--app and --game-dir cannot be used together");
+        boolean mac = appArg != null;
+        String dirArg = mac ? appArg : gameDirArg;
+        if (dirArg == null || dirArg.isBlank()) throw new Fail(USAGE, "--app or --game-dir is required");
+        int minMb = mac ? MacPlatform.VANILLA_MEMORY_MB : LinuxPlatform.VANILLA_MEMORY_MB;
+        for (String v : memoryArgs) {
+            if (!v.matches("\\d{1,7}") || Integer.parseInt(v) < minMb) throw new Fail(USAGE, "--memory-mb must be a number of MB, at least " + minMb);
         }
+        if (!memoryArgs.isEmpty()) memoryMb = Integer.parseInt(memoryArgs.get(memoryArgs.size() - 1));
+        platform = mac ? MacPlatform.resolve(appArg, zh) : LinuxPlatform.resolve(gameDirArg, zh);
+        root = platform.gameRoot();
         pkgDir = pkgArg != null ? Path.of(pkgArg).toAbsolutePath().normalize() : defaultPackageDir();
         if (pkgDir != null && Files.isRegularFile(pkgDir.resolve("manifest.json"))) manifest = readManifest(pkgDir);
         if ((action.equals("install") || action.equals("quick")) && manifest == null) {
@@ -248,14 +251,6 @@ public final class PatchInstaller {
         } catch (Exception e) {
             return null;
         }
-    }
-
-    private Platform resolvePlatform(String appArg, String gameDirArg) {
-        boolean hasApp = appArg != null && !appArg.isBlank();
-        boolean hasGameDir = gameDirArg != null && !gameDirArg.isBlank();
-        if (hasApp && hasGameDir) throw new Fail(USAGE, "--app and --game-dir cannot be used together");
-        if (!hasApp && !hasGameDir) throw new Fail(USAGE, "--app or --game-dir is required");
-        return hasApp ? MacPlatform.resolve(appArg, zh) : LinuxPlatform.resolve(gameDirArg, zh);
     }
 
     // ------------------------------------------------------------------ 安裝包
@@ -463,6 +458,16 @@ public final class PatchInstaller {
                     cfg + " does not look like the game's own file (" + c.problem + "), so the launch option cannot be added safely. ") + restoreHint());
         }
         platform.checkInstallGate(c, zh, restoreHint());
+        oursElsewhereGate(c);
+    }
+
+    /** 會生效但這個安裝器不改的區段（json 的巢狀 vmArgs）裡也有自家那一條時，改了頂層或刪掉 jar 都會讓遊戲帶著錯的參數啟動。 */
+    private void oursElsewhereGate(LaunchConfig c) {
+        List<String> ours = c.elsewhere.stream().filter(PatchInstaller::isOurArg).toList();
+        if (ours.isEmpty()) return;
+        String cfg = n().configName();
+        throw new Fail(CONFLICT, L(zhJoin(cfg, "的其他區段也有本包的啟動參數（" + String.join(" ", ours) + "），這個安裝器只改頂層的 ") + n().optionsName() + "，不會動那裡。請手動刪掉那一條後再執行一次。",
+                cfg + " has this package's launch option in another section too (" + String.join(" ", ours) + "); this installer only edits the top-level " + n().optionsName() + " and will not touch it there. Delete that entry by hand, then run this again."));
     }
 
     private static Set<String> jarPackages(Path jar) {
@@ -739,7 +744,7 @@ public final class PatchInstaller {
         }
         if (!interactive || xi < 0) return null;
         int cur = xmxMb(config.options.get(xi)), rec = recommendedMb(ramGb);
-        if (rec <= cur) return null;
+        if (rec <= cur || memoryBlocker(config.allOptions(), rec) != null) return null; // 初始堆積比建議值大時調了也開不起來，不問
         head(L("遊戲記憶體上限", "Game memory limit"));
         info(L("  遊戲目前最多只用 " + cur + " MB 記憶體（" + zhJoin(cfg, "的 ") + config.options.get(xi) + "）。" + n().memoryLowReasonZh(),
                 "  The game can use at most " + cur + " MB of memory now (" + config.options.get(xi) + " in " + cfg + "). " + n().memoryLowReasonEn()));
@@ -886,6 +891,7 @@ public final class PatchInstaller {
         try {
             assertNotRunning();
             LaunchConfig config = readConfig();
+            oursElsewhereGate(config);
             Map<String, Object> state = readState();
             List<String> installed = moduleIds(state);
             for (String r : requested) {
@@ -961,7 +967,7 @@ public final class PatchInstaller {
         byte[] newConfig = null;
         if (config.problem == null) {
             newConfig = config.edit(PatchInstaller::isOurArg, null);
-        } else if (config.text == null || config.text.contains(AGENT_NAME)) {
+        } else if (config.mayMention(AGENT_NAME)) {
             throw new Fail(CONFLICT, L(zhJoin(cfg, "的格式和遊戲原本的不同（" + config.problem + "），裡面可能還有本包的啟動參數，沒辦法安全地拿掉。"),
                     cfg + " does not look like the game's own file (" + config.problem + ") and may still have this package's launch option, which cannot be removed safely. ") + restoreHint());
         }
@@ -1016,6 +1022,8 @@ public final class PatchInstaller {
         Map<String, Object> state = readState();
         List<String> ids = moduleIds(state);
         List<String> ours = config.problem == null ? config.options.stream().filter(PatchInstaller::isOurArg).toList() : List.of();
+        List<String> oursElsewhere = config.elsewhere.stream().filter(PatchInstaller::isOurArg).toList();
+        if (!oursElsewhere.isEmpty()) warn(L(zhJoin(cfg, "的其他區段也有本包的啟動參數，這個安裝器不會動那裡；請手動刪掉："), cfg + " has this package's launch option in another section, which this installer does not edit; delete it by hand: ") + String.join(" ", oursElsewhere));
         if (ids.isEmpty()) {
             info(L("  安裝狀態：未安裝任何模組", "  Install status: no modules installed"));
             if (!ours.isEmpty()) warn(L(zhJoin(cfg, "有本包的啟動參數，但沒有安裝紀錄：遊戲可能開不起來，請執行「全部移除」。"), cfg + " has this package's launch option but there is no install record: the game may not start; run \"Remove everything\". ") + String.join(" ", ours));
