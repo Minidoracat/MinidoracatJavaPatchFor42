@@ -152,7 +152,7 @@ public final class PatchInstaller {
 
     // ------------------------------------------------------------------ 參數
     private void main0(String[] args) throws Exception {
-        String action = "menu", appArg = null, pkgArg = null, lang = "auto";
+        String action = "menu", appArg = null, pkgArg = null, lang = "auto", memoryArg = null;
         List<String> requested = new ArrayList<>();
         boolean all = false;
         for (int k = 0; k < args.length; k++) {
@@ -177,12 +177,7 @@ public final class PatchInstaller {
                                 throw new Fail(USAGE, "--ram-gb must be a number");
                             }
                         }
-                        case "--memory-mb" -> {
-                            if (!v.matches("\\d{1,7}")) {
-                                throw new Fail(USAGE, "--memory-mb must be a number of MB");
-                            }
-                            memoryMb = Integer.parseInt(v);
-                        }
+                        case "--memory-mb" -> memoryArg = v;
                         default -> lang = v;
                     }
                 }
@@ -198,8 +193,12 @@ public final class PatchInstaller {
         }
         platform = resolvePlatform(appArg);
         root = platform.gameRoot();
-        if (memoryMb != null && memoryMb < platform.vanillaMemoryMb()) {
-            throw new Fail(USAGE, "--memory-mb must be a number of MB, at least " + platform.vanillaMemoryMb());
+        if (memoryArg != null) {
+            // 下限是平台的原版值，平台解析後才知道
+            if (!memoryArg.matches("\\d{1,7}") || Integer.parseInt(memoryArg) < platform.vanillaMemoryMb()) {
+                throw new Fail(USAGE, "--memory-mb must be a number of MB, at least " + platform.vanillaMemoryMb());
+            }
+            memoryMb = Integer.parseInt(memoryArg);
         }
         pkgDir = pkgArg != null ? Path.of(pkgArg).toAbsolutePath().normalize() : defaultPackageDir();
         if (pkgDir != null && Files.isRegularFile(pkgDir.resolve("manifest.json"))) manifest = readManifest(pkgDir);

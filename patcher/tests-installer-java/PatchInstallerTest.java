@@ -577,6 +577,7 @@ public final class PatchInstallerTest {
 
         // 另一個管理器持鎖 → 4
         fresh();
+        expect(0, "install", "--non-interactive", "--modules", STD);
         try (FileChannel ch = FileChannel.open(root.resolve(".mdc-patches.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
                 FileLock lock = ch.lock()) {
             expect(4, "uninstall", "--non-interactive", "--all");
