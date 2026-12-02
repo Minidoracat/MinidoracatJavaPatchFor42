@@ -4560,7 +4560,7 @@ classes). After release, check the banner fingerprint and `[mdc-javagate] OK: 14
 ## 2cd. Room tables written by two threads (W68, client, default on; client package 0.2.9)
 
 **Symptom** (player report 2026-10-19, with client package 0.2.8; the same defect was reported to TIS on 42.20.4 as
-[#101035](https://theindiestone.com/forums/topic/101035/), no reply so far): while someone nearby builds or demolishes and this client is loading
+[#101035](https://theindiestone.com/forums/topic/101035-42204-mp-client-kicked-to-main-menu-isometacellisorooms-hashmap-raced-between-main-loop-and-world-streamer-thread-aioobe-in-recalculatebuildingandroomids/), no reply so far): while someone nearby builds or demolishes and this client is loading
 map chunks, the client is disconnected to the main menu. The player's client log (42.21.0 `4a0e9546ec`) has a single exception:
 `NullPointerException: Cannot read field "def" because "isoRoom" is null at WorldRegionToMetaGrid.recalculateBuildingAndRoomIDs(WorldRegionToMetaGrid.java:468)`,
 called from `removeFromMetaGrid` ← `removeUserDefinedBuildingsFromCell` ← `WorldRegionToMetaGrid.clientProcessBuildings` ←
@@ -6703,7 +6703,7 @@ A `deferred` line is written for the first 20 entries and every 1000th after tha
 <a id="2dp"></a>
 ## 2dp. Door and hood models bound to stale parts after walking away from a running car (W108, client, default on; client package 0.3.8)
 
-**Symptom** (single player; TIS [#99519](https://theindiestone.com/forums/topic/99519/)): leave a car with the engine running and walk away; when you come back the doors and hood are out of place and cannot be opened. Vanilla `BaseVehicle.shouldUpdateInMeta` is "alarm sounding, siren on or engine running", so the alarm and siren presumably cause the same; not tested.
+**Symptom** (single player; TIS [#99519](https://theindiestone.com/forums/topic/99519-42202-vehicle-state-reloading-with-engine-on/)): leave a car with the engine running and walk away; when you come back the doors and hood are out of place and cannot be opened. Vanilla `BaseVehicle.shouldUpdateInMeta` is "alarm sounding, siren on or engine running", so the alarm and siren presumably cause the same; not tested.
 
 **Root cause** (javap on the 42.22.2 jar `3c4a7c5f`): when the car leaves the loaded area in that state, a `VirtualVehicle` simulates it in meta and takes its parts (`VehicleParts`) along. When the player comes back, chunk loading creates a new `BaseVehicle` and builds `models` from that car's own saved parts (each `ModelInfo.part` points at that set); only then does `VirtualVehicleManager.removeFromMeta` call `VirtualVehicle.removeFromMeta(new car)`, whose `BaseVehicle.adoptParts(meta parts)` at offset 17 swaps `parts`, calls `setOwner` and `addToWorld` again, and never touches `models`. `ModelInfo.part` still points at the replaced parts: `playPartAnim` returns early because the part is not on the car, and neither the open/close animations nor the poses `postupdate` replays from the part state reach the current parts. `adoptParts` has no other caller in the jar; the meta enter/leave code in `BaseVehicle.addToWorld` and `IsoChunk.removeFromWorld` is guarded by `!GameServer.server && !GameClient.client`, so neither multiplayer clients nor servers take this path.
 

@@ -4255,7 +4255,7 @@ console 記一行（不受 `-Dmdc.zoneSyncLog` 影響，同樣每分鐘最多 30
 <a id="2cd"></a>
 ## 2cd. 房間表被兩條執行緒同時寫（W68，client，預設 on；client 包 0.2.9）
 
-**症狀**（2026-10-19 玩家回報，裝著 client 包 0.2.8；同一個缺陷在 42.20.4 已回報 TIS [101035](https://theindiestone.com/forums/topic/101035/)，至今沒有回覆）：附近有人蓋或拆東西、自己這邊正在載入地圖時，被斷線送回主選單。玩家的 client log（42.21.0 `4a0e9546ec`）只有一條例外：`NullPointerException: Cannot read field "def" because "isoRoom" is null at WorldRegionToMetaGrid.recalculateBuildingAndRoomIDs(WorldRegionToMetaGrid.java:468)`，往上是 `removeFromMetaGrid` ← `removeUserDefinedBuildingsFromCell` ← `WorldRegionToMetaGrid.clientProcessBuildings` ← `DataRoot.clientProcessBuildings` ← `IsoRegions.update` ← `IngameState.updateInternal`。42.20.4 的回報是同一個方法的 `ArrayIndexOutOfBoundsException: Index 924 out of bounds for length 924`（經 `addToMetaGrid`）。那位玩家的 log 有 `[StaleRoomGuard] active=true`，W57 這次沒有介入，修補包的 class 也不在堆疊上。
+**症狀**（2026-10-19 玩家回報，裝著 client 包 0.2.8；同一個缺陷在 42.20.4 已回報 TIS [101035](https://theindiestone.com/forums/topic/101035-42204-mp-client-kicked-to-main-menu-isometacellisorooms-hashmap-raced-between-main-loop-and-world-streamer-thread-aioobe-in-recalculatebuildingandroomids/)，至今沒有回覆）：附近有人蓋或拆東西、自己這邊正在載入地圖時，被斷線送回主選單。玩家的 client log（42.21.0 `4a0e9546ec`）只有一條例外：`NullPointerException: Cannot read field "def" because "isoRoom" is null at WorldRegionToMetaGrid.recalculateBuildingAndRoomIDs(WorldRegionToMetaGrid.java:468)`，往上是 `removeFromMetaGrid` ← `removeUserDefinedBuildingsFromCell` ← `WorldRegionToMetaGrid.clientProcessBuildings` ← `DataRoot.clientProcessBuildings` ← `IsoRegions.update` ← `IngameState.updateInternal`。42.20.4 的回報是同一個方法的 `ArrayIndexOutOfBoundsException: Index 924 out of bounds for length 924`（經 `addToMetaGrid`）。那位玩家的 log 有 `[StaleRoomGuard] active=true`，W57 這次沒有介入，修補包的 class 也不在堆疊上。
 
 **根因**（javap 對 42.21.0 jar `e1a69eb7`；LineNumberTable：line 468＝`recalculateBuildingAndRoomIDs` offset 257–263，正把 `new ArrayList<>(isoRooms.values())` 複製出來的 IsoRoom 逐一以 `isoRoom.def.id` 放回）：
 - `IsoMetaCell.isoRooms`、`isoBuildings` 是一般 `HashMap`。World Streamer 執行緒反序列化 chunk 時，`IsoGridSquare.setRoomID` 經 `IsoChunk.getRoom` 呼叫 `IsoMetaGrid.getRoomByID`，查不到就建新的 IsoRoom、IsoBuilding 並 `put` 進兩張表。整條路徑沒有鎖。
@@ -5887,7 +5887,7 @@ console：
 <a id="2dp"></a>
 ## 2dp. 引擎沒熄火就下車走遠，回來後車門與引擎蓋的模型綁著舊零件（W108，client，預設 on；client 包 0.3.8）
 
-**症狀**（單機；TIS [#99519](https://theindiestone.com/forums/topic/99519/)）：引擎發動中下車走遠，回來後車門、引擎蓋的位置跑掉，而且打不開。原版 `BaseVehicle.shouldUpdateInMeta` 是「警報響、警笛開或引擎運轉」三者之一，所以警報與警笛推測也會，沒實測。
+**症狀**（單機；TIS [#99519](https://theindiestone.com/forums/topic/99519-42202-vehicle-state-reloading-with-engine-on/)）：引擎發動中下車走遠，回來後車門、引擎蓋的位置跑掉，而且打不開。原版 `BaseVehicle.shouldUpdateInMeta` 是「警報響、警笛開或引擎運轉」三者之一，所以警報與警笛推測也會，沒實測。
 
 **根因**（javap 對 42.22.2 jar `3c4a7c5f`）：車在上述情況離開已載入範圍時改由 `VirtualVehicle` 在 meta 裡模擬，零件（`VehicleParts`）跟著它。玩家走回來，chunk 載入時建一台新的 `BaseVehicle`，照它自己存檔的零件建好 `models`（每個 `ModelInfo.part` 指向那一份零件）；之後 `VirtualVehicleManager.removeFromMeta` 呼叫 `VirtualVehicle.removeFromMeta(新車)`，offset 17 的 `BaseVehicle.adoptParts(meta 的零件)` 只換 `parts`、`setOwner`、重新 `addToWorld`，不碰 `models`。`ModelInfo.part` 仍指被換掉的舊零件：`playPartAnim` 開頭檢查零件在不在車上就提早結束，門的開關動畫、`postupdate` 依零件狀態補播的姿勢都對不到現在的零件。全 jar 呼叫 `adoptParts` 的只有這一處；`BaseVehicle.addToWorld` 與 `IsoChunk.removeFromWorld` 進出 meta 的那段都以 `!GameServer.server && !GameClient.client` 為條件，多人的客戶端與伺服器都不會走到。
 
