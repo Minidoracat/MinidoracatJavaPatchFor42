@@ -4159,6 +4159,7 @@ public final class SmokeCheck {
         failed += checkLightSettings(jar, distJava);
         failed += checkItemModDataGuard(jar, distJava);
         failed += checkItemStatsGuard(jar, distJava);
+        failed += checkObjectModDataGuard(jar, distJava);
         failed += checkWornItemGuard(jar, distJava);
         failed += checkTransactionExtraGuard(jar, distJava);
         failed += checkEntityEngineGuard(jar, distJava);
@@ -8045,6 +8046,166 @@ public final class SmokeCheck {
             at = text.indexOf('\n', at) + 1;
         }
         return text.substring(0, at) + head + text.substring(at);
+    }
+
+    /**
+     * W113：42.22.2 原版本體（去 debug 的 methodText SHA-256）。helper 靠這些行為：{@code KahluaTableImpl.load} 先清空再逐鍵寫、
+     * 只丟 RuntimeException；三個封包的 {@code parse} 裡表是最後一個欄位（拒收時不讀也不會錯位）、{@code write} 重新序列化伺服器那張表
+     *（轉發的是守門後的值）、{@code processServer} 只做轉發（格子封包另發 Lua 事件）；分派端 {@code onServerPacket} 依序 parse、
+     * isConsistent、processServer（沒套用的包靠這個順序在 processServer 被認出來）；{@code MovingObject.getObject} 解析出目標物件；
+     * {@code hasPlayer} 判斷玩家是不是這條連線的；封包在主迴圈單執行緒解析。
+     */
+    static final String[][] OBJECT_MODDATA_LOCKED = {
+            {"se/krka/kahlua/j2se/KahluaTableImpl", "load", "(Ljava/nio/ByteBuffer;I)V",
+                    "a6db8c07fd1a9e9795d2f3be382413cb5c6c7e7a77381003f1440c69fa4576ea"},
+            {"se/krka/kahlua/j2se/KahluaTableImpl", "load", "(Ljava/nio/ByteBuffer;II)V",
+                    "de6dd1f9da765c47ef8f957e4c9cf93e6f1e6e197ab5e52de7bab3f586b46fee"},
+            {"se/krka/kahlua/j2se/KahluaTableImpl", "load", "(Ljava/nio/ByteBuffer;IBI)Ljava/lang/Object;",
+                    "bb02bce878fd10ec9f4086e92ea7dd72c573cc3af6ee98116c5d41c01ab5a8c9"},
+            {"se/krka/kahlua/j2se/KahluaTableImpl", "wipe", "()V",
+                    "2e1e2bbe265f00c11125840511143c0bc71522ee4c8efa8091791548decbd920"},
+            {"se/krka/kahlua/j2se/KahluaTableImpl", "iterator", "()Lse/krka/kahlua/vm/KahluaTableIterator;",
+                    "31ae03fa34d52faf439c87c70fceb92e40c687bc15122253b11157fd955c701d"},
+            {"zombie/network/packets/ObjectModDataPacket", "write", "(Lzombie/core/network/ByteBufferWriter;)V",
+                    "49663113712b615385f5c090e3b8ad7365c81cb8dd0dbe6c573f516ecf095acf"},
+            {"zombie/network/packets/service/ReceiveModDataPacket", "write", "(Lzombie/core/network/ByteBufferWriter;)V",
+                    "89c060cbb07645b0d0389e687a725a4770c4e82e4a089846b3f18a22e65ae355"},
+            {"zombie/network/packets/service/ReceiveModDataPacket", "processServer",
+                    "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V",
+                    "95db92b5242d5ccc86d0410a32ef529d904cedf5d55115592cc947010f6b1480"},
+            {"zombie/network/packets/service/ReceiveContainerModDataPacket", "write", "(Lzombie/core/network/ByteBufferWriter;)V",
+                    "a792e21a9f9b5f0febf0a3606a9dc3c16e242e6ead89cf90c64300478849c457"},
+            {"zombie/network/packets/ObjectModDataPacket", "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                    "d424d2517b1fad9ca1a2824b0387f9c84263c4707e907e0d41fedf32d564074c"},
+            {"zombie/network/packets/service/ReceiveModDataPacket", "parse",
+                    "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                    "6b2a960e075fab7caa92b1fc7024dfca8789b4c97d1b2ccff4004e7e1d09d76a"},
+            {"zombie/network/packets/service/ReceiveContainerModDataPacket", "parse",
+                    "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                    "b5a46ce1bb917ce894f7dcdd4ee17bf7c4f81fd3b8fd397d8717782b72b3d8c8"},
+            {"zombie/network/packets/ObjectModDataPacket", "processServer",
+                    "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V",
+                    "db4d04d42fa4a8f91f4963c678fc8b22ea664cb7bbbea6132d7cef68bf7f0993"},
+            {"zombie/network/packets/service/ReceiveContainerModDataPacket", "processServer",
+                    "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V",
+                    "a237aaed2267e600d15eae9d0776531978e332b4474ace1369f91ea73bd8c069"},
+            {"zombie/network/PacketTypes$PacketType", "onServerPacket",
+                    "(Lzombie/core/network/ByteBufferReader;Lzombie/core/raknet/UdpConnection;)V",
+                    "a3428f67582b625f8474b9efb6af09fc97b2f83b1e6fce8911ff8f0629b6d2a4"},
+            {"zombie/network/fields/MovingObject", "getObject", "()Lzombie/iso/IsoObject;",
+                    "94191adf1bd3f8774acc704e34e33db7cd62f3b6114ce3cb2c0be06a374f0ce0"},
+            {"zombie/core/raknet/UdpConnection", "hasPlayer", "(Lzombie/characters/IsoPlayer;)Z",
+                    "53b8a73b45e321317ac86925f6dbcaf03f72180f803d6266b4dc405b4234b9fc"},
+            {"zombie/inventory/ItemContainer", "getParent", "()Lzombie/iso/IsoObject;",
+                    "eed15502e13ae92f2b166ebd83ecab5a35557e2c312654c67486569778dffadf"},
+            {"zombie/network/GameServer", "mainLoopDealWithNetData", "(Lzombie/network/ZomboidNetData;)V",
+                    "bf06a9ccfb7af6c0d0425dc8b67c9d6b6705620d2171392f869bcaf7fa50284e"},
+    };
+
+    /**
+     * W113 物件資料同步驗證：存在理由（三個封包伺服器仍收、parse 仍把封包內容直接載入伺服器的表；變紅＝官方行為變了，
+     * 先重估撤刀，不改斷言）、三個 parse 的手術後指令、helper 契約。
+     */
+    static int checkObjectModDataGuard(Path jar, Path distJava) throws Exception {
+        int failed = 0;
+        String guard = "zombie/network/packets/MdcObjectModDataGuard";
+        String parseDesc = "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V";
+        String beginDesc = "(Lzombie/network/packets/INetworkPacket;Lzombie/network/IConnection;)V";
+        String serverDesc = "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V";
+        String typeAndConn = "Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;";
+        // processServer 裡改道的原版指令與改道後的指令（同序）
+        String[][][] relays = {
+                {{"INVOKEVIRTUAL zombie/network/packets/ObjectModDataPacket.sendToRelativeClients (" + typeAndConn + "FF)V",
+                        "INVOKESTATIC " + guard + ".relayNear (Lzombie/network/packets/ObjectModDataPacket;" + typeAndConn + "FF)V"}},
+                {{"INVOKESTATIC zombie/Lua/LuaEventManager.triggerEvent (Ljava/lang/String;Ljava/lang/Object;)V",
+                        "INVOKESTATIC " + guard + ".event (Ljava/lang/String;Ljava/lang/Object;)V"},
+                        {"INVOKEVIRTUAL zombie/core/raknet/UdpConnection.isRelevantTo (FF)Z",
+                                "INVOKESTATIC " + guard + ".relevant (Lzombie/core/raknet/UdpConnection;FF)Z"}},
+                {{"INVOKEVIRTUAL zombie/network/packets/service/ReceiveContainerModDataPacket.sendToClients (" + typeAndConn + ")V",
+                        "INVOKESTATIC " + guard + ".relayAll (Lzombie/network/packets/service/ReceiveContainerModDataPacket;"
+                                + typeAndConn + ")V"}},
+        };
+        String head = "    ALOAD 0\n    ALOAD 2\n    INVOKESTATIC " + guard + ".begin " + beginDesc + "\n";
+        String vLoad = "INVOKEINTERFACE se/krka/kahlua/vm/KahluaTable.load (Ljava/nio/ByteBuffer;I)V (itf)";
+        String pLoad = "INVOKESTATIC " + guard + ".load (Lse/krka/kahlua/vm/KahluaTable;Ljava/nio/ByteBuffer;I)V";
+        // {class, 原版 load 次數, 第二個改道的原版指令, 改道後的指令}
+        String[][] sites = {
+                {"zombie/network/packets/ObjectModDataPacket", "1",
+                        "INVOKEINTERFACE se/krka/kahlua/vm/KahluaTable.wipe ()V (itf)",
+                        "INVOKESTATIC " + guard + ".wipe (Lse/krka/kahlua/vm/KahluaTable;)V"},
+                {"zombie/network/packets/service/ReceiveModDataPacket", "2",
+                        "INVOKEVIRTUAL zombie/network/ServerMap.getGridSquare (III)Lzombie/iso/IsoGridSquare;",
+                        "INVOKESTATIC " + guard + ".square (Lzombie/network/ServerMap;III)Lzombie/iso/IsoGridSquare;"},
+                {"zombie/network/packets/service/ReceiveContainerModDataPacket", "1",
+                        "INVOKEVIRTUAL zombie/inventory/ItemContainer.getParent ()Lzombie/iso/IsoObject;",
+                        "INVOKESTATIC " + guard + ".parent (Lzombie/inventory/ItemContainer;)Lzombie/iso/IsoObject;"},
+        };
+        for (int s = 0; s < sites.length; s++) {
+            String[] site = sites[s];
+            String cls = site[0];
+            String name = cls.substring(cls.lastIndexOf('/') + 1);
+            String vText = methodText(methodFromJar(jar, cls, "parse", parseDesc));
+            Integer handling = null;
+            ClassNode vNode = classNodeFromJar(jar, cls);
+            if (vNode.visibleAnnotations != null) {
+                for (org.objectweb.asm.tree.AnnotationNode an : vNode.visibleAnnotations) {
+                    if (an.desc.equals("Lzombie/network/PacketSetting;") && an.values != null) {
+                        for (int i = 0; i + 1 < an.values.size(); i += 2) {
+                            if ("handlingType".equals(an.values.get(i))) handling = (Integer) an.values.get(i + 1);
+                        }
+                    }
+                }
+            }
+            int loads = vText.split(java.util.regex.Pattern.quote(vLoad), -1).length - 1;
+            int seconds = vText.split(java.util.regex.Pattern.quote(site[2]), -1).length - 1;
+            failed += check("W113 上游指紋：" + name + " 伺服器仍收（@PacketSetting handlingType 有伺服器位元，實際 " + handling
+                            + "），parse 把封包內容直接載入表（KahluaTable.load " + loads + " 次）、第二個改道點恰 1 處（實際 " + seconds + "）",
+                    handling != null && (handling & 1) != 0 && loads == Integer.parseInt(site[1]) && seconds == 1);
+            MethodNode pParse = method(distJava, cls, "parse", parseDesc);
+            int body = 0;   // methodText 開頭是 TRYCATCHBLOCK 行，頭部呼叫插在它們之後
+            while (vText.startsWith("    TRYCATCHBLOCK ", body)) {
+                body = vText.indexOf('\n', body) + 1;
+            }
+            failed += check("W113 手術後：" + name + ".parse 頭部 aload_0／aload_2／begin，load 與第二個改道點換成 helper，其餘指令、try 範圍與 frames 不變",
+                    headCallSlotsOk(pParse, guard, "begin", beginDesc, 0, 2)
+                    && methodText(pParse).equals(vText.substring(0, body) + head
+                            + vText.substring(body).replace(vLoad, pLoad).replace(site[2], site[3])));
+            String vServer = methodText(methodFromJar(jar, cls, "processServer", serverDesc));
+            String wantServer = vServer;
+            boolean once = true;
+            for (String[] relay : relays[s]) {
+                once &= vServer.split(java.util.regex.Pattern.quote(relay[0]), -1).length - 1 == 1;
+                wantServer = wantServer.replace(relay[0], relay[1]);
+            }
+            failed += check("W113 手術後：" + name + ".processServer 的轉發（格子封包另含 Lua 事件）原版各恰 1 處、換成 helper，其餘指令與 frames 不變；其餘方法不變",
+                    once && methodText(method(distJava, cls, "processServer", serverDesc)).equals(wantServer)
+                    && otherMethodsSame(jar, distJava, cls, "parse", parseDesc, "processServer", serverDesc));
+        }
+        failed += shaLocks(jar, "W113", OBJECT_MODDATA_LOCKED);
+        // 靜態欄位（packet／sender／target／refused）靠「封包只從主迴圈一處同步分派」：W29 也查這件事，這裡自己查一次，W29 退役時不會跟著消失
+        failed += check("W113 上游指紋：全 jar 恰一個 PacketType.onServerPacket 呼叫點（三個封包的 parse 與 processServer 同一執行緒依序跑）",
+                jarWideCallsiteCensus(jar, Opcodes.INVOKEVIRTUAL, "zombie/network/PacketTypes$PacketType", "onServerPacket",
+                        "(Lzombie/core/network/ByteBufferReader;Lzombie/core/raknet/UdpConnection;)V") == 1);
+        ClassNode g = classNode(distJava, guard);
+        String bad = logHandlerViolations(g);
+        MethodNode guarded = declaredMethod(g, "guarded", "(Lse/krka/kahlua/vm/KahluaTable;Ljava/nio/ByteBuffer;I)V");
+        String guardedText = guarded == null ? "" : methodText(guarded);
+        failed += check("W113 helper 契約：catch 只有 RuntimeException／LinkageError，每個 DebugLog.log 都在含這兩種的 try 內；"
+                        + "guarded 在原版丟例外時補回保留鍵後原樣重拋（settle 2 次、ATHROW 1 次）" + bad,
+                bad.isEmpty() && guardedText.split("INVOKESTATIC " + guard + ".settle ", -1).length - 1 == 2
+                && guardedText.split("    ATHROW\n", -1).length - 1 == 1);
+        ClassNode widened = classNode(distJava, guard);
+        ClassNode unguarded = classNode(distJava, guard);
+        MethodNode wReport = widened.methods.stream().filter(m -> m.name.equals("report")).findFirst().orElse(null);
+        MethodNode uAnnounce = declaredMethod(unguarded, "announce", "()V");
+        boolean mutable = wReport != null && !wReport.tryCatchBlocks.isEmpty() && uAnnounce != null && !uAnnounce.tryCatchBlocks.isEmpty();
+        if (mutable) {
+            wReport.tryCatchBlocks.get(0).type = "java/lang/Throwable";
+            uAnnounce.tryCatchBlocks.clear();
+        }
+        failed += check("W113 例外型別鎖負對照：report 的 catch 放寬成 Throwable、announce 的 log 拿掉 try 都會紅",
+                mutable && !logHandlerViolations(widened).isEmpty() && !logHandlerViolations(unguarded).isEmpty());
+        return failed;
     }
 
     /**

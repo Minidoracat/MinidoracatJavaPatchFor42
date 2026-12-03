@@ -167,6 +167,8 @@ $helperEntries = @(
     'zombie/network/packets/MdcLightSettingsGuard.class',
     'zombie/network/packets/MdcItemModDataGuard.class',
     'zombie/network/packets/MdcItemStatsGuard.class',
+    'zombie/network/packets/MdcObjectModDataGuard.class',
+    'zombie/network/packets/MdcObjectModDataGuard$Rules.class',
     'zombie/network/packets/MdcWornItemGuard.class',
     'zombie/core/MdcTransactionExtraGuard.class',
     'zombie/mdc/PlayerLosFilter.class',
@@ -1125,6 +1127,23 @@ java -Xverify:all -cp "$R\work\out;$TJ" zombie.network.packets.ItemStatsGuardTes
 Assert-Ok "ItemStatsGuardTest（vanilla，jar 原版負對照）"
 java -Xverify:all -cp $isgCp zombie.network.packets.ItemStatsGuardTest logthrow
 Assert-Ok "ItemStatsGuardTest（logthrow on，日誌拋例外時保護照做、Error 照常外拋）"
+
+Write-Host "[9zzt/10] 物件資料同步驗證（W113）：三個封包真的 parse 與 processServer；enforce 下保留鍵被改、少帶、多帶、巢狀一層、父鍵不見或不是表、清空路徑、資料不完整時伺服器那張表的保留鍵都是原值、其他鍵照封包，內容相同不記且放回原表物件，metatable 共用的父表不動；別人的玩家整包不套用、自己的玩家與動物只守保留鍵；判斷失敗與比對失敗整包不套用；沒套用的包不轉發；有管理選單權限的連線照原版、其他身分照守；三種 log 額度；observe（含不帶旗標的預設）只記不改；off 與 jar 原版整份照收（負對照）；追加保留鍵、寫錯的條目略過；logthrow：日誌拋例外時保護照做..."
+$omCp = "$R\work\out;$R\dist\java;$TJ"
+java -Xverify:all "-Dmdc.objectModDataGuard=enforce" -cp $omCp zombie.network.packets.ObjectModDataGuardTest enforce
+Assert-Ok "ObjectModDataGuardTest（enforce）"
+java -Xverify:all "-Dmdc.objectModDataGuard=observe" -cp $omCp zombie.network.packets.ObjectModDataGuardTest observe
+Assert-Ok "ObjectModDataGuardTest（observe）"
+java -Xverify:all -cp $omCp zombie.network.packets.ObjectModDataGuardTest observe
+Assert-Ok "ObjectModDataGuardTest（不帶旗標＝observe，出貨組態）"
+java -Xverify:all "-Dmdc.objectModDataGuard=off" -cp $omCp zombie.network.packets.ObjectModDataGuardTest off
+Assert-Ok "ObjectModDataGuardTest（off，kill switch）"
+java -Xverify:all -cp "$R\work\out;$TJ" zombie.network.packets.ObjectModDataGuardTest vanilla
+Assert-Ok "ObjectModDataGuardTest（vanilla，jar 原版負對照）"
+java -Xverify:all "-Dmdc.objectModDataGuard=enforce" "-Dmdc.objectModDataExtraKeys=Alpha, nest.Beta*, whole.*, *, nest., .foo, a.b.c" -cp $omCp zombie.network.packets.ObjectModDataGuardTest extra
+Assert-Ok "ObjectModDataGuardTest（extra，追加保留鍵與寫錯的條目）"
+java -Xverify:all "-Dmdc.objectModDataGuard=enforce" -cp $omCp zombie.network.packets.ObjectModDataGuardTest logthrow
+Assert-Ok "ObjectModDataGuardTest（logthrow enforce，日誌拋例外時保護照做）"
 
 Write-Host "[10/10] entity removal 尺度 benchmark（時間只報告，不設機器相依閾值）..."
 java -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.FastIdentityArrayRemovalBenchmark

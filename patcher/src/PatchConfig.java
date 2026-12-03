@@ -1131,6 +1131,61 @@ public final class PatchConfig {
         itemActivatedServer.expectedHits = 1;
         patches.add(itemActivated);
 
+        // W113：物件資料同步驗證（docs/patches.md 2du）。三個封包的 parse 頭部 begin(packet, connection)（slots 0、2）記下送出者，
+        // 方法內寫進伺服器那張 modData 表的 KahluaTable.load／wipe 改道 MdcObjectModDataGuard：照原版套用後把保留鍵改回伺服器原本的值。
+        // ReceiveModDataPacket 兩處 load（javap offset 131 客戶端分支、192 伺服器分支）都改道，helper 在 GameClient.client 時原樣呼叫；
+        // 伺服器分支的 ServerMap.getGridSquare（offset 164）與容器封包的 ItemContainer.getParent（offset 25）改道只為記下目標。
+        // enforce 沒套用的包（目標是別人的玩家、判斷失敗）在 processServer 也不轉發、不發 Lua 事件：轉發呼叫（格子封包另含 triggerEvent 與
+        // 逐連線的 isRelevantTo）改道 helper，其餘的包照原樣呼叫。
+        // -Dmdc.objectModDataGuard=observe|enforce|off，預設 observe；追加保留鍵 -Dmdc.objectModDataExtraKeys。
+        String objectModData = "zombie/network/packets/MdcObjectModDataGuard";
+        String parseDesc = "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V";
+        String serverDesc = "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V";
+        Patcher.HeadCall objectModDataBegin = new Patcher.HeadCall(objectModData, "begin",
+                "(Lzombie/network/packets/INetworkPacket;Lzombie/network/IConnection;)V", new int[]{0, 2});
+        Patcher.Site tableLoad = new Patcher.Site(Opcodes.INVOKEINTERFACE, "se/krka/kahlua/vm/KahluaTable", "load",
+                "(Ljava/nio/ByteBuffer;I)V", objectModData, "load");
+        Patcher.ClassPatch objectModDataPacket = new Patcher.ClassPatch("zombie/network/packets/ObjectModDataPacket");
+        Patcher.MethodOps objectModDataParse = objectModDataPacket.method("parse", parseDesc);
+        objectModDataParse.headCall = objectModDataBegin;
+        objectModDataParse.redirects.add(tableLoad);
+        objectModDataParse.redirects.add(new Patcher.Site(Opcodes.INVOKEINTERFACE, "se/krka/kahlua/vm/KahluaTable", "wipe",
+                "()V", objectModData, "wipe"));
+        objectModDataParse.expectedHits = 3;   // begin＋load＋wipe
+        Patcher.MethodOps objectModDataServer = objectModDataPacket.method("processServer", serverDesc);
+        objectModDataServer.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/network/packets/ObjectModDataPacket",
+                "sendToRelativeClients", "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;FF)V",
+                objectModData, "relayNear"));
+        objectModDataServer.expectedHits = 1;
+        patches.add(objectModDataPacket);
+        Patcher.ClassPatch squareModDataPacket = new Patcher.ClassPatch("zombie/network/packets/service/ReceiveModDataPacket");
+        Patcher.MethodOps squareModDataParse = squareModDataPacket.method("parse", parseDesc);
+        squareModDataParse.headCall = objectModDataBegin;
+        squareModDataParse.redirects.add(tableLoad);
+        squareModDataParse.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/network/ServerMap", "getGridSquare",
+                "(III)Lzombie/iso/IsoGridSquare;", objectModData, "square"));
+        squareModDataParse.expectedHits = 4;   // begin＋load 兩處＋getGridSquare
+        Patcher.MethodOps squareModDataServer = squareModDataPacket.method("processServer", serverDesc);
+        squareModDataServer.redirects.add(new Patcher.Site(Opcodes.INVOKESTATIC, "zombie/Lua/LuaEventManager", "triggerEvent",
+                "(Ljava/lang/String;Ljava/lang/Object;)V", objectModData, "event"));
+        squareModDataServer.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/core/raknet/UdpConnection", "isRelevantTo",
+                "(FF)Z", objectModData, "relevant"));
+        squareModDataServer.expectedHits = 2;
+        patches.add(squareModDataPacket);
+        Patcher.ClassPatch containerModDataPacket = new Patcher.ClassPatch("zombie/network/packets/service/ReceiveContainerModDataPacket");
+        Patcher.MethodOps containerModDataParse = containerModDataPacket.method("parse", parseDesc);
+        containerModDataParse.headCall = objectModDataBegin;
+        containerModDataParse.redirects.add(tableLoad);
+        containerModDataParse.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/inventory/ItemContainer", "getParent",
+                "()Lzombie/iso/IsoObject;", objectModData, "parent"));
+        containerModDataParse.expectedHits = 3;   // begin＋getParent＋load
+        Patcher.MethodOps containerModDataServer = containerModDataPacket.method("processServer", serverDesc);
+        containerModDataServer.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
+                "zombie/network/packets/service/ReceiveContainerModDataPacket", "sendToClients",
+                "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V", objectModData, "relayAll"));
+        containerModDataServer.expectedHits = 1;
+        patches.add(containerModDataPacket);
+
         // W103：穿戴同步驗證（docs/patches.md 2dk）。SyncClothingPacket.processServer 頭部 begin(packet, connection)（slots 0、2）：
         // 封包列的穿戴物在伺服器那位玩家的背包裡找不到時記一行（不看穿戴欄；顯示用物品——傷口與繃帶的模型、原版化妝品——只累計，記 bodyModels 行），
         // enforce 整包判斷完才從封包的清單拿掉；原版 process 與轉發照跑。

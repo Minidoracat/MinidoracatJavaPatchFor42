@@ -6151,6 +6151,55 @@ console（`kept`／`logged`、`anomaly` 合計每 10 秒最多 20 行；observe 
 
 ---
 
+<a id="2du"></a>
+## 2du. 物件資料同步驗證（W113，server，預設 observe）
+
+強化伺服器端三個 modData 同步封包的驗證（世界上的物件與角色、格子、容器所屬的物件）：modData 裡只該由伺服器寫的鍵（保留鍵），伺服器不採用客戶端送來的值。缺口細節不在公開文件描述。
+
+**檢查**（enforce）：套用封包之前先記下伺服器那張表的內容，照原版套用，再比對保留鍵：封包改掉的改回伺服器原本的值，封包少帶的補回，封包多帶的拿掉。其他鍵照原版。保留鍵的值是表、內容沒變時，放回伺服器原本那個表物件（不計數、不記錄；巢狀超過 16 層的表不比內容，一律放回）。之後原版的轉發重新序列化伺服器那張表，其他客戶端收到的也是伺服器的值。封包資料不完整時（原版先清空表才讀），保留鍵照樣補回，例外照原版外拋。目標是別的連線的玩家時整包不套用，也不轉發給其他客戶端。observe 只記一行、照原版套用。
+
+**保留鍵**：預設清單在 `MdcObjectModDataGuard.DEFAULT_KEYS`；`-Dmdc.objectModDataExtraKeys`（逗號分隔）只能追加。寫法有四種：全名、`前綴*`、`父鍵.全名`、`父鍵.前綴*`（父鍵的值是表時，表裡一層的鍵；`父鍵.*` 是那張表裡所有字串鍵）。寫錯的條目（頂層只有 `*`、點在頭尾、兩層以上）會略過，首次生效行的 `ignoredSpecs` 是略過的數量。只比字串鍵，只看表自己的鍵（metatable 帶來的不算）；同一份清單套用到所有目標，不分物件種類。清單外的鍵不受影響，一個例外：父鍵底下有保留鍵、封包卻沒帶這個父鍵或把它換成不是表的值時，整個舊父表放回，裡面清單外的鍵也跟著留下。
+
+**不檢查的連線**：有管理選單權限（`UseDebugContextMenu`；原版預設是 observer、gm、moderator、admin）的連線照原版，原版的管理選單要靠這幾個封包改物件資料。
+
+**已知限制**：
+- 送出封包的客戶端不會收到校正：它本機那份在伺服器下次同步這個物件之前，維持自己改的樣子。
+- 玩家可以改自己角色 modData 裡清單外的鍵（原版與許多 MOD 的客戶端都這樣存資料）。這刀只管這三個封包：角色資料另有同步路徑不在範圍內，清單與旗標保護不了角色 modData 裡的鍵。伺服器要信任的資料不要放在玩家的 modData。
+- 物品的 modData 走另一個封包，由 [W102](#2dj) 處理；清單各自設定。
+
+**手術**：三個 ClassPatch，各改 `parse(ByteBufferReader, IConnection)` 與 `processServer(PacketType, UdpConnection)`。`parse` 頭部 `MdcObjectModDataGuard.begin(packet, connection)`（HeadCall slots 0、2）記下送出者；方法內寫進伺服器那張表的呼叫同形改道到 helper。`processServer` 的轉發呼叫（格子封包另含 Lua 事件）同形改道：整包沒套用的封包直接返回，其他照原樣呼叫。`ObjectModDataPacket.parse` 在封包沒帶 modData、伺服器那張表也是空的時不寫表，helper 沒機會在 `parse` 判目標，改在 `relayNear` 補判：目標是別的連線的玩家時一樣記一行、enforce 不轉發。
+
+| class | `parse` 改道 | `processServer` 改道 | 命中 |
+|---|---|---|---|
+| `ObjectModDataPacket` | `KahluaTable.load` → `load`、`KahluaTable.wipe` → `wipe` | `sendToRelativeClients` → `relayNear` | 3＋1 |
+| `ReceiveModDataPacket` | `KahluaTable.load` 兩處 → `load`、`ServerMap.getGridSquare` → `square` | `LuaEventManager.triggerEvent` → `event`、`UdpConnection.isRelevantTo` → `relevant` | 4＋2 |
+| `ReceiveContainerModDataPacket` | `KahluaTable.load` → `load`、`ItemContainer.getParent` → `parent` | `sendToClients` → `relayAll` | 3＋1 |
+
+`square` 與 `parent` 照原樣呼叫，只多記下目標。`ReceiveModDataPacket` 客戶端分支的 `load` 也改道，helper 在 `GameClient.client` 時原樣呼叫。helper 判不出目標、讀不了伺服器那張表或比對失敗（例外）時：enforce 整包不套用（已套用的整張表還原）並記一行 `dropped`，observe 照原版；還原本身也失敗時記 `restore-failed`，把那個例外丟出 `parse`（`LinkageError` 包成 `IllegalStateException`，原版主迴圈只接 `Exception`），這一包不再處理、也不轉發；helper 其他地方 `LinkageError` 以外的 `Error` 照常外拋。原版 `load`／`wipe` 的呼叫在 helper 判斷與快照用的 try 之外；它丟 `RuntimeException` 時 helper 只接這一次，補回保留鍵後把同一個例外原樣丟出去。
+
+console（一包一行；三種額度各算各的，每 10 秒：一般 20 行、只有 `del` 的包 3 行、別人的玩家與判斷／比對失敗的行 5 行——enforce 的 `refused`／`dropped`／`restore-failed`，observe 的 `logged`）：
+
+```text
+[MinidoracatJavaPatch][ObjectModDataGuard] 首次生效 mode=<observe|enforce> keys=<預設清單> extra=<追加> ignoredSpecs=<n>.
+[MinidoracatJavaPatch][ObjectModDataGuard] pkt=<封包> target=<類別>@<x>,<y>,<z> ops=<add|set|del>:<鍵>[(<舊值>><新值>)],… dist=<格數> connectionPlayers=<…> action=<restored|logged> add=<n> set=<n> del=<n> foreign=<n> exempt=<n> suppressed=<n> anomalies=<n>.
+[MinidoracatJavaPatch][ObjectModDataGuard] pkt=<封包> target=<類別>@<x>,<y>,<z> foreign dist=<格數> connectionPlayers=<…> action=<refused|logged> ….
+[MinidoracatJavaPatch][ObjectModDataGuard] pkt=<封包> target=<…> reason=<例外類別> dist=<…> connectionPlayers=<…> action=<dropped|restore-failed|logged> ….
+```
+
+`add`＝封包多帶了保留鍵，`set`＝值不同（父鍵被換成不是表的值記 `set:<父鍵>.*`），`del`＝封包少帶。值只印字串、數字與布林，其他印種類；鍵與值裡的 `, : ( ) > =` 與空白印成底線。`dist` 是這條連線最近的玩家到目標的水平格數。這些行不一定是惡意：伺服器剛改過保留鍵、客戶端那份還沒更新時送出的封包會記 `set` 或 `del`。
+
+**開關**：`-Dmdc.objectModDataGuard=observe|enforce|off`（`0` 也是 off），預設 observe，需重啟。off 照原版。
+
+**守門與驗證**：
+- SmokeCheck：上游指紋——三個封包伺服器仍收（`@PacketSetting` 的伺服器位元）、`parse` 仍把封包內容直接載入表、每個改道點的數量；`KahluaTableImpl` 的 `load`／`wipe`／`iterator`、三個封包的 `parse`／`write`／`processServer`、分派端 `PacketType.onServerPacket`、`MovingObject.getObject`、`UdpConnection.hasPlayer`、`ItemContainer.getParent`、`GameServer.mainLoopDealWithNetData` 本體 SHA 鎖（各配負對照）；手術後三個 `parse` 只多頭部三條指令、改道點換成 helper，三個 `processServer` 只有轉發呼叫換成 helper，其餘指令、try 範圍與 frames 不變，其餘方法不變；helper 的 catch 只有 `RuntimeException`／`LinkageError`，每個 `DebugLog.log` 都在含這兩種的 try 內（配放寬成 `Throwable`、拿掉 try 兩個負對照），原版丟例外時補回保留鍵後原樣重拋。
+- `ObjectModDataGuardTest`（`build.ps1` [9zzt/10]，enforce、observe、預設、off、jar 原版、追加保留鍵、logthrow 七個 JVM）：走三個封包真的 `parse` 與 `processServer`。enforce：保留鍵被改、少帶、多帶、巢狀一層、父鍵不見或不是表（整個舊父表放回）、「沒有 modData」的清空路徑、資料不完整，伺服器那張表的保留鍵都是原值、其他鍵照封包；內容相同不記、放回的是原本的表物件，深度上限內外各一例；metatable 共用的父表不被動到（封包有帶、沒帶父鍵各一例）；別人的玩家整包不套用，自己的玩家與動物只守保留鍵；判斷失敗與比對失敗整包不套用，還原也失敗時記 `restore-failed` 並外拋；沒套用的包不轉發（含 `parse` 沒寫表、在轉發點補判的別人玩家），有套用的照轉發；有管理選單權限的連線照原版，其他身分照守；三種 log 額度各自的行數。observe 只記不改、照轉發；off 與 jar 原版整份照收、照轉發（負對照）；追加的鍵（含 `父鍵.*`）與預設的鍵都守住，寫錯的條目略過；logthrow：日誌一寫就拋例外時保護照做。
+
+**部署**：manifest 新增 2 個 helper class（`zombie/network/packets/MdcObjectModDataGuard.class`、`MdcObjectModDataGuard$Rules.class`）與 3 個 patched class（`ObjectModDataPacket.class`、`service/ReceiveModDataPacket.class`、`service/ReceiveContainerModDataPacket.class`）。只進伺服器包。
+
+**退場**：`-Dmdc.objectModDataGuard=off` 即回原版。官方在伺服器端驗證這三個封包的內容，或 SmokeCheck 的上游指紋／SHA 鎖轉紅時重估。
+
+---
+
 <a id="3"></a>
 ## 3. 部署後驗證清單
 

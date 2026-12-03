@@ -6967,6 +6967,55 @@ A `kept` line is not necessarily malicious: a client value older than the server
 
 ---
 
+<a id="2du"></a>
+## 2du. Object data sync check (W113, server, default observe)
+
+Hardens server-side validation of the three modData sync packets (world objects and characters, grid squares, and the object that owns a container): for modData keys that only the server should write (reserved keys), the server does not take the client's value. The details of the gap are not described in public documents.
+
+**Check** (enforce): before the packet is applied the helper records what the server's table holds, lets vanilla apply the packet, then compares the reserved keys: a changed key gets the server's previous value back, a key the packet left out is put back, a key the packet added is removed. Other keys behave as in vanilla. When a reserved key holds a table and the content is unchanged, the server's original table object is put back (nothing is counted or logged; tables nested deeper than 16 levels are not compared and are always put back). Vanilla's forwarding then serialises the server's table again, so other clients also receive the server's values. When the packet data is incomplete (vanilla clears the table before reading), the reserved keys are still put back and the exception propagates as in vanilla. When the target is a player on another connection, the packet is not applied and not forwarded to other clients. observe only logs a line and applies the packet as vanilla does.
+
+**Reserved keys**: the default list is `MdcObjectModDataGuard.DEFAULT_KEYS`; `-Dmdc.objectModDataExtraKeys` (comma separated) can only add to it. Four forms: a full name, `prefix*`, `parent.name` and `parent.prefix*` (keys one level inside a parent key whose value is a table; `parent.*` is every string key in that table). Malformed entries (a lone top-level `*`, a leading or trailing dot, more than one dot) are skipped; `ignoredSpecs` on the first-effective line is how many were skipped. Only string keys are compared, and only the table's own keys (not what a metatable supplies); one list applies to every target, whatever the object type. Keys not on the list are unaffected, with one exception: when a parent key holds reserved keys and the packet leaves the parent out or replaces it with a non-table value, the whole previous parent table is put back, including its keys that are not on the list.
+
+**Connections that are not checked**: a connection with the admin menu capability (`UseDebugContextMenu`; observer, gm, moderator and admin by default) is handled as in vanilla, because the vanilla admin menu changes object data through these packets.
+
+**Known limits**:
+- The client that sent the packet gets no correction: its local copy keeps its own edit until the server next syncs that object.
+- A player can still change keys outside the list in their own character's modData (vanilla and many mods store client data there). This patch covers these three packets only: character data has other sync paths that are out of scope, so the list and the flag cannot protect keys in character modData. Do not keep data the server must trust in player modData.
+- Item modData travels in another packet and is handled by [W102](#2dj); the two lists are configured separately.
+
+**Surgery**: three ClassPatches, each changing `parse(ByteBufferReader, IConnection)` and `processServer(PacketType, UdpConnection)`. In `parse`, `MdcObjectModDataGuard.begin(packet, connection)` at the head (HeadCall slots 0 and 2) records the sender; the calls that write into the server's table are redirected to the helper with the same stack shape. In `processServer` the forwarding calls (and the Lua event of the square packet) are redirected the same way: for a packet that was not applied the helper returns at once, otherwise it makes the original call. `ObjectModDataPacket.parse` writes nothing when the packet carries no modData and the server's table is empty too, so the helper cannot judge the target in `parse`; it does so in `relayNear` instead: a target that is another connection's player is logged the same way and, in enforce, not forwarded.
+
+| class | `parse` redirects | `processServer` redirects | hits |
+|---|---|---|---|
+| `ObjectModDataPacket` | `KahluaTable.load` → `load`, `KahluaTable.wipe` → `wipe` | `sendToRelativeClients` → `relayNear` | 3 + 1 |
+| `ReceiveModDataPacket` | both `KahluaTable.load` calls → `load`, `ServerMap.getGridSquare` → `square` | `LuaEventManager.triggerEvent` → `event`, `UdpConnection.isRelevantTo` → `relevant` | 4 + 2 |
+| `ReceiveContainerModDataPacket` | `KahluaTable.load` → `load`, `ItemContainer.getParent` → `parent` | `sendToClients` → `relayAll` | 3 + 1 |
+
+`square` and `parent` make the original call and only remember the target. The `load` in the client branch of `ReceiveModDataPacket` is redirected too; the helper calls straight through when `GameClient.client` is set. If the helper cannot resolve the target, cannot read the server's table, or the comparison fails (an exception): enforce does not apply the packet (a table already applied is restored whole) and logs a `dropped` line, observe applies it as vanilla does; if the restore itself fails the helper logs `restore-failed` and throws that exception out of `parse` (a `LinkageError` is wrapped in an `IllegalStateException`, because the vanilla main loop only catches `Exception`), so the packet is neither processed further nor forwarded; elsewhere in the helper an `Error` other than `LinkageError` propagates. The vanilla `load`/`wipe` call is outside the try blocks the helper uses for its checks and snapshot; when it throws a `RuntimeException` the helper catches it once, puts the reserved keys back and rethrows the same exception.
+
+console (one line per packet; three separate quotas per 10 seconds: 20 lines in general, 3 lines for packets with only `del`, 5 lines for another connection's player and for failed checks or comparisons — `refused`/`dropped`/`restore-failed` in enforce, `logged` in observe):
+
+```text
+[MinidoracatJavaPatch][ObjectModDataGuard] 首次生效 mode=<observe|enforce> keys=<default list> extra=<added> ignoredSpecs=<n>.
+[MinidoracatJavaPatch][ObjectModDataGuard] pkt=<packet> target=<class>@<x>,<y>,<z> ops=<add|set|del>:<key>[(<old>><new>)],… dist=<squares> connectionPlayers=<…> action=<restored|logged> add=<n> set=<n> del=<n> foreign=<n> exempt=<n> suppressed=<n> anomalies=<n>.
+[MinidoracatJavaPatch][ObjectModDataGuard] pkt=<packet> target=<class>@<x>,<y>,<z> foreign dist=<squares> connectionPlayers=<…> action=<refused|logged> ….
+[MinidoracatJavaPatch][ObjectModDataGuard] pkt=<packet> target=<…> reason=<exception class> dist=<…> connectionPlayers=<…> action=<dropped|restore-failed|logged> ….
+```
+
+`add` means the packet carried a reserved key the server does not have, `set` a different value (a parent key replaced by a non-table value is logged as `set:<parent>.*`), `del` a reserved key the packet left out. Values are printed only for strings, numbers and booleans, anything else prints its kind; `, : ( ) > =` and whitespace in keys and values are printed as underscores. `dist` is the horizontal distance in squares from the nearest player on that connection to the target. These lines are not necessarily malicious: a packet sent while the client's copy has not yet caught up with a reserved key the server just changed is logged as `set` or `del`.
+
+**Switch**: `-Dmdc.objectModDataGuard=observe|enforce|off` (`0` is also off), default observe, needs a restart. off is vanilla.
+
+**Guards and verification**:
+- SmokeCheck: upstream fingerprint — the server still receives the three packets (the server bit of `@PacketSetting`), `parse` still loads the packet content straight into the table, and the count of each redirect site; SHA locks (each with a negative control) on the bodies of `KahluaTableImpl` `load`/`wipe`/`iterator`, the three packets' `parse`/`write`/`processServer`, the dispatcher `PacketType.onServerPacket`, `MovingObject.getObject`, `UdpConnection.hasPlayer`, `ItemContainer.getParent` and `GameServer.mainLoopDealWithNetData`; after surgery the three `parse` methods only gain the three head instructions and the helper calls at the redirect sites, the three `processServer` methods only have their forwarding calls replaced by helper calls, with all other instructions, try ranges and frames unchanged, and the other methods unchanged; the helper only catches `RuntimeException`/`LinkageError`, every `DebugLog.log` is inside a try with both (with two negative controls: widened to `Throwable`, try removed), and when vanilla throws the reserved keys are put back before the exception is rethrown.
+- `ObjectModDataGuardTest` (`build.ps1` [9zzt/10]; seven JVMs: enforce, observe, default, off, vanilla jar, added reserved keys, logthrow): runs the real `parse` and `processServer` of the three packets. enforce: a reserved key changed, left out, added, one level nested, parent key missing or not a table (the whole previous parent table is put back), the "no modData" clearing path, incomplete data — the server's table keeps its reserved keys and takes the packet's other keys; identical content logs nothing and the original table object is put back, with one case on each side of the depth limit; a parent table shared through a metatable is left alone (with and without the parent key in the packet); another connection's player is not applied at all, the connection's own player and animals only have the reserved keys guarded; a failed check or comparison means the packet is not applied, and a failed restore logs `restore-failed` and throws; packets that were not applied are not forwarded (including another connection's player judged at the forwarding call because `parse` wrote nothing), applied ones are; a connection with the admin menu capability is vanilla, other roles are guarded; the line counts of the three log quotas. observe logs, changes nothing and forwards; off and the vanilla jar accept and forward everything (negative controls); added keys (including `parent.*`) and default keys are both guarded, malformed entries are skipped; logthrow: the protection still holds when the log stream throws on every write.
+
+**Deployment**: the manifest gains 2 helper classes (`zombie/network/packets/MdcObjectModDataGuard.class`, `MdcObjectModDataGuard$Rules.class`) and 3 patched classes (`ObjectModDataPacket.class`, `service/ReceiveModDataPacket.class`, `service/ReceiveContainerModDataPacket.class`). Server package only.
+
+**Retirement**: `-Dmdc.objectModDataGuard=off` returns to vanilla. Reassess when the game validates the content of these three packets on the server, or when a SmokeCheck upstream fingerprint or SHA lock turns red.
+
+---
+
 <a id="3"></a>
 ## 3. Post-deployment verification checklist
 
