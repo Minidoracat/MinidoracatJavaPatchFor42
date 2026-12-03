@@ -1464,6 +1464,8 @@ public final class MdcFluidDrySkipTest {
         // P20 組成取樣（心跳與 BIG 行的診斷）讀容器失敗：只把那一筆記成 ?，不停用。模擬另一個執行緒正在縮短流體清單（size 讀到舊值、get 越界）
         EntityBucket b10 = bucket(B_INDEX + 10);
         List<Obj> o10 = fresh(b10, 6);
+        // rainCatcher 0：W95 探針（entities 開頭，每 64 次抽掃集雨容器）不讀這個容器的清單，失敗一定落在 W111 自己的讀取
+        fc(o10.get(0)).setRainCatcher(0.0F);
         fc(o10.get(0)).addFluid(Fluid.Petrol, 0.2F);
         fc(o10.get(0)).getAmount();
         round(b10);
@@ -1482,13 +1484,14 @@ public final class MdcFluidDrySkipTest {
         } catch (Throwable e) {
             t20 = e;
         }
-        check("P20 心跳的組成取樣讀取失敗 → 不外拋（" + t20 + "）、不停用、照常走短路徑，三欄印 ?、anomalies+1（" + MdcFluidDrySkip.lastLine + "）",
+        check("P20 心跳的組成取樣讀取失敗 → 不外拋（" + t20 + "）、不停用、照常走短路徑，三欄印 ?、同一行 anomalies 已加 1（" + MdcFluidDrySkip.lastLine + "）",
                 t20 == null && flaky.failNext == 0 && !MdcFluidDrySkip.disabled && r20 == MdcFluidDrySkip.OUT_VIEW && r20.size() == 1
                         && MdcFluidDrySkip.anomalies == an20 + 1 && MdcFluidDrySkip.lastLine != null && MdcFluidDrySkip.lastLine.startsWith("beat ")
-                        && MdcFluidDrySkip.lastLine.endsWith(" sDirty=? sPetrol=? sTop=?"));
+                        && MdcFluidDrySkip.lastLine.endsWith(" anomalies=" + (an20 + 1) + " sDirty=? sPetrol=? sTop=?"));
         MdcFluidDrySkip.armBeatForTest();
         round(b10);
-        check("P20 下一個心跳照常取樣（" + MdcFluidDrySkip.lastLine + "）", MdcFluidDrySkip.lastLine != null && MdcFluidDrySkip.lastLine.startsWith("beat ")
+        check("P20 下一個心跳照常取樣、視窗有歸零（" + MdcFluidDrySkip.lastLine + "）", MdcFluidDrySkip.lastLine != null
+                && MdcFluidDrySkip.lastLine.startsWith("beat mode=on rounds=1 ")
                 && MdcFluidDrySkip.lastLine.contains(" sDirty=0 sPetrol=1 sTop=") && !MdcFluidDrySkip.lastLine.contains("?")
                 && MdcFluidDrySkip.anomalies == an20 + 1);
         // 負對照：同一種讀取失敗落在選擇（scan／pick 的 keep）→ 照舊永久停用、當輪回原陣列
@@ -1516,12 +1519,85 @@ public final class MdcFluidDrySkipTest {
         MdcFluidDrySkip.resetForTest();
         comp = MdcFluidDrySkip.composition(" d=", " p=", " t=");
         check("P21 S 空 → 0 件、top 印 -（" + comp + "）", " d=0 p=0 t=-".equals(comp));
+
+        // P22 BIG 那一輪拋 Error（照常外拋）：拋出時旗標已是「回原陣列、等重建」，下一輪不誤計 aborted
+        // (a) 組成取樣讀清單時 OOM。髒容器在 scan／pick 的 keep 走快取短路、不讀清單，只有組成取樣會讀到
+        EntityBucket b12 = bucket(B_INDEX + 12);
+        List<Obj> o12 = fresh(b12, 6);
+        round(b12);
+        for (int i = 0; i < 4; i++) {
+            fc(o12.get(i)).setRainCatcher(0.0F);
+            fc(o12.get(i)).adjustAmount(0.5F);
+        }
+        @SuppressWarnings("unchecked")
+        Flaky oom = new Flaky((ArrayList<FluidInstance>) fFluids.get(fc(o12.get(0))));
+        fFluids.set(fc(o12.get(0)), oom);
+        oom.error = true;
+        oom.failNext = 1;
+        long big22 = MdcFluidDrySkip.bigRounds;
+        long ab22 = MdcFluidDrySkip.aborted;
+        Throwable t22 = null;
+        try {
+            MdcFluidDrySkip.entities(b12);
+        } catch (Throwable e) {
+            t22 = e;
+        }
+        check("P22 BIG 的組成取樣拋 OutOfMemoryError → 照常外拋（" + t22 + "）；拋出時已停止記錄、待重建、退避 " + MdcFluidDrySkip.BACKOFF_ROUNDS + " 輪、沒停用",
+                t22 instanceof OutOfMemoryError && oom.failNext == 0 && MdcFluidDrySkip.bigRounds == big22 + 1 && !MdcFluidDrySkip.recording
+                        && MdcFluidDrySkip.needRebuild && MdcFluidDrySkip.backoff == MdcFluidDrySkip.BACKOFF_ROUNDS && !MdcFluidDrySkip.disabled);
+        boolean back22 = true;
+        for (int i = 0; i < MdcFluidDrySkip.BACKOFF_ROUNDS; i++) {
+            back22 &= round(b12) == b12.getEntities();
+        }
+        long reb22 = MdcFluidDrySkip.rebuilds;
+        ImmutableArray<GameEntity> r22 = round(b12);
+        check("P22 之後退避期間都交原陣列、不誤計 aborted（" + MdcFluidDrySkip.aborted + "），退避結束清 S 全掃重建（rebuilds " + reb22 + "→"
+                        + MdcFluidDrySkip.rebuilds + "，仍過半 → 回原陣列）",
+                back22 && MdcFluidDrySkip.aborted == ab22 && MdcFluidDrySkip.rebuilds == reb22 + 1 && r22 == b12.getEntities() && !MdcFluidDrySkip.disabled);
+        // (b) BIG 行寫記錄時 OOM
+        EntityBucket b13 = bucket(B_INDEX + 13);
+        List<Obj> o13 = fresh(b13, 6);
+        round(b13);
+        for (int i = 0; i < 4; i++) {
+            fc(o13.get(i)).setRainCatcher(0.0F);
+            fc(o13.get(i)).adjustAmount(0.5F);
+        }
+        StringBuilder seen22 = new StringBuilder();
+        zombie.debug.DebugLog.getInstance().setStdOut(new java.io.OutputStream() {
+            @Override
+            public void write(int b) {
+                write(new byte[]{(byte) b}, 0, 1);
+            }
+
+            @Override
+            public void write(byte[] b, int off, int len) {
+                seen22.append(new String(b, off, len, java.nio.charset.StandardCharsets.UTF_8));
+                if (seen22.indexOf(" BIG ") >= 0) {
+                    throw new OutOfMemoryError("<test> oom at BIG");
+                }
+            }
+        });
+        ab22 = MdcFluidDrySkip.aborted;
+        t22 = null;
+        try {
+            MdcFluidDrySkip.entities(b13);
+        } catch (Throwable e) {
+            t22 = e;
+        }
+        recordLog(lines);
+        check("P22 BIG 行寫記錄拋 OutOfMemoryError → 照常外拋（" + t22 + "）；拋出時已停止記錄、S 已清、待重建、退避 " + MdcFluidDrySkip.BACKOFF_ROUNDS + " 輪",
+                t22 instanceof OutOfMemoryError && !MdcFluidDrySkip.recording && MdcFluidDrySkip.S.isEmpty() && MdcFluidDrySkip.needRebuild
+                        && MdcFluidDrySkip.backoff == MdcFluidDrySkip.BACKOFF_ROUNDS && !MdcFluidDrySkip.disabled);
+        r22 = round(b13);
+        check("P22 記錄拋出時還沒開始計時 → 下一輪不誤計 aborted（" + MdcFluidDrySkip.aborted + "）、照常交原陣列",
+                MdcFluidDrySkip.aborted == ab22 && r22 == b13.getEntities());
     }
 
-    /** 讀取可指定失敗幾次的流體清單：模擬清單在另一個執行緒被縮短（size 是舊值、get 越界）。 */
+    /** 讀取可指定失敗幾次的流體清單：模擬清單在另一個執行緒被縮短（size 是舊值、get 越界）；{@code error} 時改拋 OutOfMemoryError。 */
     static final class Flaky extends ArrayList<FluidInstance> {
         private static final long serialVersionUID = 1L;
         int failNext;
+        boolean error;
 
         Flaky(ArrayList<FluidInstance> src) {
             super(src);
@@ -1531,6 +1607,9 @@ public final class MdcFluidDrySkipTest {
         public FluidInstance get(int index) {
             if (failNext > 0) {
                 failNext--;
+                if (error) {
+                    throw new OutOfMemoryError("<test> oom while sampling");
+                }
                 throw new IndexOutOfBoundsException("<test> list shrank under the reader");
             }
             return super.get(index);

@@ -293,19 +293,23 @@ public final class MdcFluidDrySkip {
         if (active < 0 || active * 2 > n) {
             bigRounds++;
             backoff = BACKOFF_ROUNDS;
+            // 先把旗標轉成「回原陣列、等重建」：之後取樣、組字串或記錄拋 Error 外拋，退避結束仍會清 S 全掃重建
+            recording = false;
+            needRebuild = true;
+            OUT.clear();
             String big = null;
             if (bigLogged < BIG_LOG_MAX) {
-                // 冷路徑：fullRound 清 S 之前留下「S 裡是誰」（重找過多時 S 只 prune 了一部分，active 改報 S 的件數）
+                // 冷路徑：清 S 之前留下「S 裡是誰」（重找過多時 S 只 prune 了一部分，active 改報 S 的件數）
                 bigLogged++;
                 big = "BIG active=" + (active < 0 ? S.size() : active) + " bucket=" + n + " cause=" + (active < 0 ? "reloc" : "half")
                         + composition(" dirty=", " petrol=", " top=");
             }
-            // 先把狀態轉成「回原陣列、等重建」再記錄：記錄鏈拋 Error 外拋時不留下半套狀態
-            ImmutableArray<GameEntity> out = fullRound(all, false, DRY);
+            clearS();
             if (big != null) {
+                // 開始計時之前記錄：寫記錄的時間不算進迴圈耗時；記錄鏈拋 Error 外拋時 t0 仍是 0，下一輪不誤計 aborted
                 log(big);
             }
-            return out;
+            return begin(all, DRY);
         }
         shortRounds++;
         activeSum += active;
@@ -687,6 +691,8 @@ public final class MdcFluidDrySkip {
     }
 
     private static void beat() {
+        // 先取樣：取樣失敗會加 anomalies，同一行就要印出加過的值
+        String comp = composition(" sDirty=", " sPetrol=", " sTop=");
         String line = "beat mode=" + modeName() + " rounds=" + rounds + " dry=" + dry + " rain=" + rain + " short=" + shortRounds
                 + " bucketAvg=" + avg(bucketSum, rounds) + " activeAvg=" + avg(activeSum, shortRounds) + " activeMax=" + activeMax
                 + " skippedAvg=" + avg(skippedSum, shortRounds) + " loopUsAvg=" + us(LOOP_NS[SHORT], LOOPS[SHORT]) + "/"
@@ -695,7 +701,7 @@ public final class MdcFluidDrySkip {
                 + " mismatches=" + mismatches + " touches=" + touches + " compAdds=" + compAdds + " bucketAdds=" + bucketAdds
                 + " loopAdds=" + loopAdds + " cuts=" + cuts + " relocs=" + relocs + " offThread=" + offThreadRounds + " aborted=" + aborted
                 + " disabled=" + (disabled ? disabledReason : "no") + " reflect=" + (Fields.OK ? "ok" : "n/a") + " anomalies=" + anomalies
-                + composition(" sDirty=", " sPetrol=", " sTop=");
+                + comp;
         clearWindow();
         lastLine = line;
         log(line);
