@@ -7594,6 +7594,29 @@ public final class SmokeCheck {
     }
 
     /**
+     * W77 占用格：42.22.2 原版本體（去 debug 的 methodText SHA-256）。helper 照 parse 的參數順序取 ISBuildIsoEntity:new 的
+     * objectInfo、nSprite（客戶端的 write 送出同一份），照 getFace／GetFaceIdForString 的 face 索引、getTileInfo 的 [z][x][y]
+     * 與 FaceInfo 建構子的格陣列大小算最近占用格。變紅＝重驗 helper 的 face 取法（Lua 端 new 的參數順序、getFace、
+     * getOccupiedTiles 不在 jar 裡，遊戲更新 SOP 另外對）。
+     */
+    static final String[][] BUILD_FOOTPRINT_LOCKED = {
+            {"zombie/core/BuildAction", "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                    "6435fce3a03b5f1c5226ca04081ac51a5cc978f2247174657e5b32e8c59f6133"},
+            {"zombie/core/BuildAction", "write", "(Lzombie/core/network/ByteBufferWriter;)V",
+                    "8e41416f9c8f787971c5cdbdd15a74b1d7154667ea048f080d552ec83c239f6e"},
+            {"zombie/entity/components/spriteconfig/SpriteConfigManager$ObjectInfo", "getFace",
+                    "(I)Lzombie/entity/components/spriteconfig/SpriteConfigManager$FaceInfo;",
+                    "6aa4ac450b09a00b40d1fc4cc158acabb36f6ac007f50e2c2ebab9e4b2f06b4c"},
+            {"zombie/entity/components/spriteconfig/SpriteConfigManager", "GetFaceIdForString", "(Ljava/lang/String;)I",
+                    "b4524b03f8c0aac22c421491a08b37748cfa81acec1cde65071c766be4acb40f"},
+            {"zombie/entity/components/spriteconfig/SpriteConfigManager$FaceInfo", "getTileInfo",
+                    "(III)Lzombie/entity/components/spriteconfig/SpriteConfigManager$TileInfo;",
+                    "a863d23b4987fc98ed916489b34b0c0284baeb2df7b54090fc4b27c6de136aa6"},
+            {"zombie/entity/components/spriteconfig/SpriteConfigManager$FaceInfo", "<init>", "(Ljava/lang/String;III)V",
+                    "96ca845b6a97097e95c2bed89be5b3f1f76c8a44a6c9f11d9034dae7fde1bb72"},
+    };
+
+    /**
      * W76、W77、W79 伺服器端請求驗證（docs/patches.md 2cl、2cn）：掛點語境與上游指紋（任一項變了＝重驗或重評撤刀）、
      * 同形手術、helper 契約；W78（2cm）42.22.2 官方已修而退役，這裡釘退役依據。
      */
@@ -7639,6 +7662,7 @@ public final class SmokeCheck {
         failed += check("W76/W77 helper 契約：protectedCall 委派原呼叫恰 2 處（無 parse 上下文＋檢查通過），catch 只有 RuntimeException",
                 countExactCalls(gCall, Opcodes.INVOKEVIRTUAL, luaCaller, "protectedCall", pcDesc) == 2
                 && gCall.tryCatchBlocks.stream().allMatch(t -> "java/lang/RuntimeException".equals(t.type)));
+        failed += shaLocks(jar, "W77", BUILD_FOOTPRINT_LOCKED);
 
         // W78 退役依據（2026-11-10，42.22.2 官方已修）：原版 processServer 的 Request 分支在 action 不是 null 之後，
         // 比 action.rawget("character") 與 player.getPlayer()，不同（含 nil）就跳到與 action==null 同一個 Reject 分支，
@@ -10374,7 +10398,10 @@ public final class SmokeCheck {
             if (cn == null) {
                 cn = new ClassNode();
                 try (java.util.jar.JarFile jf = new java.util.jar.JarFile(jar.toFile())) {
-                    new ClassReader(jf.getInputStream(jf.getJarEntry(lock[0] + ".class")).readAllBytes()).accept(cn, ClassReader.SKIP_DEBUG);
+                    java.util.jar.JarEntry entry = jf.getJarEntry(lock[0] + ".class");
+                    if (entry != null) {   // class 不見：留空的 ClassNode，下面照 missing 記紅，不讓 NPE 中斷整個 SmokeCheck
+                        new ClassReader(jf.getInputStream(entry).readAllBytes()).accept(cn, ClassReader.SKIP_DEBUG);
+                    }
                 }
                 cache.put(lock[0], cn);
             }

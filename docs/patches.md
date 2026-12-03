@@ -4678,7 +4678,7 @@ console（前 20 次延後與之後每 1000 次各一行附來源；首次生效
 
 **檢查**：
 - **W76 類別**：請求指名的全域類別表，沿 metatable 鏈（最多 16 層）必須找得到全域 `ISBuildingObject`；`ISBuildingObject` 本身、找不到的全域、鏈上有循環的都拒絕。不寫死名單：原版所有建造類別（舊式 `ISWoodenWall` 等與 B42 的 `ISBuildIsoEntity`）都是 `ISBuildingObject:derive(...)`，原版唯一的二層 derive `ISAnimalPickMateCursor` 也通過；MOD 的建造類別只要也 derive 就能過。
-- **W77 距離**：建造位置與 owner 的位置每軸差 ≤ 8 格、樓層差 ≤ 1.5；座標不是有限數一律拒絕。原版游標的 z 就是玩家所在樓層，`tryBuild` 先走到旁邊才送出；合法最遠是 4 格寬雙門、雙柵欄門的原點格（約 5.1 格），8 格是加上伺服器端位置落後的餘量，1.5 是爬梯時玩家 z 是小數。role 有 `UseBuildCheat` 的管理員不限（作弊建造跳過走路；管理面板的建造作弊鈕只改客戶端旗標，所以看伺服器端的 role，不看 `isBuildCheat()`）。
+- **W77 距離**：建造原點與 owner 的位置每軸差 ≤ 8 格、樓層差 ≤ 1.5；座標不是有限數也拒絕（段尾的管理員豁免除外）。原版游標的 z 就是玩家所在樓層，`tryBuild` 先走到旁邊才送出；單格與舊式建造合法最遠是 4 格寬雙門、雙柵欄門的原點格（約 5.1 格），8 格是加上伺服器端位置落後的餘量，1.5 是爬梯時玩家 z 是小數。原點不過時，B42 建造選單的多格物件（原版 `ISBuildIsoEntity` 本體）改看伺服器會建的那一面：物件會占用的格子（有 sprite 或擋路的格，和原版 `getOccupiedTiles` 同一個判準）有任一格在玩家每軸 8 格內就放行，因為原版 `walkTo` 是走到任一占用格旁邊（挨著約 2.1 格）。占用格照引擎實際建的格算：原點先取整（`getGridSquare` 的做法）再加格位，所以封包帶小數原點也多拿不到距離。哪一面照原版 `getFace`：從請求帶的 `nSprite`（1–4）開始，那一面沒有就轉下一面。樓層只比原點。只量原點的情況：舊式建造、`ISBuildIsoEntity` 的子類（建構參數順序不可知）、`nSprite` 不是恰為 1–4 的數字、建造物沒有任何一面、那一面只有一格（單格物件照舊）；算占用格時拋例外也只量原點並計 anomalies，不會因此放行。所以原點最遠可到 8＋（長度−1）格（原版最長 4 格，MOD 的 14 格大門約 21 格），但物件最近的一格離玩家每軸仍 ≤ 8。role 有 `UseBuildCheat` 的管理員不限（作弊建造跳過走路；管理面板的建造作弊鈕只改客戶端旗標，所以看伺服器端的 role，不看 `isBuildCheat()`）。
 
 **合法來源調查**：正式服 2026-10-25 的 MOD 清單裡，本機有副本的 MOD 都沒有自己送建造請求或另做不經 `ISBuildingObject` 的建造類別；Neat_Building、TheShortcut 走原版 `ISBuildIsoEntity`，AreaTasks 要求玩家站在該格，SMB_steps 梯子站位距離小於 1、z 是小數。
 
@@ -4688,12 +4688,14 @@ console（第一次建造請求一行首次生效；拒絕時每 10 秒最多 20
 
 ```text
 [MinidoracatJavaPatch][BuildActionGuard] 首次生效 typeCheck=on rangeCheck=on maxRange=8.0 maxDz=1.5（…）.
-[MinidoracatJavaPatch][BuildActionGuard] refused reason=<type|range> type=<請求的類別名> object=<建造物名|?> sprite=<sprite 名> owner=<onlineID>:<名稱> at=<x>,<y>,<z> target=<x>,<y>,<z> typeRefused=<n> rangeRefused=<n> suppressed=<n> anomalies=<n>.
+[MinidoracatJavaPatch][BuildActionGuard] refused reason=<type|range> type=<請求的類別名> object=<建造物名|?> sprite=<sprite 名> owner=<onlineID>:<名稱> at=<x>,<y>,<z> target=<x>,<y>,<z> footprint=<面>:<寬>x<高>x<層>|-|error typeRefused=<n> rangeRefused=<n> footprintOk=<n> suppressed=<n> anomalies=<n>.
 ```
 
 `object=` 是建構參數裡第一個建造物定義（B42 建造選單的實體）的名字，由伺服器以請求帶的名字查腳本表還原，舊式建造沒有、印 `?`；`sprite=` 是請求帶的 sprite 名。兩欄都把控制字元、空白（含不換行空白）、Unicode 格式字元（雙向顯示控制、零寬字元）、落單的代理碼元與欄位分隔符換成 `_`，只保留前 64 字（以 Unicode 碼點計），超過的截掉並接 `...`。
 
-**驗收**：上線後正常建造（舊式木牆、B42 建造選單、多格家具、雙門、樓梯、梯子上）照常完成、沒有 `refused` 行；有 `refused` 行時以 `type=`、`object=`、`sprite=`、`at=`、`target=` 判斷是誤擋還是異常請求。
+`footprint=` 是伺服器會建的那一面與大小（例：`n:11x1x1`；單格物件印 `n:1x1x1`，但照舊只量原點）；`-` 表示只量原點（舊式建造、子類、建造物在伺服器腳本表查不到、`nSprite` 不是 1–4、沒有任何一面），`error` 表示取那一面或逐格讀的時候拋例外。`footprintOk=` 是原點超過 8 格、靠占用格放行的累計次數。
+
+**驗收**：上線後正常建造（舊式木牆、B42 建造選單、多格家具、雙門、樓梯、梯子上，以及從 MOD 的長條大門遠端那頭建造）照常完成、沒有 `refused` 行；有 `refused` 行時以 `type=`、`object=`、`sprite=`、`at=`、`target=`、`footprint=` 判斷是誤擋還是異常請求。
 
 **kill switch**：`-Dmdc.buildTypeCheck=0|off`（W76）、`-Dmdc.buildRangeCheck=0|off`（W77），各自獨立，需重啟。
 
@@ -4701,12 +4703,16 @@ console（第一次建造請求一行首次生效；拒絕時每 10 秒最多 20
 
 **守門與驗證**：
 - SmokeCheck：上游指紋——`parse` 恰 1 個 `protectedCall` 且在 `getFunctionObject` 之後、之後 `getFirst()==null` 時 `item=null`，x/y/z/`objectType` 欄位存在，`isValid` 的全 jar 呼叫點數仍為 0；手術後頭部 `aload_0; beginParse`、唯一 `protectedCall` 同形改道，其餘指令與 frames 不變，`BuildAction` 其餘方法不變；helper 委派原呼叫恰 2 處、catch 只有 `RuntimeException`。
+- W77 占用格另以 SHA 鎖住原版本體（各配負對照）：`BuildAction.parse`／`write`（參數順序）、`SpriteConfigManager$ObjectInfo.getFace(I)`、`SpriteConfigManager.GetFaceIdForString`（face 索引）、`SpriteConfigManager$FaceInfo.getTileInfo` 與建構子（格陣列）。Lua 端 `ISBuildIsoEntity:new` 的參數順序、`getFace`、`getOccupiedTiles` 不在 jar 裡，遊戲更新時另外對。
 - `MdcBuildActionGuardTest`（`build.ps1` [9zs/10]，both、type-off、range-off 三個 JVM，自驗 argv 與實際開關相符）：走 dist 內手術後的真 `BuildAction.parse`＋真 wire（Action 標頭、座標、sprite、`PZNetKahluaTableImpl.save` 的類別與參數表），Lua 環境換成最小替身（`LuaManager.env` 放原版 derive 形狀的類別表，`LuaManager.caller` 計次）。照常建造：原版類別相鄰格、二層 derive、雙門原點格、每軸差恰 8 格、樓層差 1、`UseBuildCheat` 管理員遠距；拒絕（不呼叫建構子、`item=null`、計數與 log）：非建造類別、`ISBuildingObject` 本身、metatable 循環、找不到的類別、單軸 9 格（兩軸各一）、遠處、樓層差 2、NaN；拒絕後跑原版 `processServer`，恰送 1 包 Reject 給送封包的人；off 組態照原版呼叫建構子。
 - 同一個測試另驗拒絕行的兩個新欄位：帶 `ObjectInfo` 的遠距請求印出 `object=<名字>`（37 字不截）；sprite 帶換行、欄位分隔符、雙向顯示控制字元、不換行空白、補充平面格式字元且超過 64 字時，清洗後保留前 64 字再接 `...`，log 沒有多出一行。`MdcTimedActionProbeTest` 另驗截斷不拆開代理對、落單的代理碼元換成一個 `_`。
+- 同一個測試另驗占用格（夾具照原版載入腳本的順序呼叫 `CreateFace`、`CreateTile`／`CreateEmpty`、`ensureTileInfos`，請求帶 `ISBuildIsoEntity:new` 形狀的參數）。照常建造：11 格大門朝北、原點 x 差 10.5；14 格原點差 13.5；朝西、原點 y 差 10.5；只有南、東兩面的物件朝南（`nSprite=4`，往 x 排）與朝東（`nSprite=3`，往 y 排）各一；玩家站在格線上時最遠一格恰 8 格；`nSprite=1` 但只有北面時轉到北；最後一格是擋路的空格。原點在 8 格內與管理員豁免不算占用格放行。拒絕：最近一格 8.5 格；原點帶小數 82.5（取整到 82 後最近一格 8.5）；`nSprite=3` 轉到西面；朝南、朝東各把原點放在另一軸（每格都差 10.5）；x 在範圍內但每格 y 都差 10.5；原點在玩家 +x 側；近端 5 格有 sprite、其餘是不擋路的空格；樓層差 2；`nSprite` 為 5、1.5、整數型別或缺少；子類與舊式類別帶同樣參數；沒有任何一面；單格物件原點帶小數、x 差 8.3（取整後 7.5 也不放寬）；`faces` 拋例外與逐格時拋例外（anomalies 恰 +2）；NaN。另驗 `footprint=` 的三種值（`error` 含取那一面與逐格兩種）、南面與東面的名字，以及 `footprintOk=`。
 
 **退場**：官方在伺服器端驗證建造類別與位置時撤刀。
 
 **2026-11-10 42.22.2 對版**：`BuildAction.parse` 只有兩處 `playerId`→`player`（`ConnectionPlayer`）的欄位讀取改型別，唯一 `protectedCall` 仍在 javap offset 221、之後 `getFirst()==null` 時 `item=null`，`isValid` 全 jar 仍沒有呼叫者，保留（命中 2/2）。伺服器只從送出的連線解析玩家，W77 比的 owner 位置一定是送封包的人自己。`BuildActionPacket` 新增 `shouldInstantiate()=true`（每包新建物件），`beginParse` 綁定照舊。`MdcBuildActionGuardTest` 的 wire 改送 index 0、parse 時帶擁有該玩家的連線；both／type-off／range-off 綠。
+
+**2026-12-03 改量最近占用格**：正式服 11-26～12-03 的 133 行 `refused reason=range` 全是同一個 MOD 的 11 格、14 格大門。玩家照原版 `walkTo` 走到大門另一頭的格子旁邊建造，原點單軸 8.3–12.5 格而被擋。改成原點不過時看最近占用格（見上方「W77 距離」）；單格建造、舊式建造與樓層判定不變。SmokeCheck 加上述 SHA 鎖，`MdcBuildActionGuardTest` 加占用格案例；both／type-off／range-off 綠。審查修正：占用格的位置改用取整後的原點（原本用封包的小數原點，最遠一格可多算不到 1 格）、只看水平多格的面、逐格時拋例外也印 `footprint=error`，補南、東兩面與 y 軸的案例；SmokeCheck 的 SHA 鎖遇到整個 class 不見時記紅項，不再中斷。實機 E2E（同一個 MOD 的滑門，玩家離原點 x 差 8.5）：修正前的 agent 伺服器印 `refused reason=range`、建造失敗；修正後的建置照常建好，沒有拒絕行。
 
 ---
 
