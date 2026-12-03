@@ -5703,7 +5703,7 @@ ERROR: General > GameWindow.frameStep> Exception thrown
 
 **保留鍵**：`-Dmdc.itemModDataKeys`（逗號分隔；預設值在 `MdcItemModDataGuard`）。不在清單裡的鍵不受影響。
 
-**手術**：`SyncItemFieldsPacket.processServer` 頭部 `MdcItemModDataGuard.begin(packet, connection)`（HeadCall slots 0、2；新 ClassPatch，命中 1），原版指令一條都不改。helper 判不出物品（例外）時把封包的 modData 設成 null：這一包的 modData 整份不套用、伺服器那份不動，其他欄位照常，並記一行 `dropped`；`LinkageError` 以外的 `Error` 照常外拋。
+**手術**：`SyncItemFieldsPacket.processServer` 頭部 `MdcItemModDataGuard.begin(packet, connection)`（HeadCall slots 0、2；新 ClassPatch，命中 1），原版指令一條都不改。W112 起這個頭部改呼叫 `MdcItemStatsGuard.fieldsBegin`，它的第一個呼叫就是 `begin`，`parse` 也由 W112 掛鉤（見 [2dt](#2dt)）。helper 判不出物品（例外）時把封包的 modData 設成 null：這一包的 modData 整份不套用、伺服器那份不動，其他欄位照常，並記一行 `dropped`；`LinkageError` 以外的 `Error` 照常外拋。
 
 console（`kept`、`dropped` 合計每 10 秒最多 20 行）：
 
@@ -6097,6 +6097,57 @@ BIG 行：每次啟動前 3 次過半或重找過多（`cause=half`／`reloc`）
 **部署**：manifest 新增 4 個 helper class（`zombie/entity/MdcFluidDrySkip.class`、`MdcFluidDrySkip$Fields.class`、`MdcFluidDrySkip$Listener.class`、`MdcFluidDrySkip$View.class`）與 1 個 patched class（`zombie/entity/components/fluids/FluidContainer.class`），`FluidContainerUpdateSystem.class`、`GameEntity.class` 換新。只進伺服器包。
 
 **退場**：`-Dmdc.fluidDrySkip=off` 即回原版。撤刀步驟：刪 `FluidContainer` ClassPatch 與 `addComponent` 的 `HeadCall onAddComponent`；`updateSimulation` 的改道目標改回 `MdcAnimalProbes.fluidEntities`、刪三個 `TailCall afterLoop`、`expectedHits` 4 → 1；`build.ps1` helper 清單刪 `MdcFluidDrySkip` 的 4 個 class、刪 [9zzr/10] 步驟；SmokeCheck 刪 W111 段落與 `FLUID_DRY_SKIP_LOCKED`，W95 的手術後檢查改回只比改道。SmokeCheck 普查或 SHA 鎖變紅時先重新核對有沒有新的 mutator，不改斷言讓它變綠。
+
+---
+
+<a id="2dt"></a>
+## 2dt. 物品數值同步驗證（W112，server，預設 on）
+
+強化伺服器端 `ItemStats`、`SyncItemFields`、`SyncItemActivated` 三個封包的驗證：客戶端送來、會讓物品變好的數值，伺服器不採用。缺口細節不在公開文件描述。
+
+**檢查**：在原版套用之前，把封包欄位改成伺服器保留的值；原版的套用與轉發照跑，轉發給其他客戶端的就是伺服器保留的值。
+- 送出者身上的物品（背包與背包裡的袋子）：耐久、頭部耐久、電量、液體量只收比伺服器低的值；電量或液體量是負數或非數值時留伺服器的。液體的容量與成分留伺服器的，量變少時照客戶端的量調整。`ItemStats` 的電量照送出端的編碼還原成格數再比較，所以 on 時伺服器跟得上客戶端的電量，不會像原版那樣每次同步少一格。
+- 其他容器裡的物品（世界物件、車、地上、屍體）：上面這些數值一律留伺服器的。
+- 修理次數只有伺服器的修理會改，一律留伺服器的。
+- `ItemStats` 的食物欄位不套用、也不轉發，名稱照原版套用（食物改名靠這一包寫回不帶新鮮度字樣的名稱）；溫度、潮濕留伺服器的；液體段不套用、也不轉發（不拿封包裡的容器當套用來源），伺服器那份只照第一條調量。
+- `SyncItemFields` 帶的電量原版不套用、只轉發；轉發的值改成伺服器的。
+- `SyncItemActivated` 帶的電量比伺服器高或小於 0 時，留伺服器的。
+- 切開關時，送出者看到的電量會被拉到伺服器的值。伺服器自己也在扣電，兩邊最多差一個扣電週期，不累積。
+- 名稱、收藏、開關狀態、掛載位置等其他欄位照原版；有 `EditItem` 權限的連線照原版。
+- 和伺服器只差 1 的值照樣不採用，只計數、不記行：多半是伺服器剛扣過、客戶端的舊值還在路上。電量差 2 以內也只計數（原版換算與伺服器自己扣電的落差）。溫度、潮濕與 `SyncItemFields` 轉發的電量不同時只計數。
+
+**手術**（4 個新命中點：3 個頭部插入，加上 `parse` 裡 1 處 `FluidContainer.load` 同形改道；其餘原版指令不改）：
+- `ItemStatsPacket.processServer` 頭部 `MdcItemStatsGuard.statsBegin(packet, connection)`（HeadCall slots 0、2；新 ClassPatch）。
+- `SyncItemActivatedPacket.processServer` 頭部 `activatedBegin`（同上；新 ClassPatch）。
+- `SyncItemFieldsPacket.processServer` 頭部改呼叫 `fieldsBegin`（沿用 W102 的 ClassPatch 與命中點）：第一個呼叫就是 W102 的 `MdcItemModDataGuard.begin`，之後才處理數值。
+- `SyncItemFieldsPacket.parse` 頭部 `parseBegin`（記下這一包與連線），唯一的 `FluidContainer.load` 同形改道 `fluidLoad`：先把客戶端的液體容器讀進暫存容器（讀掉同樣的位元組，格式錯照原版外拋），on 時伺服器那份只在送出者身上、量變少時調整量。observe、off 與 `EditItem` 連線照原版整份載入；沒經過 `parseBegin` 時當成別人的容器。
+
+helper 出例外時（on）把這一包的耐久、電量、溫度與潮濕改成伺服器的值，原版的液體與食物段不套用（已經採用的隨身液體減量照樣保留），記 `anomaly`；`LinkageError` 以外的 `Error` 照常外拋。
+
+console（`kept`／`logged`、`anomaly` 合計每 10 秒最多 20 行；observe 的動詞是 `logged`）：
+
+```text
+[MinidoracatJavaPatch][ItemStatsGuard] 首次生效 mode=on reflect=ok.
+[MinidoracatJavaPatch][ItemStatsGuard] kept via=<stats|fields|fluid|activated> where=<own|world> item=<物品類型>#<id> <欄位>=<客戶端>><伺服器> … connectionPlayers=<…> refused=<n> quiet=<n> suppressed=<n> anomalies=<n>.
+[MinidoracatJavaPatch][ItemStatsGuard] anomaly via=<…> reason=<例外類別> suppressed=<n> anomalies=<n>.
+```
+
+`kept` 行不一定是惡意：客戶端的值比伺服器舊時（伺服器剛改過、客戶端還沒收到）也會記。
+
+**kill switch**：`-Dmdc.itemStatsGuard=0|off` 照原版，`observe` 只記不改，需重啟。W102 有自己的開關（`-Dmdc.itemModDataGuard`），兩刀互不影響。
+
+**守門與驗證**：
+- SmokeCheck：上游指紋——`ItemStats.processServer` 恰呼叫 `applyItemStats` 1 次、在轉發之前；`SyncItemFields.parse` 恰 1 處 `FluidContainer.load`；`SyncItemActivated.processServer` 恰讀 `uses` 1 次、交給 `setCurrentUses`。18 個原版方法本體 SHA 鎖：`applyItemStats`，`ItemStatsPacket` 的 `processServer`、`parse`、`write`、`setData`，`SyncItemFields` 的 `processServer`、`parse`，`SyncItemActivated.processServer`，`FluidContainer` 的 `load`、`adjustAmount`、`copyFluidsFrom`、`setCapacity`，`DrainableComboItem` 的 `getMaxUses`、`getUseDelta`、`setCurrentUses`、`getCurrentUsesFloat`，`InventoryItem.setCurrentUses`，`ContainerID.findObject`。手術後四個掛點的形狀，其餘指令、frames 與其餘方法不變。helper 的 catch 只有 `RuntimeException`／`LinkageError`／`ReflectiveOperationException`，每個 `DebugLog.log` 都在含前兩者的 try 內，`fieldsBegin` 的第一個呼叫是 W102 的 `begin`、不在 try 內（配三個負對照：catch 放寬成 `Throwable`、`announce` 的 catch 收窄成只有 `RuntimeException`、拿掉 `announce` 的 try）。
+- `ItemStatsGuardTest`（`build.ps1` [9zzs/10]，on、observe、off、W102 關掉、jar 原版、logthrow 六個 JVM，自驗 argv）：走真 `processServer` 與它呼叫的真套用程式，物品用真的 `DrainableComboItem`、`Food` 與 `FluidContainer`。
+  - on：送出者身上（含背包裡的袋子）的耐久、電量、液體量變好的不採用，變差的各模式都採用（負耐久轉發成 0）；電量照送出端的編碼還原（原版換算少一格作對照），非數值與不到半格的負數不當成用完，真的 0 照收；修理次數變高也不採用；食物改名照收、伺服器存的是乾淨名稱；差 1 照擋、只計數；別人的容器變差也不採用；`EditItem` 照原版。
+  - 液體換成別種、封包裡的容器標成鎖定（別人的容器與自己身上各一）、伺服器容器不能加液（on 量不變）、伺服器物品沒有液體元件（on 不套用液體段、不外拋）；溫度與潮濕留伺服器的；helper 中途出例外時退回伺服器的值；同一包帶 W102 保留鍵時兩刀都生效；`SyncItemFields` 轉發的電量是伺服器的；`parse` 改道讀完的位置與原版 `load` 相同，沒經過 `parseBegin` 時當成別人的容器。
+  - `ItemStats` 回寫的電量經原版換算後恰好是要留的值（maxUses 1、2、3、7、10、20、100、142、166、1000、10000、99999、100000 的每一格；2^23、2^24 以上 float 表示不了每一格，只要求不多給）；`SyncItemActivated` 的電量變高或負數 on 不採用。
+  - observe 結果同原版、記 `logged`；off 與 jar 原版照原版（負對照）。logthrow：日誌拋例外時保護照做、原版照常跑完，`OutOfMemoryError` 照常外拋。
+- 實機 E2E（2026-12-03，9950X3D，42.22.2 專用伺服器以 agent jar `05c5daed` 開服，一般權限的客戶端；情境不公開；帶 agent 的各輪都是 `[mdc-agent] ARMED: 92 patched classes`、零連結錯誤）：on（`w112-on2-1203g`，兩個客戶端）`RESULT PASS`（17 項）——客戶端改好的物品數值伺服器都留原值，console 有首次生效行與 6 行 `kept`；正常遊玩照常：手持手電筒扣電時伺服器跟著扣、兩邊差不超過 1，切開關時送出者被拉回 1 格（原版 0 格），槍械耗損、澆水扣水、食物改名、設為最愛照常同步，伺服器存的食物名稱不帶新鮮度字樣；另一個客戶端看到的物品沒有變好。原版對照（`w112-van2-1203g`，伺服器不帶 agent）`RESULT PASS`（17 項）。observe（`w112-obs-1203f`）與有 `EditItem` 的帳號（`w112-adm-1203f`）`RESULT PASS`（16 項），結果與原版相同；observe 記 `logged` 行、零 `kept`，`EditItem` 零 `kept`。off 用前一版 jar（`w112-off-1203d`）`RESULT PASS`。
+
+**部署**：manifest 新增 `zombie/network/packets/MdcItemStatsGuard.class` 與兩個 patched class（`zombie/network/packets/ItemStatsPacket.class`、`zombie/network/packets/SyncItemActivatedPacket.class`），`SyncItemFieldsPacket.class` 換新（92 個 patched class、285 個命中點、120 個 helper）。只進伺服器包。
+
+**退場**：官方在伺服器端驗證這三個封包帶的物品數值，或 SmokeCheck 的上游指紋／SHA 鎖轉紅時重估。撤刀步驟：刪 `ItemStatsPacket`、`SyncItemActivatedPacket` 兩個 ClassPatch；`SyncItemFieldsPacket` 的 HeadCall 改回 `MdcItemModDataGuard.begin`，刪 `parse` 的 HeadCall 與改道；`build.ps1` helper 清單刪 `MdcItemStatsGuard`、刪 [9zzs/10]；SmokeCheck 刪 W112 段與 `ITEM_STATS_LOCKED`，W102 檢查的頭部改回 `begin`。
 
 ---
 

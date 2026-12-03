@@ -166,6 +166,7 @@ $helperEntries = @(
     'zombie/mdc/ZombieReuseOwner.class',
     'zombie/network/packets/MdcLightSettingsGuard.class',
     'zombie/network/packets/MdcItemModDataGuard.class',
+    'zombie/network/packets/MdcItemStatsGuard.class',
     'zombie/network/packets/MdcWornItemGuard.class',
     'zombie/core/MdcTransactionExtraGuard.class',
     'zombie/mdc/PlayerLosFilter.class',
@@ -1109,6 +1110,21 @@ java -Xverify:all "-Dmdc.fluidDrySkip=off" -cp $dsCp zombie.entity.MdcFluidDrySk
 Assert-Ok "MdcFluidDrySkipTest（off，kill switch）"
 java -Xverify:all "-Dmdc.fluidDrySkip=on" -cp $dsCp zombie.entity.MdcFluidDrySkipTest logthrow
 Assert-Ok "MdcFluidDrySkipTest（logthrow，日誌拋例外不外拋、Error 外拋）"
+
+Write-Host "[9zzs/10] 物品數值同步驗證（W112）：真 processServer／parse 改道；自己身上的物品耐久、電量、液體只收變差（電池回寫的 usedDelta 經原版換算恰好是要留的值、液體變少只調量不換成分）、修理次數一律留伺服器的，別的容器一律留伺服器的值，食物欄位（名稱照原版）、溫度、潮濕留伺服器的、轉發不帶食物段，SyncItemFields 轉發的 uses 是伺服器的，EditItem 照原版；差 1 只計數；W102 同包照擋；observe 只記、off 與 jar 原版照收（負對照）、W102 關掉時這刀照擋；logthrow：日誌拋例外時保護照做、Error 照常外拋..."
+$isgCp = "$R\work\out;$R\dist\java;$TJ"
+java -Xverify:all -cp $isgCp zombie.network.packets.ItemStatsGuardTest on
+Assert-Ok "ItemStatsGuardTest（on，出貨組態）"
+java -Xverify:all "-Dmdc.itemStatsGuard=observe" -cp $isgCp zombie.network.packets.ItemStatsGuardTest observe
+Assert-Ok "ItemStatsGuardTest（observe，只記不改）"
+java -Xverify:all "-Dmdc.itemStatsGuard=off" -cp $isgCp zombie.network.packets.ItemStatsGuardTest off
+Assert-Ok "ItemStatsGuardTest（off，kill switch；W102 照擋）"
+java -Xverify:all "-Dmdc.itemModDataGuard=off" -cp $isgCp zombie.network.packets.ItemStatsGuardTest w102off
+Assert-Ok "ItemStatsGuardTest（w102off，W102 關掉時這刀照擋）"
+java -Xverify:all -cp "$R\work\out;$TJ" zombie.network.packets.ItemStatsGuardTest vanilla
+Assert-Ok "ItemStatsGuardTest（vanilla，jar 原版負對照）"
+java -Xverify:all -cp $isgCp zombie.network.packets.ItemStatsGuardTest logthrow
+Assert-Ok "ItemStatsGuardTest（logthrow on，日誌拋例外時保護照做、Error 照常外拋）"
 
 Write-Host "[10/10] entity removal 尺度 benchmark（時間只報告，不設機器相依閾值）..."
 java -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.FastIdentityArrayRemovalBenchmark

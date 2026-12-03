@@ -32,8 +32,8 @@ public final class MdcItemModDataGuard {
     private static final long WINDOW_NS = 10_000_000_000L;
     private static final int WINDOW_CAP = 20;
 
-    /** {@code containerId} 是 private；找不到時 {@link #begin} 走 fail-closed。 */
-    private static final Field CONTAINER_ID = containerIdField();
+    /** {@code containerId} 是 private；找不到時 {@link #begin} 走 fail-closed。W112 {@code MdcItemStatsGuard} 共用。 */
+    static final Field CONTAINER_ID = containerIdField();
 
     // 封包處理在主迴圈單執行緒；計數與時間窗容忍罕見交錯。
     private static boolean announced;

@@ -1089,16 +1089,47 @@ public final class PatchConfig {
         lightParse.expectedHits = 12;   // begin＋activated＋九個 setter（setBulbItemRaw 兩處）
         patches.add(lightSettings);
 
-        // W102：物品資料同步驗證（docs/patches.md 2dj）。SyncItemFieldsPacket.processServer 頭部 begin(packet, connection)
-        //（slots 0、2）：封包帶 modData 時，把封包那份表裡的保留鍵換成伺服器那件物品的現值（沒有就拿掉），原版 processModData
-        // 與轉發照跑。kill switch -Dmdc.itemModDataGuard=0|off；保留鍵 -Dmdc.itemModDataKeys。
+        // W102：物品資料同步驗證（docs/patches.md 2dj）。SyncItemFieldsPacket.processServer 頭部（slots 0、2）由 W112 的
+        // MdcItemStatsGuard.fieldsBegin 進入，它第一行呼叫 MdcItemModDataGuard.begin：封包帶 modData 時，把封包那份表裡的保留鍵換成
+        // 伺服器那件物品的現值（沒有就拿掉），原版 processModData 與轉發照跑。kill switch -Dmdc.itemModDataGuard=0|off；保留鍵 -Dmdc.itemModDataKeys。
+        // W112：物品數值同步驗證（docs/patches.md 2dt），同一個 ClassPatch。fieldsBegin 夾 condition／headCondition（不高於伺服器）、
+        // haveBeenRepaired（一律伺服器值），別人的容器一律伺服器值；parse 頭部 parseBegin 記下這一包，parse 裡唯一一處 FluidContainer.load
+        // 改道 fluidLoad（先載進暫存容器，伺服器那份只在自己身上且總量變少時調量）。-Dmdc.itemStatsGuard=on|observe|off，預設 on。
+        String itemStatsGuard = "zombie/network/packets/MdcItemStatsGuard";
         Patcher.ClassPatch itemFields = new Patcher.ClassPatch("zombie/network/packets/SyncItemFieldsPacket");
         Patcher.MethodOps itemFieldsServer = itemFields.method("processServer",
                 "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V");
-        itemFieldsServer.headCall = new Patcher.HeadCall("zombie/network/packets/MdcItemModDataGuard", "begin",
+        itemFieldsServer.headCall = new Patcher.HeadCall(itemStatsGuard, "fieldsBegin",
                 "(Lzombie/network/packets/SyncItemFieldsPacket;Lzombie/core/raknet/UdpConnection;)V", new int[]{0, 2});
         itemFieldsServer.expectedHits = 1;
+        Patcher.MethodOps itemFieldsParse = itemFields.method("parse",
+                "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V");
+        itemFieldsParse.headCall = new Patcher.HeadCall(itemStatsGuard, "parseBegin",
+                "(Lzombie/network/packets/SyncItemFieldsPacket;Lzombie/network/IConnection;)V", new int[]{0, 2});
+        itemFieldsParse.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/entity/components/fluids/FluidContainer",
+                "load", "(Ljava/nio/ByteBuffer;I)V", itemStatsGuard, "fluidLoad"));
+        itemFieldsParse.expectedHits = 2;   // parseBegin＋fluidLoad
         patches.add(itemFields);
+
+        // W112：ItemStatsPacket.processServer 頭部 statsBegin(packet, connection)（slots 0、2）：applyItemStats 之前改寫封包欄位——
+        // 耐久與電量（自己身上只收較低的）、液體（容量與成分留伺服器的，自己身上量只收較少的）、食物欄位（isFood=false 整段不套用、
+        // 轉發也不帶；名稱照原版直接套用）、溫度與潮濕（伺服器值）；轉發用同一份封包。
+        Patcher.ClassPatch itemStats = new Patcher.ClassPatch("zombie/network/packets/ItemStatsPacket");
+        Patcher.MethodOps itemStatsServer = itemStats.method("processServer",
+                "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V");
+        itemStatsServer.headCall = new Patcher.HeadCall(itemStatsGuard, "statsBegin",
+                "(Lzombie/network/packets/ItemStatsPacket;Lzombie/core/raknet/UdpConnection;)V", new int[]{0, 2});
+        itemStatsServer.expectedHits = 1;
+        patches.add(itemStats);
+
+        // W112：SyncItemActivatedPacket.processServer 頭部 activatedBegin(packet, connection)（slots 0、2）：uses 只收較低的。
+        Patcher.ClassPatch itemActivated = new Patcher.ClassPatch("zombie/network/packets/SyncItemActivatedPacket");
+        Patcher.MethodOps itemActivatedServer = itemActivated.method("processServer",
+                "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V");
+        itemActivatedServer.headCall = new Patcher.HeadCall(itemStatsGuard, "activatedBegin",
+                "(Lzombie/network/packets/SyncItemActivatedPacket;Lzombie/core/raknet/UdpConnection;)V", new int[]{0, 2});
+        itemActivatedServer.expectedHits = 1;
+        patches.add(itemActivated);
 
         // W103：穿戴同步驗證（docs/patches.md 2dk）。SyncClothingPacket.processServer 頭部 begin(packet, connection)（slots 0、2）：
         // 封包列的穿戴物在伺服器那位玩家的背包裡找不到時記一行（不看穿戴欄；顯示用物品——傷口與繃帶的模型、原版化妝品——只累計，記 bodyModels 行），

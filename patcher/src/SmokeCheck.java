@@ -4158,6 +4158,7 @@ public final class SmokeCheck {
         failed += checkZombieReuseOwner(jar, distJava);
         failed += checkLightSettings(jar, distJava);
         failed += checkItemModDataGuard(jar, distJava);
+        failed += checkItemStatsGuard(jar, distJava);
         failed += checkWornItemGuard(jar, distJava);
         failed += checkTransactionExtraGuard(jar, distJava);
         failed += checkEntityEngineGuard(jar, distJava);
@@ -7872,10 +7873,13 @@ public final class SmokeCheck {
                 && methodText(methodFromJar(jar, pkt, "write", "(Lzombie/core/network/ByteBufferWriter;)V")).contains(modGet));
         failed += shaLocks(jar, "W102", ITEM_MODDATA_LOCKED);
         MethodNode pServer = method(distJava, pkt, "processServer", serverDesc);
-        failed += check("W102 手術後：processServer 頭部 aload_0／aload_2／begin，其餘指令與 frames 不變；SyncItemFieldsPacket 其餘方法不變",
-                headCallSlotsOk(pServer, guard, "begin", beginDesc, 0, 2)
-                && methodText(pServer).equals("    ALOAD 0\n    ALOAD 2\n    INVOKESTATIC " + guard + ".begin " + beginDesc + "\n" + vText)
-                && otherMethodsSame(jar, distJava, pkt, "processServer", serverDesc));
+        String entry = "zombie/network/packets/MdcItemStatsGuard";
+        failed += check("W102 手術後：processServer 頭部 aload_0／aload_2／W112 的 MdcItemStatsGuard.fieldsBegin（它第一行呼叫 begin，見 W112 契約），"
+                        + "其餘指令與 frames 不變；SyncItemFieldsPacket 除 processServer 與 parse（W112）外其餘方法不變",
+                headCallSlotsOk(pServer, entry, "fieldsBegin", beginDesc, 0, 2)
+                && methodText(pServer).equals("    ALOAD 0\n    ALOAD 2\n    INVOKESTATIC " + entry + ".fieldsBegin " + beginDesc + "\n" + vText)
+                && otherMethodsSame(jar, distJava, pkt, "processServer", serverDesc,
+                        "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V"));
         ClassNode g = classNode(distJava, guard);
         String bad = teleportHandlerViolations(g);
         failed += check("W102 helper 契約：catch 只有 RuntimeException／LinkageError／ReflectiveOperationException（沒有 Throwable、Error、catch-all），"
@@ -7894,6 +7898,153 @@ public final class SmokeCheck {
         failed += check("W102 例外型別鎖負對照：report 的 catch 放寬成 Throwable、announce 的 log 拿掉 try 都會紅",
                 mutable && !teleportHandlerViolations(widened).isEmpty() && !teleportHandlerViolations(unguarded).isEmpty());
         return failed;
+    }
+
+    /**
+     * W112：42.22.2 原版本體（去 debug 的 methodText SHA-256）。helper 靠 applyItemStats 的套用語意（condition、usedDelta 的
+     * {@code (int)(getMaxUses()×usedDelta)} 換算、液體 setCapacity＋copyFluidsFrom、isFood 控制食物段、溫度與潮濕）、ItemStats
+     * 的 parse／write 由同一組旗標控制（isFood、isFluidContainer=false 時轉發不帶那一段）、送出端 setData 把電量編成 uses×useDelta
+     *（getCurrentUsesFloat）、SyncItemFields 的 parse（液體 load 的位置）與套用欄位、SyncItemActivated 的套用欄位、ContainerID.findObject
+     * 把 PlayerInventory／InventoryContainer 解析成送出者自己的背包（「自己身上」的依據）、FluidContainer 的 load／adjustAmount／
+     * copyFluidsFrom／setCapacity、getMaxUses、getUseDelta（helper 用它反算送出端的格數）與 setCurrentUses（基底與 DrainableComboItem 的覆寫）。
+     */
+    static final String[][] ITEM_STATS_LOCKED = {
+            {"zombie/network/packets/ItemStatsPacket", "applyItemStats", "(Lzombie/inventory/InventoryItem;)V",
+                    "a1e1903728b3d9101ba954a60d6d1eed9e1183b277e775f75140dc01922ae7e0"},
+            {"zombie/network/packets/ItemStatsPacket", "processServer",
+                    "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V",
+                    "3d72adbb6ef79ab6b3ba711e3de3cd15a3ec9c6bf68b08f6033eab935a818335"},
+            {"zombie/network/packets/ItemStatsPacket", "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                    "7c7ca51b6aa5d450d28bbb562698060716b6cf41eb2bf56e0ab4158c41f427cc"},
+            {"zombie/network/packets/ItemStatsPacket", "write", "(Lzombie/core/network/ByteBufferWriter;)V",
+                    "491bf242bf7e18fa2d44a947fb924be5c3a3b773c0310af5ae480bcca245fe0b"},
+            {"zombie/network/packets/SyncItemFieldsPacket", "processServer",
+                    "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V",
+                    "9836b6f09a387163a24670d11cd37ed410b3c0fc0e00970a17dc0a7709c433a4"},
+            {"zombie/network/packets/SyncItemActivatedPacket", "processServer",
+                    "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V",
+                    "0d92f978ccfa9ca3ccf310b7fa80bab0207c68ebf57082de3ad24bc0bb7ec2b9"},
+            {"zombie/entity/components/fluids/FluidContainer", "load", "(Ljava/nio/ByteBuffer;I)V",
+                    "2f3f8dd324521899ff47683d55c2b388a7d6f4985f1547b83e40f8c5ff0f3104"},
+            {"zombie/entity/components/fluids/FluidContainer", "adjustAmount", "(F)V",
+                    "71e7780b00ab2641047cb3a0d44028bbacd372c1e5b8328976ea3a6e62d070b2"},
+            {"zombie/entity/components/fluids/FluidContainer", "copyFluidsFrom", "(Lzombie/entity/components/fluids/FluidContainer;)V",
+                    "729c5f0df7bbdc91338b71e0406cc709388d1149db1cbe9d063e72cc0422f2ad"},
+            {"zombie/entity/components/fluids/FluidContainer", "setCapacity", "(F)V",
+                    "e4da120e225343c807ec8a998fca15217794f249188f9df97daeac61d9b3fd3d"},
+            {"zombie/inventory/types/DrainableComboItem", "getMaxUses", "()I",
+                    "f103ba658bb06f10daaa76e5783736d8758c0bbcfd95507ab281b66a00d1e4a9"},
+            {"zombie/inventory/types/DrainableComboItem", "getUseDelta", "()F",
+                    "21a0f12530e8866401b558b447568ebabf5a04edc4736706b86003fe4c6ff266"},
+            {"zombie/inventory/InventoryItem", "setCurrentUses", "(I)V",
+                    "fdb1da5645a3cf53c470c636cf27790b135780229ef4330c6d00c053873bf864"},
+            {"zombie/inventory/types/DrainableComboItem", "setCurrentUses", "(I)V",
+                    "930ecd53ae8d07bce626eea07057bee96fe2975cf321cd4d5331268292213ee3"},
+            {"zombie/inventory/types/DrainableComboItem", "getCurrentUsesFloat", "()F",
+                    "adff96d5021b289234f9d2eaf069d3270ac02f3a8b330a0133313995761c60b9"},
+            {"zombie/network/packets/ItemStatsPacket", "setData", "([Ljava/lang/Object;)V",
+                    "e2c8f7caba0156ea7e3303c95e010188518eeceb1c8b77acbb72d603ad9e259d"},
+            {"zombie/network/fields/ContainerID", "findObject", "()V",
+                    "d15522ac4a865cb34ef2bedd068bd0f346cad171a0ebef5c085c215687ba60b1"},
+            {"zombie/network/packets/SyncItemFieldsPacket", "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                    "3219a88c5ab94a2abc81aee1d4dafdea1b74dfb2b72806746d67bc9605195816"},
+    };
+
+    /**
+     * W112 物品數值同步驗證：存在理由（三個封包的套用語意與鎖定的原版本體相同；變紅＝官方行為變了，先重估撤刀，不改斷言）、
+     * 四個掛點的形狀、helper 契約（fieldsBegin 第一行呼叫 W102 的 begin、不在 try 內）、例外型別鎖的負對照。
+     */
+    static int checkItemStatsGuard(Path jar, Path distJava) throws Exception {
+        int failed = 0;
+        String guard = "zombie/network/packets/MdcItemStatsGuard";
+        String serverDesc = "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V";
+        String parseDesc = "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V";
+        String stats = "zombie/network/packets/ItemStatsPacket";
+        String fields = "zombie/network/packets/SyncItemFieldsPacket";
+        String act = "zombie/network/packets/SyncItemActivatedPacket";
+        String load = "INVOKEVIRTUAL zombie/entity/components/fluids/FluidContainer.load (Ljava/nio/ByteBuffer;I)V";
+        String vStats = methodText(methodFromJar(jar, stats, "processServer", serverDesc));
+        String apply = stats + ".applyItemStats (Lzombie/inventory/InventoryItem;)V";
+        int applyAt = vStats.indexOf(apply);
+        String vParse = methodText(methodFromJar(jar, fields, "parse", parseDesc));
+        String vAct = methodText(methodFromJar(jar, act, "processServer", serverDesc));
+        String usesGet = "GETFIELD " + act + ".uses : I";
+        failed += check("W112 上游指紋：ItemStats.processServer 恰呼叫 applyItemStats 1 次、在 sendToRelativeClients 之前；"
+                        + "SyncItemFields.parse 恰 1 處 FluidContainer.load；SyncItemActivated.processServer 恰讀 uses 1 次、交給 setCurrentUses",
+                applyAt >= 0 && applyAt == vStats.lastIndexOf(apply) && applyAt < vStats.indexOf(stats + ".sendToRelativeClients ")
+                && vParse.indexOf(insnLine(load)) >= 0 && vParse.indexOf(insnLine(load)) == vParse.lastIndexOf(insnLine(load))
+                && vAct.indexOf(usesGet) >= 0 && vAct.indexOf(usesGet) == vAct.lastIndexOf(usesGet)
+                && vAct.indexOf("zombie/inventory/InventoryItem.setCurrentUses (I)V") > vAct.indexOf(usesGet));
+        failed += shaLocks(jar, "W112", ITEM_STATS_LOCKED);
+        String statsBegin = "(L" + stats + ";Lzombie/core/raknet/UdpConnection;)V";
+        String actBegin = "(L" + act + ";Lzombie/core/raknet/UdpConnection;)V";
+        String parseBegin = "(L" + fields + ";Lzombie/network/IConnection;)V";
+        MethodNode pStats = method(distJava, stats, "processServer", serverDesc);
+        MethodNode pAct = method(distJava, act, "processServer", serverDesc);
+        MethodNode pParse = method(distJava, fields, "parse", parseDesc);
+        failed += check("W112 手術後：ItemStats 與 SyncItemActivated 的 processServer 頭部 aload_0／aload_2／statsBegin、activatedBegin，"
+                        + "其餘指令與 frames 不變；兩個 class 其餘方法不變",
+                headCallSlotsOk(pStats, guard, "statsBegin", statsBegin, 0, 2)
+                && methodText(pStats).equals("    ALOAD 0\n    ALOAD 2\n    INVOKESTATIC " + guard + ".statsBegin " + statsBegin + "\n" + vStats)
+                && otherMethodsSame(jar, distJava, stats, "processServer", serverDesc)
+                && headCallSlotsOk(pAct, guard, "activatedBegin", actBegin, 0, 2)
+                && methodText(pAct).equals("    ALOAD 0\n    ALOAD 2\n    INVOKESTATIC " + guard + ".activatedBegin " + actBegin + "\n" + vAct)
+                && otherMethodsSame(jar, distJava, act, "processServer", serverDesc));
+        failed += check("W112 手術後：SyncItemFields.parse 頭部 aload_0／aload_2／parseBegin，唯一的 FluidContainer.load 同形改道 fluidLoad，"
+                        + "其餘指令與 frames 不變（processServer 頭部見 W102 檢查）",
+                headCallSlotsOk(pParse, guard, "parseBegin", parseBegin, 0, 2)
+                && methodText(pParse).equals(afterTryBlocks(vParse, "    ALOAD 0\n    ALOAD 2\n    INVOKESTATIC " + guard + ".parseBegin " + parseBegin + "\n")
+                        .replace(insnLine(load), insnLine("INVOKESTATIC " + guard
+                        + ".fluidLoad (Lzombie/entity/components/fluids/FluidContainer;Ljava/nio/ByteBuffer;I)V"))));
+        ClassNode g = classNode(distJava, guard);
+        String bad = teleportHandlerViolations(g);
+        MethodNode fb = declaredMethod(g, "fieldsBegin", "(L" + fields + ";Lzombie/core/raknet/UdpConnection;)V");
+        MethodInsnNode first = null;
+        for (AbstractInsnNode in = fb == null ? null : fb.instructions.getFirst(); in != null && first == null; in = in.getNext()) {
+            if (in instanceof MethodInsnNode mi) {
+                first = mi;
+            }
+        }
+        boolean firstOutsideTry = first != null;
+        for (TryCatchBlockNode t : fb == null ? List.<TryCatchBlockNode>of() : fb.tryCatchBlocks) {
+            int at = fb.instructions.indexOf(first);
+            if (fb.instructions.indexOf(t.start) <= at && at < fb.instructions.indexOf(t.end)) {
+                firstOutsideTry = false;
+            }
+        }
+        failed += check("W112 helper 契約：catch 只有 RuntimeException／LinkageError／ReflectiveOperationException（沒有 Throwable、Error、catch-all），"
+                        + "每個 DebugLog.log 都在含 RuntimeException＋LinkageError 的 try 內；fieldsBegin 的第一個呼叫是 W102 的 begin、不在 try 內" + bad,
+                bad.isEmpty() && first != null && first.getOpcode() == Opcodes.INVOKESTATIC
+                && first.owner.equals("zombie/network/packets/MdcItemModDataGuard") && first.name.equals("begin")
+                && first.desc.equals("(L" + fields + ";Lzombie/core/raknet/UdpConnection;)V") && firstOutsideTry);
+        ClassNode widened = classNode(distJava, guard);
+        MethodNode wStats = declaredMethod(widened, "statsBegin", statsBegin);
+        boolean mutable = wStats != null && !wStats.tryCatchBlocks.isEmpty();
+        if (mutable) {
+            wStats.tryCatchBlocks.get(0).type = "java/lang/Throwable";
+        }
+        failed += check("W112 例外型別鎖負對照：statsBegin 的 catch 放寬成 Throwable 會紅", mutable && !teleportHandlerViolations(widened).isEmpty());
+        ClassNode narrowed = classNode(distJava, guard);
+        MethodNode nAnn = declaredMethod(narrowed, "announce", "()V");
+        boolean cut = nAnn != null && nAnn.tryCatchBlocks.removeIf(t -> "java/lang/LinkageError".equals(t.type));
+        failed += check("W112 例外型別鎖負對照：announce 的 catch 收窄成只有 RuntimeException 會紅", cut && !teleportHandlerViolations(narrowed).isEmpty());
+        ClassNode bare = classNode(distJava, guard);
+        MethodNode bAnn = declaredMethod(bare, "announce", "()V");
+        boolean cleared = bAnn != null && !bAnn.tryCatchBlocks.isEmpty();
+        if (cleared) {
+            bAnn.tryCatchBlocks.clear();
+        }
+        failed += check("W112 例外型別鎖負對照：announce 的 DebugLog.log 拿掉 try 會紅", cleared && !teleportHandlerViolations(bare).isEmpty());
+        return failed;
+    }
+
+    /** Textifier 把 TRYCATCHBLOCK 印在最前面：頭部插入的指令文字接在這些行之後。 */
+    static String afterTryBlocks(String text, String head) {
+        int at = 0;
+        while (text.startsWith("    TRYCATCHBLOCK ", at)) {
+            at = text.indexOf('\n', at) + 1;
+        }
+        return text.substring(0, at) + head + text.substring(at);
     }
 
     /**

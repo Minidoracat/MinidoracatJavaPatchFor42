@@ -6519,7 +6519,7 @@ Hardens server-side validation of `SyncItemFields`: for item modData keys that o
 
 **Reserved keys**: `-Dmdc.itemModDataKeys` (comma separated; the default is in `MdcItemModDataGuard`). Keys not on the list are unaffected.
 
-**Surgery**: `MdcItemModDataGuard.begin(packet, connection)` at the head of `SyncItemFieldsPacket.processServer` (HeadCall slots 0 and 2; new ClassPatch, 1 hit); no vanilla instruction is changed. If the helper cannot resolve the item (an exception), it sets the packet's modData to null: that packet's modData is not applied at all, the server's copy stays, the other fields are processed as usual, and one `dropped` line is logged. An `Error` other than `LinkageError` still propagates.
+**Surgery**: `MdcItemModDataGuard.begin(packet, connection)` at the head of `SyncItemFieldsPacket.processServer` (HeadCall slots 0 and 2; new ClassPatch, 1 hit); no vanilla instruction is changed. Since W112 this head calls `MdcItemStatsGuard.fieldsBegin` instead, whose first call is `begin`, and W112 also hooks `parse` (see [2dt](#2dt)). If the helper cannot resolve the item (an exception), it sets the packet's modData to null: that packet's modData is not applied at all, the server's copy stays, the other fields are processed as usual, and one `dropped` line is logged. An `Error` other than `LinkageError` still propagates.
 
 Console (`kept` and `dropped` together at most 20 lines per 10 s):
 
@@ -6913,6 +6913,57 @@ The breakdown is a diagnostic, not part of the selection: when reading it fails 
 **Deployment**: the manifest gains 4 helper classes (`zombie/entity/MdcFluidDrySkip.class`, `MdcFluidDrySkip$Fields.class`, `MdcFluidDrySkip$Listener.class`, `MdcFluidDrySkip$View.class`) and 1 patched class (`zombie/entity/components/fluids/FluidContainer.class`); `FluidContainerUpdateSystem.class` and `GameEntity.class` change. Server package only.
 
 **Retirement**: `-Dmdc.fluidDrySkip=off` returns to vanilla. To remove the patch: delete the `FluidContainer` ClassPatch and `addComponent`'s `HeadCall onAddComponent`; point the `updateSimulation` redirect back at `MdcAnimalProbes.fluidEntities`, delete the three `TailCall afterLoop`s and change `expectedHits` 4 → 1; remove the 4 `MdcFluidDrySkip` classes from the `build.ps1` helper list and delete step [9zzr/10]; delete the W111 SmokeCheck sections and `FLUID_DRY_SKIP_LOCKED`, and make W95's post-surgery check compare only the redirect again. When a SmokeCheck census or SHA lock turns red, first look for a new mutator instead of changing the assertion to make it green.
+
+---
+
+<a id="2dt"></a>
+## 2dt. Item stats sync check (W112, server, default on)
+
+Hardens server-side validation of the `ItemStats`, `SyncItemFields` and `SyncItemActivated` packets: client-sent values that would make an item better are not taken by the server. The details of the gap are not described in public documents.
+
+**Check**: before vanilla applies the packet, its fields are replaced with the values the server keeps; vanilla's apply and forwarding then run unchanged, so other clients are forwarded the values the server kept.
+- Items the sender carries (the inventory and bags inside it): condition, head condition, charge and fluid amount are only accepted when lower than the server's; a negative or non-numeric charge or fluid amount leaves the server's value. Fluid capacity and contents stay the server's; when the amount goes down, the server's amount follows the client's. The `ItemStats` charge is decoded back into uses with the sender's encoding before comparing, so in on mode the server keeps up with the client's charge instead of losing one use per sync as vanilla does.
+- Items in any other container (world objects, vehicles, the floor, corpses): these values stay the server's.
+- The repair count is only changed by the server's own repairs and always stays the server's.
+- `ItemStats` food fields are neither applied nor forwarded, except the name, which is applied as in vanilla (renaming a food item relies on this packet to write back the name without the freshness text); temperature and wetness stay the server's; the fluid section is neither applied nor forwarded (the fluid container inside the packet is never used as the source to apply), and the server's copy only has its amount adjusted as in the first item.
+- The charge carried by `SyncItemFields` is not applied by vanilla, only forwarded; the forwarded value becomes the server's.
+- When the charge carried by `SyncItemActivated` is higher than the server's or below 0, the server's value stays.
+- When the sender switches an item on or off, the charge they see is pulled to the server's value. The server drains the charge too, so the two differ by at most one drain step, and the difference does not add up.
+- Name, favourite, on/off state, attachment and the other fields behave as in vanilla; connections with the `EditItem` capability behave as in vanilla.
+- A value that differs from the server's by only 1 is still refused but only counted, not logged: usually the server has just used a charge and the client's older value is still in flight. A charge difference of up to 2 is also only counted (vanilla's conversion and the server's own drain). Differences in temperature, wetness and the charge `SyncItemFields` forwards are only counted.
+
+**Surgery** (4 new patch sites: 3 head insertions plus 1 in-place redirect of `FluidContainer.load` in `parse`; no other vanilla instruction is changed):
+- `MdcItemStatsGuard.statsBegin(packet, connection)` at the head of `ItemStatsPacket.processServer` (HeadCall slots 0 and 2; new ClassPatch).
+- `activatedBegin` at the head of `SyncItemActivatedPacket.processServer` (same; new ClassPatch).
+- The head of `SyncItemFieldsPacket.processServer` now calls `fieldsBegin` (W102's ClassPatch and patch site are reused): its first call is W102's `MdcItemModDataGuard.begin`, and the stats are handled after it.
+- `parseBegin` at the head of `SyncItemFieldsPacket.parse` (records this packet and connection), and the single `FluidContainer.load` is redirected in place to `fluidLoad`: it first reads the client's fluid container into a scratch container (consuming the same bytes; a malformed buffer throws as in vanilla), and in on mode the server's copy only has its amount adjusted when the item is on the sender and the amount went down. observe, off and `EditItem` connections load the whole container as in vanilla; without a preceding `parseBegin` the container is treated as someone else's.
+
+When the helper hits an exception (on), that packet's condition, charge, temperature and wetness are set to the server's values, vanilla's fluid and food sections are not applied (a fluid decrease on the sender's item that was already accepted stays), and an `anomaly` is logged; an `Error` other than `LinkageError` still propagates.
+
+Console (`kept`/`logged` and `anomaly` together at most 20 lines per 10 s; observe uses the verb `logged`):
+
+```text
+[MinidoracatJavaPatch][ItemStatsGuard] 首次生效 mode=on reflect=ok.
+[MinidoracatJavaPatch][ItemStatsGuard] kept via=<stats|fields|fluid|activated> where=<own|world> item=<item type>#<id> <field>=<client>><server> … connectionPlayers=<…> refused=<n> quiet=<n> suppressed=<n> anomalies=<n>.
+[MinidoracatJavaPatch][ItemStatsGuard] anomaly via=<…> reason=<exception class> suppressed=<n> anomalies=<n>.
+```
+
+A `kept` line is not necessarily malicious: a client value older than the server's (the server changed it and the client has not received the update yet) also logs one.
+
+**Kill switch**: `-Dmdc.itemStatsGuard=0|off` restores vanilla and `observe` only logs, restart required. W102 keeps its own switch (`-Dmdc.itemModDataGuard`); the two do not affect each other.
+
+**Guards and verification**:
+- SmokeCheck: upstream fingerprint: `ItemStats.processServer` calls `applyItemStats` exactly once, before forwarding; `SyncItemFields.parse` has exactly one `FluidContainer.load`; `SyncItemActivated.processServer` reads `uses` exactly once and passes it to `setCurrentUses`. SHA locks on 18 vanilla method bodies: `applyItemStats`; `ItemStatsPacket`'s `processServer`, `parse`, `write` and `setData`; `SyncItemFields`'s `processServer` and `parse`; `SyncItemActivated.processServer`; `FluidContainer`'s `load`, `adjustAmount`, `copyFluidsFrom` and `setCapacity`; `DrainableComboItem`'s `getMaxUses`, `getUseDelta`, `setCurrentUses` and `getCurrentUsesFloat`; `InventoryItem.setCurrentUses`; `ContainerID.findObject`. After surgery the four sites have the expected shape and all other instructions, frames and methods are unchanged. The helper only catches `RuntimeException`, `LinkageError` and `ReflectiveOperationException`, every `DebugLog.log` sits in a try that catches the first two, and the first call in `fieldsBegin` is W102's `begin`, outside any try (three negative controls: the catch widened to `Throwable`, `announce`'s catch narrowed to `RuntimeException` only, and `announce`'s try removed).
+- `ItemStatsGuardTest` (`build.ps1` [9zzs/10]; six JVMs: on, observe, off, W102 off, vanilla jar, logthrow; argv self-checked): runs the real `processServer` and the real apply code it calls, with real `DrainableComboItem`, `Food` and `FluidContainer` items.
+  - on: better condition, charge and fluid amount on the sender's items (bags inside the inventory included) are refused, worse values are taken in every mode (a negative condition is forwarded as 0); the charge is decoded with the sender's encoding (vanilla's conversion, one use short, as the control), a non-numeric charge or a negative one smaller than half a use is not taken as empty, and a real 0 is taken; a higher repair count is refused too; a food rename is taken and the server stores the clean name; a difference of 1 is refused and only counted; worse values in another container are refused too; `EditItem` behaves as in vanilla.
+  - The fluid switched to another type, the packet's container marked as locked (once in another container, once on the sender), a server container that cannot take fluid (the amount stays in on mode), and a server item without a fluid component (on does not apply the fluid section and does not throw); temperature and wetness stay the server's; when the helper throws midway, the server's values are restored; a packet that also carries a W102 reserved key gets both checks; `SyncItemFields` forwards the server's charge; after the `parse` redirect the read position equals vanilla `load`'s, and without a preceding `parseBegin` the container is treated as someone else's.
+  - The `ItemStats` charge written back converts, through vanilla's conversion, to exactly the value kept (every step for maxUses 1, 2, 3, 7, 10, 20, 100, 142, 166, 1000, 10000, 99999 and 100000; at 2^23, 2^24 and above a float cannot represent every step, and the check is only that no use is added); a higher or negative `SyncItemActivated` charge is refused in on mode.
+  - observe matches vanilla and logs `logged`; off and the vanilla jar behave as in vanilla (negative controls). logthrow: when the log throws, protection still applies and vanilla runs to completion; an `OutOfMemoryError` still propagates.
+- Live E2E (2026-12-03, 9950X3D, a 42.22.2 dedicated server started with agent jar `05c5daed`, clients without special permissions; the scenario is not public; every round with the agent shows `[mdc-agent] ARMED: 92 patched classes` and no linkage errors): on (`w112-on2-1203g`, two clients) `RESULT PASS` (17 checks): the server keeps its own values for every item stat the client improved, and the console has the first-activation line and 6 `kept` lines; normal play works: while a held torch drains, the server drains along and the two stay within 1, switching it on or off pulls the sender back by 1 use (0 in vanilla), and weapon wear, watering, renaming food and marking a favourite sync as usual, with the stored food name free of the freshness text; the other client does not see the improved values. The vanilla control (`w112-van2-1203g`, server without the agent) is `RESULT PASS` (17 checks). observe (`w112-obs-1203f`) and an account with `EditItem` (`w112-adm-1203f`) are `RESULT PASS` (16 checks) with the same results as vanilla; observe logs `logged` lines and no `kept`, `EditItem` has no `kept`. off was run with the previous jar (`w112-off-1203d`), `RESULT PASS`.
+
+**Deployment**: the manifest gains `zombie/network/packets/MdcItemStatsGuard.class` and two patched classes (`zombie/network/packets/ItemStatsPacket.class`, `zombie/network/packets/SyncItemActivatedPacket.class`), and `SyncItemFieldsPacket.class` changes (92 patched classes, 285 patch sites, 120 helpers). Server package only.
+
+**Retirement**: when TIS validates the item stats these three packets carry on the server, or re-evaluate when the SmokeCheck upstream fingerprint or SHA lock turns red. To remove the patch: delete the `ItemStatsPacket` and `SyncItemActivatedPacket` ClassPatches; point the `SyncItemFieldsPacket` HeadCall back at `MdcItemModDataGuard.begin` and delete the `parse` HeadCall and redirect; remove `MdcItemStatsGuard` from the `build.ps1` helper list and delete [9zzs/10]; delete the W112 SmokeCheck section and `ITEM_STATS_LOCKED`, and change the head in W102's check back to `begin`.
 
 ---
 
