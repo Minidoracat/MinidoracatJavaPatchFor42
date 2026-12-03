@@ -6857,6 +6857,8 @@ Beat fields: `short` counts short-path dry rounds (in observe, the rounds on wou
 
 BIG line: the first 3 more-than-half or too-many-lookups rounds of each startup (`cause=half`/`reloc`) each print one line recording what S holds before it is cleared, with the same breakdown as the heartbeat's `sDirty`/`sPetrol`/`sTop`; `active` is the number selected (for `reloc`, the current size of S). It only reads fields and never calls a method that recalculates the cache. When S stays over half, it shows which members keep it there (for example dirty containers the vanilla loop never cleans, or vehicle fuel tanks), which tells whether this patch pays off.
 
+The breakdown is a diagnostic, not part of the selection: when reading it fails (for example another thread is changing that container's fluid list), that line prints `?` for the three fields and adds 1 to `anomalies`, and the patch stays enabled; the same read failure inside a full scan or the selection still disables it.
+
 **Switch**: `-Dmdc.fluidDrySkip=0|off`, `2|observe` (default; unknown values also mean observe), `1|on`; `-Dmdc.fluidDrySkip.auditEvery=<N>` (default 64); restart required, server main thread only. off hooks no listener and records nothing: the entry returns the vanilla array and afterLoop does nothing. observe maintains S, builds the array and audits, but always returns the vanilla array.
 
 **Cost of observe**: observe still runs the full vanilla loop and additionally pays `selectUsAvg` on every ordinary dry round, the full scans of rebuilds and audits (`scanUsAvg × (rebuilds + audits)`) and the `touch`/listener bookkeeping. All of these can be read straight off the beat; the production numbers have not been measured.

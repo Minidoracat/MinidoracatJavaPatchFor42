@@ -6041,6 +6041,8 @@ beat 欄位：`short` 是走短路徑的乾燥輪（observe 是「on 會走」�
 
 BIG 行：每次啟動前 3 次過半或重找過多（`cause=half`／`reloc`）各印一行，在清 S 之前記下 S 的組成，欄位同心跳的 `sDirty`／`sPetrol`／`sTop`；`active` 是選出的件數（`reloc` 時是當下 S 的件數）。只讀欄位，不呼叫會重算快取的方法。常駐過半時用它看常駐成員是誰（例如原版迴圈不會清的髒容器、車輛油箱），判斷這刀有沒有收益。
 
+組成取樣是診斷，不是選擇的一部分：它自己讀取失敗（例如另一個執行緒正在改那個容器的流體清單）時，這一筆的三個欄位印 `?`、`anomalies` 加 1，不停用；同樣的讀取失敗落在全掃或選擇才會停用。
+
 **開關**：`-Dmdc.fluidDrySkip=0|off`、`2|observe`（預設，未知值也當 observe）、`1|on`；`-Dmdc.fluidDrySkip.auditEvery=<N>`（預設 64）；需重啟，只在伺服器主執行緒生效。off 不掛 listener、不記錄，入口直接回原陣列、afterLoop 不做事。observe 照樣維護 S、組陣列與稽核，但一律回原陣列。
 
 **observe 的成本**：observe 照跑原版全量迴圈，另外多付每個一般乾燥輪的 `selectUsAvg`、重建與稽核的全掃（`scanUsAvg ×（rebuilds＋audits）`）、以及 `touch`／listener 的記錄。這些都在 beat 裡直接讀得到；正式服的實際數字沒量。

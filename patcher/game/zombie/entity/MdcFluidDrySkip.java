@@ -293,13 +293,19 @@ public final class MdcFluidDrySkip {
         if (active < 0 || active * 2 > n) {
             bigRounds++;
             backoff = BACKOFF_ROUNDS;
+            String big = null;
             if (bigLogged < BIG_LOG_MAX) {
                 // 冷路徑：fullRound 清 S 之前留下「S 裡是誰」（重找過多時 S 只 prune 了一部分，active 改報 S 的件數）
                 bigLogged++;
-                log("BIG active=" + (active < 0 ? S.size() : active) + " bucket=" + n + " cause=" + (active < 0 ? "reloc" : "half")
-                        + composition(" dirty=", " petrol=", " top="));
+                big = "BIG active=" + (active < 0 ? S.size() : active) + " bucket=" + n + " cause=" + (active < 0 ? "reloc" : "half")
+                        + composition(" dirty=", " petrol=", " top=");
             }
-            return fullRound(all, false, DRY);
+            // 先把狀態轉成「回原陣列、等重建」再記錄：記錄鏈拋 Error 外拋時不留下半套狀態
+            ImmutableArray<GameEntity> out = fullRound(all, false, DRY);
+            if (big != null) {
+                log(big);
+            }
+            return out;
         }
         shortRounds++;
         activeSum += active;
@@ -526,9 +532,19 @@ public final class MdcFluidDrySkip {
 
     /**
      * S 的組成（冷路徑：BIG 行與心跳）：只因髒（不含 Petrol）的件數、含 Petrol 的件數、entity 類別件數前 3 名（{@code 類別:件數,…}，空時 {@code -}）。
-     * 只讀 {@link Fields}，不呼叫會重算快取的方法。
+     * 只讀 {@link Fields}，不呼叫會重算快取的方法。這是診斷，不是選擇器：讀取失敗（例如另一個執行緒正在改那個容器的流體清單，
+     * size 與 get 對不上）只把這一筆記成 {@code ?} 並計 anomalies，不停用；同樣的失敗落在 scan／pick 才照舊永久停用。Error 照常外拋。
      */
     static String composition(String dirtyKey, String petrolKey, String topKey) {
+        try {
+            return compose(dirtyKey, petrolKey, topKey);
+        } catch (RuntimeException | LinkageError t) {
+            anomalies++;
+            return dirtyKey + "?" + petrolKey + "?" + topKey + "?";
+        }
+    }
+
+    private static String compose(String dirtyKey, String petrolKey, String topKey) {
         int dirtyOnly = 0;
         int petrol = 0;
         HashMap<String, int[]> byClass = new HashMap<>();
