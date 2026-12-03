@@ -45,6 +45,7 @@ public final class MdcBuildActionGuardTest {
     private static final short OWNER_ID = 3;
     private static final short ADMIN_ID = 4;
     private static final short EDGE_ID = 5;      // 站在格線上：最遠一格恰 8 格（站在格中央時距離都是 .5）
+    private static final short LOW_ID = 6;       // 在地下爬梯：z 帶小數
     private static final KahluaTable MADE = new KahluaTableImpl(new LinkedHashMap<>());
     /** DebugLog 初始化後會把 System.out 換成自己的 log stream（擷取 log 時一起被收走）：結果行寫到原本的 stdout。 */
     private static final java.io.PrintStream OUT = System.out;
@@ -79,6 +80,7 @@ public final class MdcBuildActionGuardTest {
         IsoPlayer owner = player(OWNER_ID, "builder", 100.5F, 200.5F, 0.0F, false);
         IsoPlayer admin = player(ADMIN_ID, "admin", 100.5F, 200.5F, 0.0F, true);
         player(EDGE_ID, "edge", 100.0F, 200.0F, 0.0F, false);
+        player(LOW_ID, "low", 100.5F, 200.5F, -2.5F, false);
         ByteArrayOutputStream log = captureLog();
 
         // ---- 正常建造（兩個開關都不擋）----
@@ -88,6 +90,7 @@ public final class MdcBuildActionGuardTest {
         expectBuilt("4 格寬雙門的原點格（每軸差 5 格上下）", OWNER_ID, "ISWoodenWall", 105, 195, 0);
         expectBuilt("每軸差恰 8 格（邊界）", OWNER_ID, "ISWoodenWall", 108.5F, 192.5F, 0);
         expectBuilt("樓層差 1（爬梯時游標 z 與伺服器 z 差一層）", OWNER_ID, "ISWoodenWall", 100, 200, 1);
+        expectBuilt("封包 z 帶小數 1.9：引擎建在取整後的 1 層，照樓層差 1 算", OWNER_ID, "ISWoodenWall", 100, 200, 1.9F);
 
         // ---- W76：類別不是 ISBuildingObject 子類 ----
         long type0 = MdcBuildActionGuard.typeRefusedForTest();
@@ -109,9 +112,10 @@ public final class MdcBuildActionGuardTest {
         expectRangeCase(wantRange, "y 差 9 格（另一軸）", OWNER_ID, 100, 191.5F, 0);
         expectRangeCase(wantRange, "遠處（地圖另一頭）", OWNER_ID, 9000, 9000, 0);
         expectRangeCase(wantRange, "樓層差 2", OWNER_ID, 100, 200, 2);
+        expectRangeCase(wantRange, "封包 z −1.49：差 1.49 但格子在時引擎建在取整後的 −2 層", OWNER_ID, 100, 200, -1.49F);
         expectRangeCase(wantRange, "座標 NaN", OWNER_ID, Float.NaN, 200, 0);
         if (wantRange) {
-            expect("W77 計數恰 +5", MdcBuildActionGuard.rangeRefusedForTest() == range0 + 5);
+            expect("W77 計數恰 +6", MdcBuildActionGuard.rangeRefusedForTest() == range0 + 6);
             expect("W77 log：refused reason=range 帶建造物、sprite、owner 位置與目標",
                     rows(log).stream().anyMatch(r -> r.contains(TAG + " refused reason=range type=ISWoodenWall object=? sprite=carpentry_01_24 owner=3:builder"
                             + " at=100.5,200.5,0.0 target=109.5,200.0,0.0 footprint=- typeRefused=")));
@@ -189,7 +193,7 @@ public final class MdcBuildActionGuardTest {
                 MdcBuildActionGuard.footprintOkForTest() == fp1
                 && MdcBuildActionGuard.cheatExemptForTest() == cheat1 + (wantRange ? 1 : 0));
 
-        // 拒絕行每 10 秒最多 20 行：要看 log 的七筆放前面（前面已用掉 11 行）
+        // 拒絕行每 10 秒最多 20 行：要看 log 的七筆放前面（前面已用掉 12 行）
         long range2 = MdcBuildActionGuard.rangeRefusedForTest();
         long anomalies0 = MdcBuildActionGuard.anomaliesForTest();
         BuildActionPacket nearGate = expectFootprint(wantRange, false, "大門最近一格每軸差 8.5 格", OWNER_ID, "ISBuildIsoEntity", gate, 2.0, 82, 200, 0);
@@ -235,6 +239,14 @@ public final class MdcBuildActionGuardTest {
         } else {
             expect("range-off：零計數", MdcBuildActionGuard.rangeRefusedForTest() == range2);
         }
+
+        // ---- W77 樓層：玩家 z 帶小數（地下爬梯）、目標是負的小數 z（放在 log 限流之後，只看計數）----
+        long range3 = MdcBuildActionGuard.rangeRefusedForTest();
+        expectBuilt("玩家 z −2.5、目標整數 −1：差恰 1.5（玩家 z 不取整）", LOW_ID, "ISWoodenWall", 100, 200, -1);
+        expectBuilt("玩家 z −2.5、封包 z −2.25：取整的 −3 與向零截斷的 −2 層都差 0.5", LOW_ID, "ISWoodenWall", 100, 200, -2.25F);
+        expectRangeCase(wantRange, "玩家 z −2.5、封包 z −0.9：取整的 −1 層差 1.5，但那格不存在時在向零截斷的 0 層建新格、差 2.5", LOW_ID, 100, 200, -0.9F);
+        expectRangeCase(wantRange, "只有 z 是 NaN", OWNER_ID, 100, 200, Float.NaN);
+        expect("W77 樓層計數" + (wantRange ? "恰 +2" : "不變"), MdcBuildActionGuard.rangeRefusedForTest() == range3 + (wantRange ? 2 : 0));
 
         // ---- 拒絕後原版 processServer 回 Reject（客戶端不卡）----
         if (wantType) {

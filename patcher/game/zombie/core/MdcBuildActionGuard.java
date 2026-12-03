@@ -21,7 +21,7 @@ import zombie.network.GameServer;
  * <ul>
  *   <li><b>W76</b>：{@code arguments[0]}（請求指名的全域類別表）必須是全域 {@code ISBuildingObject} 的子類
  *       （沿 metatable 鏈找，不寫死名單），否則不呼叫建構子。</li>
- *   <li><b>W77</b>：owner 與請求座標（建造原點）水平每軸差 ≤ {@link #MAX_RANGE}、樓層差 ≤ {@link #MAX_DZ}；
+ *   <li><b>W77</b>：owner 與請求座標（建造原點）水平每軸差 ≤ {@link #MAX_RANGE}、樓層差 ≤ {@link #MAX_DZ}（引擎查格、建新格可能動到的兩層都要在內，見 {@link #inRange}）；
  *       原點不過時，原版 {@code ISBuildIsoEntity} 的多格物件改看伺服器會建的 face：owner 每軸 {@link #MAX_RANGE} 格內
  *       有任一占用格就放行（原版 {@code walkTo} 走到任一占用格旁邊；占用格照引擎實際建的格，原點先取整）。
  *       role 有 {@code UseBuildCheat} 的管理員豁免（作弊建造可遠距建造）。</li>
@@ -152,7 +152,11 @@ public final class MdcBuildActionGuard {
         float y;
         try {
             // NaN／Infinity 的比較一律為 false，所以寫成「≤ 才放行」。樓層只比原點：游標 z 就是玩家樓層，原版沒有多層 face。
-            if (!(Math.abs(owner.getZ() - Z.getFloat(action)) <= MAX_DZ)) {
+            // 引擎動到哪一層看格子在不在：查格 getGridSquare(double) 取整（-1.4 → -2），那格不存在時 createNewGridSquare(int)
+            // 經 Kahlua intValue 向零截斷（-1.4 → -1）建新格，兩層都要在內。原版游標送的 z 本來就是整數（IsoCell fastfloor），兩層相同。
+            float z = Z.getFloat(action);
+            float pz = owner.getZ();
+            if (!(Math.abs(pz - Math.floor(z)) <= MAX_DZ && Math.abs(pz - (z < 0 ? Math.ceil(z) : Math.floor(z))) <= MAX_DZ)) {
                 return false;
             }
             x = X.getFloat(action);
