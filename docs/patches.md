@@ -6203,13 +6203,13 @@ console（一包一行；三種額度各算各的，每 10 秒：一般 20 行�
 <a id="2dv"></a>
 ## 2dv. 書本已讀頁數同步驗證（W114，server，預設 on）
 
-強化伺服器端 `SyncItemFields` 封包裡書本已讀頁數的驗證：客戶端送來、比伺服器高的已讀頁數，伺服器不採用。缺口細節不在公開文件描述。
+強化伺服器端 `SyncItemFields` 封包裡書本已讀頁數的驗證：書本頁數不採用客戶端送來、比伺服器高的值，角色的已讀紀錄不採用客戶端送來的值。缺口細節不在公開文件描述。
 
 **檢查**（on）：原版拿封包裡同一個已讀頁數，同時寫進書本身與容器所屬角色的已讀紀錄；這刀讓兩邊各自和伺服器的值比。
 - 書本身的頁數：送出者身上的書（背包與背包裡的袋子）只收不高於伺服器的值；其他容器裡的書（世界物件、車、地上、屍體）一律留伺服器的；負數留伺服器的。
-- 角色的已讀紀錄：只在容器屬於送出者自己的角色時，收不高於伺服器紀錄的值；用封包原本的值判，不用改回後的書本頁數。高於紀錄或負數時不寫，所以不會為沒有紀錄的書用高於 0 的值新增一筆。容器屬於別的角色時一律不寫。
+- 角色的已讀紀錄：客戶端送來的值和伺服器紀錄不同時一律不寫（變高、變低、負數都一樣），紀錄只由伺服器自己的讀書流程改變，所以也不會為沒有紀錄的書用高於 0 的值新增一筆。容器屬於別的角色時一律不寫。
 - 筆記內容（`customPages`）、名稱、收藏等其他欄位照原版；有 `EditItem` 權限的連線照原版。
-- 書本頁數被拒、送來的值不是負數而且和伺服器只差 1 時，只計數、不記行。只有角色紀錄被拒的包也只計數：客戶端把伺服器的書本頁數原樣送回時會這樣，正常遊玩也會發生。
+- 書本頁數被拒、送來的值不是負數而且和伺服器只差 1 時，只計數、不記行。只有角色紀錄被拒的包也只計數：客戶端把伺服器的書本頁數原樣送回、或送來比紀錄低的值時會這樣，正常遊玩也會發生。
 
 **手術**（1 個新命中點；其餘原版指令不改）：
 - `SyncItemFieldsPacket.processServer` 頭部沿用 W102／W112 的 `fieldsBegin`：它第二個呼叫是 `MdcReadPagesGuard.begin(packet, connection)`，在 W102 之後、W112 的開關判斷之前，所以 W102、W112 關掉時這刀照擋。`begin` 改寫封包的頁數欄位，並判好角色紀錄要寫的值。
@@ -6229,14 +6229,14 @@ console（`kept`／`logged` 與 `anomaly` 合計每 10 秒最多 20 行；observ
 
 **開關**：`-Dmdc.readPagesGuard=0|off` 照原版，`observe` 只記不改，需重啟。和 W102、W112 的開關互不影響。
 
-**已知限制**：送出封包的客戶端不會收到校正（同 W102、W112）。比角色紀錄低的值照收（同原版）；紀錄被調低後不會再因同步升回，只能重新讀。上線前已經寫進角色紀錄的頁數分不出來，不會改回。
+**已知限制**：送出封包的客戶端不會收到校正（同 W102、W112）。上線前已經寫進角色紀錄的頁數分不出來，不會改回。
 
 **守門與驗證**：
 - SmokeCheck：上游指紋——`processServer` 恰讀已讀頁數欄位 1 次、緊接交給 `Literature.setAlreadyReadPages`，之後恰呼叫 `setAlreadyReadPagesForCharacter` 1 次（全 class 恰 2 處：`processServer`、`processClient` 各 1）；該方法恰 1 處 `IsoGameCharacter.setAlreadyReadPages`。6 個原版方法本體 SHA 鎖（各配負對照）：`setAlreadyReadPagesForCharacter`，`IsoGameCharacter` 的 `getAlreadyReadPages`、`setAlreadyReadPages`，`Literature` 的 `getAlreadyReadPages`、`setAlreadyReadPages`，`ContainerID.parse`；`processServer` 與 `ContainerID.findObject` 在 W112 的鎖裡。手術後 `setAlreadyReadPagesForCharacter` 只有那一處換成 helper，其餘指令與 frames 不變；`SyncItemFieldsPacket` 其餘方法不變（W102 檢查）。helper 的 catch 只有 `RuntimeException`／`LinkageError`／`ReflectiveOperationException`，每個 `DebugLog.log` 都在含前兩者的 try 內，`fieldsBegin` 的第二個呼叫是 `MdcReadPagesGuard.begin`、不在 try 內、方法開頭到它之間沒有跳轉或 return（配兩個負對照：catch 放寬成 `Throwable`、在 W114 的 `begin` 前插一個 return，都會紅）。
 - `ReadPagesGuardTest`（`build.ps1` [9zzu/10]，on、observe、off、W112 關掉、W102 關掉、jar 原版、logthrow 七個 JVM，自驗 argv）：走真 `processServer` 與真 `setAlreadyReadPagesForCharacter`，書是真的 `Literature`，角色的已讀紀錄也是真的。
-  - on：自己背包變高時書與紀錄都不變、變低照收、相等不計數、負數留伺服器的（0 送 -1 也記行）；書比紀錄高時原樣送回，書不變、紀錄不寫、只計數；紀錄用封包原值判；沒有紀錄的書不會用高值新增；40 送 41 照擋、只計數；袋子（含屬於自己的袋子）與世界容器照規則，世界容器即使屬於送出者也不寫角色紀錄；容器屬於別的角色時那個角色的紀錄一律不寫；`EditItem` 照原版，被拒一包後、或判完但原版沒走到寫紀錄時，緊接的 `EditItem` 包不受影響；不是書不碰；同一包帶 W102 保留鍵與 W112 耐久時三刀各自生效；helper 中途出例外時角色不寫、書留伺服器的、不外拋。
+  - on：自己背包變高時書與紀錄都不變、變低時書照收、紀錄不變（只計數）、相等不計數、負數留伺服器的（0 送 -1 也記行）；書比紀錄高時原樣送回，書不變、紀錄不寫、只計數；紀錄用封包原值判；沒有紀錄的書不會用高值新增；40 送 41 照擋、只計數；袋子（含屬於自己的袋子）與世界容器照規則，世界容器即使屬於送出者也不寫角色紀錄；容器屬於別的角色時那個角色的紀錄一律不寫；`EditItem` 照原版，被拒一包後、或判完但原版沒走到寫紀錄時，緊接的 `EditItem` 包不受影響；不是書不碰；同一包帶 W102 保留鍵與 W112 耐久時三刀各自生效；helper 中途出例外時角色不寫、書留伺服器的、不外拋。
   - observe 結果同原版、記 `logged`；off 與 jar 原版照原版（負對照）；W112、W102 關掉時這刀照擋。logthrow：日誌拋例外時保護照做，`OutOfMemoryError` 照常外拋。
-- 實機 E2E（2026-12-05，9950X3D，42.22.2 專用伺服器以 agent jar `890b6b70` 開服，`MdcReadPagesGuard`、`MdcItemStatsGuard` 與 patched `SyncItemFieldsPacket` 和這個 commit 的建置逐位元相同；情境不公開；帶 agent 的各輪都是 `[mdc-agent] ARMED: 95 patched classes`、零連結錯誤）：on（`w114-on-1205a`，一般權限的客戶端）`RESULT PASS`（10 項）——客戶端送高的頁數，伺服器的書與角色紀錄都留原值，console 有首次生效行與 2 行 `kept`；照常讀書時頁數照常推進。原版對照（`w114-van-1205a`，伺服器不帶 agent）、observe（`w114-obs-1205a`）、off（`w114-off-1205a`）與有 `EditItem` 的帳號（`w114-adm-1205a`）`RESULT PASS`（9 項），結果與原版相同；observe 記 2 行 `logged`、零 `kept`，off 與 `EditItem` 零 `kept`。
+- 實機 E2E（2026-12-05，9950X3D，42.22.2 專用伺服器；情境不公開；帶 agent 的各輪都是 `[mdc-agent] ARMED: 95 patched classes`、零連結錯誤）：on（`w114-on-1205b`，一般權限的客戶端，agent jar `4a49eef0`，`MdcReadPagesGuard`、`MdcItemStatsGuard` 與 patched `SyncItemFieldsPacket` 和這個 commit 的建置逐位元相同）`RESULT PASS`（10 項）——客戶端送高的頁數，伺服器的書與角色紀錄都留原值；送低的頁數，書照收、角色紀錄不變；console 有首次生效行與 2 行 `kept`；照常讀書時頁數照常推進。原版對照（`w114-van-1205a`，伺服器不帶 agent）、observe（`w114-obs-1205a`）、off（`w114-off-1205a`）與有 `EditItem` 的帳號（`w114-adm-1205a`）用前一版 agent jar `890b6b70`（和這個 commit 只差角色紀錄的一個判斷，只影響 on 模式的寫入與計數）`RESULT PASS`（9 項），結果與原版相同；observe 記 2 行 `logged`、零 `kept`，off 與 `EditItem` 零 `kept`。
 
 **部署**：manifest 新增 `zombie/network/packets/MdcReadPagesGuard.class`，`SyncItemFieldsPacket.class` 換新（95 個 patched class、300 個命中點、123 個 helper）。只進伺服器包。
 

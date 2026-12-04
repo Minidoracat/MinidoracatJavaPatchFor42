@@ -111,7 +111,10 @@ public final class ReadPagesGuardTest {
         b = book("BookB", 50);
         setRec(me, b, 50);
         send(b, INV, me, me, conn, 10);
-        expect("自己背包 變低 50→10：各模式物品與紀錄都照收", b.getAlreadyReadPages() == 10 && rec(me, b) == 10);
+        expect("自己背包 變低 50→10：物品照收、紀錄 " + rec(me, b) + "（on 不收）",
+                b.getAlreadyReadPages() == 10 && rec(me, b) == (guard ? 50 : 10));
+        refused++;
+        quiet++;   // 只有角色那邊被拒：只計數
 
         b = book("BookC", 30);
         setRec(me, b, 30);

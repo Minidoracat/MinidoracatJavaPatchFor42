@@ -14,7 +14,7 @@ import zombie.network.fields.ContainerID;
  *
  * <p>{@code SyncItemFieldsPacket} 帶的已讀頁數，原版同時寫進物品與容器所屬角色的已讀紀錄。這裡兩邊各自和伺服器的值比：
  * 物品頁數只在送出者身上（背包、背包裡的袋子）收不高於伺服器的值，其他容器一律留伺服器的；角色紀錄只在容器屬於送出者自己的玩家時
- * 收不高於伺服器紀錄的值，別的角色的紀錄不寫。{@link #begin} 改寫封包欄位（物品），角色那邊由 {@link #charPages}（原版
+ * 只寫和伺服器紀錄相同的值（變高、變低都不寫：紀錄只由伺服器的讀書流程改），別的角色的紀錄不寫。{@link #begin} 改寫封包欄位（物品），角色那邊由 {@link #charPages}（原版
  * {@code setAlreadyReadPagesForCharacter} 裡 {@code IsoGameCharacter.setAlreadyReadPages} 的同形改道）照 begin 判好的值寫。
  * 筆記內容（customPages）照原版。有 {@code EditItem} 權限的連線照原版。
  *
@@ -72,7 +72,7 @@ public final class MdcReadPagesGuard {
             if (container.parent instanceof IsoGameCharacter who) {
                 rec = who.getAlreadyReadPages(lit.getFullType());
                 // 用封包的原值判：物品被改回伺服器的值之後，不該拿它去降角色紀錄
-                toChar = own && who == cid.player.getPlayer() && sent >= 0 && sent <= rec ? sent : SKIP;
+                toChar = own && who == cid.player.getPlayer() && sent == rec ? sent : SKIP;
             }
             if (MODE == ON) {
                 p.alreadyReadPages = keep;
