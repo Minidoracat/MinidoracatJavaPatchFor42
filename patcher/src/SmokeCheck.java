@@ -2261,7 +2261,7 @@ public final class SmokeCheck {
         // 此錨紅＝TIS 又改了這段，重估是否復活 (b)。
         MethodNode vIdCtor = methodFromJar(jar, idCls, "<init>", "(Lzombie/characters/WornItems/WornItem;)V");
         failed += check("W20 (b) 退役依據：ItemDescription ctor getVisual=1、IFNULL=1、getTint=1、white 補值=1；ItemDescription 不出貨"
-                        + "（SyncClothingPacket 只有 W103 的 processServer 頭部，其餘方法不變由 W103 段驗）",
+                        + "（SyncClothingPacket 只有 W103 的 processServer 頭部與 W115 的 parse／parseClothing，其餘方法不變由 W103 段驗）",
                 countExactCalls(vIdCtor, Opcodes.INVOKEVIRTUAL, "zombie/inventory/InventoryItem",
                         "getVisual", "()L" + ivCls + ";") == 1
                 && countOpcode(vIdCtor, Opcodes.IFNULL) == 1
@@ -4160,6 +4160,7 @@ public final class SmokeCheck {
         failed += checkItemModDataGuard(jar, distJava);
         failed += checkItemStatsGuard(jar, distJava);
         failed += checkReadPagesGuard(jar, distJava);
+        failed += checkClothingStateGuard(jar, distJava);
         failed += checkObjectModDataGuard(jar, distJava);
         failed += checkWornItemGuard(jar, distJava);
         failed += checkTransactionExtraGuard(jar, distJava);
@@ -7876,13 +7877,19 @@ public final class SmokeCheck {
         failed += shaLocks(jar, "W102", ITEM_MODDATA_LOCKED);
         MethodNode pServer = method(distJava, pkt, "processServer", serverDesc);
         String entry = "zombie/network/packets/MdcItemStatsGuard";
-        failed += check("W102 手術後：processServer 頭部 aload_0／aload_2／W112 的 MdcItemStatsGuard.fieldsBegin（它第一行呼叫 begin，見 W112 契約），"
-                        + "其餘指令與 frames 不變；SyncItemFieldsPacket 除 processServer、parse（W112）、setAlreadyReadPagesForCharacter（W114）外其餘方法不變",
+        String sendRel = "INVOKEVIRTUAL " + pkt + ".sendToRelativeClients (Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;FF)V";
+        String fwdCall = "INVOKESTATIC zombie/network/packets/MdcClothingStateGuard.forward (L" + pkt + ";Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;FF)V";
+        String expectedServer = "    ALOAD 0\n    ALOAD 2\n    INVOKESTATIC " + entry + ".fieldsBegin " + beginDesc + "\n"
+                + vText.replace(insnLine(sendRel), insnLine(fwdCall));
+        failed += check("W102 手術後：processServer 頭部 aload_0／aload_2／W112 的 MdcItemStatsGuard.fieldsBegin（它第一行呼叫 begin，見 W112 契約）、"
+                        + "W115 的 sendToRelativeClients 改道 forward，其餘指令與 frames 不變；SyncItemFieldsPacket 除 processServer、parse（W112）、"
+                        + "setAlreadyReadPagesForCharacter（W114）、processClothing（W115）外其餘方法不變",
                 headCallSlotsOk(pServer, entry, "fieldsBegin", beginDesc, 0, 2)
-                && methodText(pServer).equals("    ALOAD 0\n    ALOAD 2\n    INVOKESTATIC " + entry + ".fieldsBegin " + beginDesc + "\n" + vText)
+                && methodText(pServer).equals(expectedServer)
                 && otherMethodsSame(jar, distJava, pkt, "processServer", serverDesc,
                         "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
-                        "setAlreadyReadPagesForCharacter", "(Lzombie/inventory/InventoryItem;)V"));
+                        "setAlreadyReadPagesForCharacter", "(Lzombie/inventory/InventoryItem;)V",
+                        "processClothing", "(Lzombie/inventory/InventoryItem;)V"));
         ClassNode g = classNode(distJava, guard);
         String bad = teleportHandlerViolations(g);
         failed += check("W102 helper 契約：catch 只有 RuntimeException／LinkageError／ReflectiveOperationException（沒有 Throwable、Error、catch-all），"
@@ -8151,6 +8158,316 @@ public final class SmokeCheck {
         return failed;
     }
 
+    /**
+     * W115：42.22.2 原版本體（去 debug 的 methodText SHA-256）。
+     * {@code SyncClothingPacket.parse} 與 {@code parseClothing} 已在 W103 的鎖（{@link #WORN_ITEM_LOCKED}）裡，W103 撤刀時搬過來；
+     * {@code SyncItemFieldsPacket.processServer} 已在 W112 的鎖（{@link #ITEM_STATS_LOCKED}）裡；W115 的 {@code fields} 入口掛在
+     * {@code MdcItemStatsGuard.fieldsBegin} 第三行，並共用 {@code MdcItemStatsGuard.own}／{@code exempt}。
+     */
+    static final String[][] CLOTHING_STATE_LOCKED = {
+            {"zombie/network/packets/SyncItemFieldsPacket", "processClothing", "(Lzombie/inventory/InventoryItem;)V",
+                    "1941cd0c12b4926df99ae3fa31b632103960c80ac0a3c713110ec655610eeeb8"},
+            {"zombie/network/packets/SyncItemFieldsPacket", "setData", "([Ljava/lang/Object;)V",
+                    "3de0fdcafadbbd24a3709c6658e4814b8bc9d4e4685eb1104eab0235cc983841"},
+            {"zombie/network/packets/SyncVisualsPacket", "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                    "f32fa81b3da25a1698c7e3afdc4e89131ea928aac77f16d9b40ccfe345cc7a82"},
+            {"zombie/network/packets/SyncVisualsPacket", "parsePatches", "(Lzombie/core/network/ByteBufferReader;Lzombie/core/skinnedmodel/visual/ItemVisual;)V",
+                    "c406b09c9b40fef0c1c27983046924a853d6fe4575d5c18c2d6a397fc09be114"},
+            {"zombie/network/packets/SyncVisualsPacket", "isConsistent", "(Lzombie/network/IConnection;)Z",
+                    "369e229840cba3f6afcbe682d11e05280a3128ac31120a7c745cf8e37b60cef5"},
+            {"zombie/network/packets/SyncVisualsPacket", "write", "(Lzombie/core/network/ByteBufferWriter;)V",
+                    "feefd809aa9c36308e1b2b88b7e9b2f12e1403162abbabd6f72e570f1959c00b"},
+            {"zombie/network/packets/SyncVisualsPacket", "processServer", "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V",
+                    "9d1cf9c592f05cf2397e89a59a8f9fc801a6aea13b403c17ea372be302174a59"},
+            {"zombie/inventory/types/Clothing", "removeAllPatches", "()V",
+                    "bdef16a3fe54b893ae0a7f82c1a38b58601857e4aa20e91661bd8e53fdbf6d4b"},
+            {"zombie/inventory/types/Clothing", "addPatchForSync", "(IIIZ)V",
+                    "deb850886a9fd9aef2ed3a0bda4ddb3d026b0f75137d145b52113be7a76bd191"},
+            {"zombie/inventory/types/Clothing", "getPatchType", "(Lzombie/characterTextures/BloodBodyPartType;)Lzombie/inventory/types/Clothing$ClothingPatch;",
+                    "2eb71959003d8a063a9ec5453747b7ab75016e33ee64ced0a6864f504cad9252"},
+            {"zombie/inventory/types/Clothing$ClothingPatch", "<init>", "(IIZ)V",
+                    "a8e0be8f78605ea4d184cf3b24188b369aad356fc0027e2acbf4137345e86e92"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "copyBlood", "(Lzombie/core/skinnedmodel/visual/ItemVisual;)V",
+                    "322ad5fd2b73a35cbfa804c393a985ad1f2c052d4e515622e83a0bd240b410a0"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "copyDirt", "(Lzombie/core/skinnedmodel/visual/ItemVisual;)V",
+                    "09ef5ca37f257a8b5924cdc42033babbea01d2ecfa4c497daf389c5f74f37b04"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "copyHoles", "(Lzombie/core/skinnedmodel/visual/ItemVisual;)V",
+                    "bfda00b49c09ef5612f85eac1fe04b6274eb2128a7fffaa5e67bf417bedf17d1"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "copyPatches", "(Lzombie/core/skinnedmodel/visual/ItemVisual;)V",
+                    "a8f144dd880bfd7c8a68acde6831bffcbb2e1568437d9135e7255ff95009cff2"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "getHole", "(Lzombie/characterTextures/BloodBodyPartType;)F",
+                    "f076473518159ffc03153311bf97f2854bf2cebdce5eb70774fc06db8e2ddbfa"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "setHole", "(Lzombie/characterTextures/BloodBodyPartType;)V",
+                    "55e0a5c4b2178521acfdf8a813c6c104e455299dd2c2a3371a292a01d05a849d"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "removeHole", "(I)V",
+                    "7c85dd92c1b09c3a5253b82edb93eb51f0c5f8fb29a134f339994146d6d26fdf"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "getBlood", "(Lzombie/characterTextures/BloodBodyPartType;)F",
+                    "9f6ada4a747fcebe33fb2ce64ea991d232870ee6084cc3ee623db723dec42a30"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "setBlood", "(Lzombie/characterTextures/BloodBodyPartType;F)V",
+                    "83b2b8bd83db6a3a9c717efb1b894a9c27009cb6c965e1e9e9953d6404778ad1"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "getDirt", "(Lzombie/characterTextures/BloodBodyPartType;)F",
+                    "1209c998b07ee936b81d547450b1a51799331c46bacdb6de97240d7916b4c37a"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "setDirt", "(Lzombie/characterTextures/BloodBodyPartType;F)V",
+                    "2ab596313ae017eda8e63c4fca49bf9f237202c3c5c80c7bda5dd2b1d8760c7e"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "getBasicPatch", "(Lzombie/characterTextures/BloodBodyPartType;)F",
+                    "a1b2ffa788843c557ecd955fc3a7810816e3989564bddd7fef695b6e3b4d5283"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "setBasicPatch", "(Lzombie/characterTextures/BloodBodyPartType;)V",
+                    "dd82138f028f691fb7ca89e215deb285e2294a959557657957f6b67421ea832a"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "getDenimPatch", "(Lzombie/characterTextures/BloodBodyPartType;)F",
+                    "a6d6cc2d682fc94a9af9dc2cfb182ad610904666219fa5728bab72e2e73039ac"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "setDenimPatch", "(Lzombie/characterTextures/BloodBodyPartType;)V",
+                    "bcc880ab48adec3f5ac491f0bef78536b6ba4a270318cbb60578a4f0541fb1a3"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "getLeatherPatch", "(Lzombie/characterTextures/BloodBodyPartType;)F",
+                    "8f2f4002c1e639affc84ae97db9a256e693873bcdd8fa0d03ad40de7b4453cd0"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "setLeatherPatch", "(Lzombie/characterTextures/BloodBodyPartType;)V",
+                    "b880ca0f4bce596ca86e2afcb42b725f1551eae53f81fee3b45f36cfe5bf745b"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "removePatch", "(I)V",
+                    "67972b86fd6a0e5cdd6816048bdabe10ed91f9e600bcad90661c8ebb00bdb614"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "getInventoryItem", "()Lzombie/inventory/InventoryItem;",
+                    "1d1a42fae4267e1c06e95631bc22178408c3928ae6b40c9ca2923d06dae94ef1"},
+            {"zombie/characters/WornItems/WornItems", "getItemVisuals", "(Lzombie/core/skinnedmodel/visual/ItemVisuals;)V",
+                    "c6d53f5a844cfd8f735727e136c886b5455d315cbfab53b69d91efaa268c9b3d"},
+            {"zombie/characters/IsoPlayer", "getItemVisuals", "(Lzombie/core/skinnedmodel/visual/ItemVisuals;)V",
+                    "951a6ccdb563238ff0a2df97639988c3873c12a77315928b50a6a0b32b835c92"},
+            {"zombie/characterTextures/BloodClothingType", "calcTotalBloodLevel", "(Lzombie/inventory/types/Clothing;)V",
+                    "b1de501b6eb49e82db7a911d75b526bc8987878ac893b4999b16655a95385262"},
+            {"zombie/characterTextures/BloodClothingType", "calcTotalDirtLevel", "(Lzombie/inventory/types/Clothing;)V",
+                    "66dafc4778374a1eec9d5b9aab2e88378b6fe80cff76e61006e41373e910d40d"},
+            {"zombie/characterTextures/BloodClothingType", "addHole", "(Lzombie/characterTextures/BloodBodyPartType;Lzombie/core/skinnedmodel/visual/HumanVisual;Ljava/util/ArrayList;Z)Z",
+                    "90ce7871d42691d7b72ad55b53f3812fa468f558d900d27ebd1ec9420f409a63"},
+            {"zombie/inventory/InventoryItem", "setContainer", "(Lzombie/inventory/ItemContainer;)V",
+                    "c0abfc3280dc7b59254b9a4c317aa908aa54e0f5eac9a366f99f1f68619ffa8f"},
+            {"zombie/network/fields/ContainerID", "set", "(Lzombie/inventory/ItemContainer;)V",
+                    "62e734292f6f2c0386b90fd8818914aa7456194dc00b64b9e1c09568e58e8972"},
+            {"zombie/inventory/types/Clothing", "getPatchesNumber", "()I",
+                    "d36d96015bc544de0f480725c38ed417e0e9901d5a283faa3cb5099ab3c7b2b4"},
+            {"zombie/network/GameServer", "getConnectionFromPlayer", "(Lzombie/characters/IsoPlayer;)Lzombie/core/raknet/UdpConnection;",
+                    "0f54aebd799e245147c6ab52cd14feab3f2884ba7e36d3fb5fac7e2cb06936c8"},
+            {"zombie/network/packets/SyncItemFieldsPacket", "writePatches", "(Lzombie/core/network/ByteBufferWriter;)V",
+                    "7bbd12dd5e233ea96b86688cb58ba222d865c628a1d9bf9af143fb506565dc5a"},
+            {"zombie/network/packets/SyncItemFieldsPacket", "writeItemVisual", "(Lzombie/core/network/ByteBufferWriter;)V",
+                    "21bc5dd183ddada2656a370db9a9e9f7fa6dc2dd6b7f62dccb87a07378ff9a3c"},
+            {"zombie/network/packets/INetworkPacket", "sendToRelativeClients",
+                    "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;FF)V",
+                    "f5f8a4d37be731171bac3de491aa358cdb3e08ffa5c4ab82fb15892b536a9e65"},
+    };
+
+    /**
+     * W115 衣物狀態同步驗證：存在理由（三個封包仍直接寫伺服器衣物、onServerPacket 先 parseServer 再 processServer、
+     * SyncVisuals／SyncClothing 轉發從伺服器重讀；變紅＝官方行為變了，先重估撤刀，不改斷言）、7 個手術掛點、
+     * helper 契約（fieldsBegin 第三個呼叫是 MdcClothingStateGuard.fields、不在 try 內、無跳轉可達；五個改道各自委派 1 次）、
+     * 負對照。
+     */
+    static int checkClothingStateGuard(Path jar, Path distJava) throws Exception {
+        int failed = 0;
+        String guard = "zombie/network/packets/MdcClothingStateGuard";
+        String fields = "zombie/network/packets/SyncItemFieldsPacket";
+        String cloth = "zombie/network/packets/SyncClothingPacket";
+        String vis = "zombie/network/packets/SyncVisualsPacket";
+        String serverDesc = "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V";
+        String parseDesc = "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V";
+        String clothingType = "zombie/inventory/types/Clothing";
+        String ivType = "zombie/core/skinnedmodel/visual/ItemVisual";
+        String itemDesc = "(Lzombie/inventory/InventoryItem;)V";
+
+        // 1. 上游指紋
+        String vFieldsProc = methodText(methodFromJar(jar, fields, "processServer", serverDesc));
+        String vFieldsCloth = methodText(methodFromJar(jar, fields, "processClothing", itemDesc));
+        String rmAll = "INVOKEVIRTUAL " + clothingType + ".removeAllPatches ()V";
+        String addPatch = "INVOKEVIRTUAL " + clothingType + ".addPatchForSync (IIIZ)V";
+        String copyBlood = "INVOKEVIRTUAL " + ivType + ".copyBlood (L" + ivType + ";)V";
+        String copyDirt = "INVOKEVIRTUAL " + ivType + ".copyDirt (L" + ivType + ";)V";
+        String copyHoles = "INVOKEVIRTUAL " + ivType + ".copyHoles (L" + ivType + ";)V";
+        String copyPatches = "INVOKEVIRTUAL " + ivType + ".copyPatches (L" + ivType + ";)V";
+        int procClothAt = vFieldsProc.indexOf(fields + ".processClothing " + itemDesc);
+        String sendRelSig = "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;FF)V";
+        String sendRel = "INVOKEVIRTUAL " + fields + ".sendToRelativeClients " + sendRelSig;
+        int sendRelAt = vFieldsProc.indexOf(insnLine(sendRel));
+        failed += check("W115 上游指紋 (SyncItemFields)：processServer 恰呼叫 processClothing 1 次與 sendToRelativeClients 1 次（後者在前者之後）；"
+                        + "processClothing 恰 1 處 removeAllPatches、1 處 addPatchForSync 與四個 copy*",
+                procClothAt >= 0 && procClothAt == vFieldsProc.lastIndexOf(fields + ".processClothing " + itemDesc)
+                && hasOnce(vFieldsProc, insnLine(sendRel))
+                && procClothAt < sendRelAt
+                && hasOnce(vFieldsCloth, insnLine(rmAll))
+                && hasOnce(vFieldsCloth, insnLine(addPatch))
+                && hasOnce(vFieldsCloth, insnLine(copyBlood))
+                && hasOnce(vFieldsCloth, insnLine(copyDirt))
+                && hasOnce(vFieldsCloth, insnLine(copyHoles))
+                && hasOnce(vFieldsCloth, insnLine(copyPatches)));
+
+        String vClothParse = methodText(methodFromJar(jar, cloth, "parse", parseDesc));
+        String vClothParseC = methodText(methodFromJar(jar, cloth, "parseClothing", "(Lzombie/core/network/ByteBufferReader;I)V"));
+        String vClothWriteC = methodText(methodFromJar(jar, cloth, "writeClothing", "(Lzombie/core/network/ByteBufferWriter;I)V"));
+        String getById = "INVOKEVIRTUAL zombie/inventory/ItemContainer.getItemWithID (I)Lzombie/inventory/InventoryItem;";
+        String getPatchType = "INVOKEVIRTUAL " + clothingType + ".getPatchType (Lzombie/characterTextures/BloodBodyPartType;)Lzombie/inventory/types/Clothing$ClothingPatch;";
+        failed += check("W115 上游指紋 (SyncClothing)：parse 恰呼叫 parseClothing 1 次；parseClothing 恰 1 處 getItemWithID、removeAllPatches、addPatchForSync；"
+                        + "writeClothing 仍讀伺服器衣物與補丁",
+                hasOnce(vClothParse, cloth + ".parseClothing ")
+                && hasOnce(vClothParseC, insnLine(getById))
+                && hasOnce(vClothParseC, insnLine(rmAll))
+                && hasOnce(vClothParseC, insnLine(addPatch))
+                && hasOnce(vClothWriteC, insnLine(getById))
+                && hasOnce(vClothWriteC, insnLine(getPatchType)));
+
+        String vVisParse = methodText(methodFromJar(jar, vis, "parse", parseDesc));
+        String vVisServer = methodText(methodFromJar(jar, vis, "processServer", serverDesc));
+        String vVisWrite = methodText(methodFromJar(jar, vis, "write", "(Lzombie/core/network/ByteBufferWriter;)V"));
+        String getVisuals = "INVOKEVIRTUAL zombie/characters/IsoPlayer.getItemVisuals (Lzombie/core/skinnedmodel/visual/ItemVisuals;)V";
+        String parsePatches = "INVOKEVIRTUAL " + vis + ".parsePatches (Lzombie/core/network/ByteBufferReader;Lzombie/core/skinnedmodel/visual/ItemVisual;)V";
+        String setCondNoSound = "INVOKEVIRTUAL " + clothingType + ".setConditionNoSound (I)V";
+        String onSrvPkt = methodText(methodFromJar(jar, "zombie/network/PacketTypes$PacketType", "onServerPacket",
+                "(Lzombie/core/network/ByteBufferReader;Lzombie/core/raknet/UdpConnection;)V"));
+        int psAt = onSrvPkt.indexOf("parseServer ");
+        int procAt = onSrvPkt.indexOf("processServer ");
+        failed += check("W115 上游指紋 (SyncVisuals & PacketTypes)：parse 恰 1 處 getItemVisuals／removeAllPatches／parsePatches／setConditionNoSound；"
+                        + "processServer 恰 1 處 sendToClients；write 仍呼叫 getItemVisuals；onServerPacket 先 parseServer 再 processServer",
+                hasOnce(vVisParse, insnLine(getVisuals))
+                && hasOnce(vVisParse, insnLine(rmAll))
+                && hasOnce(vVisParse, insnLine(parsePatches))
+                && hasOnce(vVisParse, insnLine(setCondNoSound))
+                && hasOnce(vVisServer, vis + ".sendToClients ")
+                && hasOnce(vVisWrite, insnLine(getVisuals))
+                && psAt >= 0 && procAt > psAt);
+
+        // 2. SHA 鎖
+        failed += shaLocks(jar, "W115", CLOTHING_STATE_LOCKED);
+
+        // 3. 手術後逐方法檢查
+        String fwdDesc = "(L" + fields + ";Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;FF)V";
+        MethodNode pFieldsServer = method(distJava, fields, "processServer", serverDesc);
+        failed += check("W115 手術後 (SyncItemFields.processServer)：恰 1 處 forward 改道、原 sendToRelativeClients 歸零",
+                countExactCalls(pFieldsServer, Opcodes.INVOKESTATIC, guard, "forward", fwdDesc) == 1
+                && countExactCalls(pFieldsServer, Opcodes.INVOKEVIRTUAL, fields, "sendToRelativeClients", sendRelSig) == 0);
+        MethodNode pFieldsCloth = method(distJava, fields, "processClothing", itemDesc);
+        String expectedFieldsCloth = vFieldsCloth
+                .replace(insnLine(rmAll), insnLine("INVOKESTATIC " + guard + ".removeAllPatches (L" + clothingType + ";)V"))
+                .replace(insnLine(addPatch), insnLine("INVOKESTATIC " + guard + ".addPatchForSync (L" + clothingType + ";IIIZ)V"));
+        failed += check("W115 手術後 (SyncItemFields)：processClothing 恰 2 處改道、原呼叫歸零、其餘指令與 frames 不變",
+                countExactCalls(pFieldsCloth, Opcodes.INVOKESTATIC, guard, "removeAllPatches", "(L" + clothingType + ";)V") == 1
+                && countExactCalls(pFieldsCloth, Opcodes.INVOKESTATIC, guard, "addPatchForSync", "(L" + clothingType + ";IIIZ)V") == 1
+                && countExactCalls(pFieldsCloth, Opcodes.INVOKEVIRTUAL, clothingType, "removeAllPatches", "()V") == 0
+                && countExactCalls(pFieldsCloth, Opcodes.INVOKEVIRTUAL, clothingType, "addPatchForSync", "(IIIZ)V") == 0
+                && methodText(pFieldsCloth).equals(expectedFieldsCloth));
+
+        MethodNode pClothParse = method(distJava, cloth, "parse", parseDesc);
+        MethodNode pClothParseC = method(distJava, cloth, "parseClothing", "(Lzombie/core/network/ByteBufferReader;I)V");
+        String cpDesc = "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V";
+        String ciDesc = "(Lzombie/inventory/ItemContainer;I)Lzombie/inventory/InventoryItem;";
+        failed += check("W115 手術後 (SyncClothing)：parse 頭部 aload_1／aload_2／clothingParse，"
+                        + "parseClothing 恰 1 處 getItemWithID 改道 clothingItem、原呼叫歸零、其餘指令與 frames 不變",
+                headCallSlotsOk(pClothParse, guard, "clothingParse", cpDesc, 1, 2)
+                && methodText(pClothParse).equals("    ALOAD 1\n    ALOAD 2\n    INVOKESTATIC " + guard + ".clothingParse " + cpDesc + "\n" + vClothParse)
+                && countExactCalls(pClothParseC, Opcodes.INVOKESTATIC, guard, "clothingItem", ciDesc) == 1
+                && countExactCalls(pClothParseC, Opcodes.INVOKEVIRTUAL, "zombie/inventory/ItemContainer", "getItemWithID", "(I)Lzombie/inventory/InventoryItem;") == 0
+                && methodText(pClothParseC).equals(vClothParseC.replace(insnLine(getById), insnLine("INVOKESTATIC " + guard + ".clothingItem " + ciDesc))));
+
+        MethodNode pVisParse = method(distJava, vis, "parse", parseDesc);
+        MethodNode pVisServer = method(distJava, vis, "processServer", serverDesc);
+        String vaDesc = "(L" + vis + ";Lzombie/core/raknet/UdpConnection;)V";
+        String vlDesc = "(Lzombie/characters/IsoPlayer;Lzombie/core/skinnedmodel/visual/ItemVisuals;)V";
+        String csgCls = "zombie/mdc/ClothingSyncGuard";
+        String cpCls = "zombie/network/fields/character/ConnectionPlayer";
+        String expectedVisParse = vVisParse
+                .replace(insnLine("INVOKEVIRTUAL " + cpCls + ".getPlayer ()Lzombie/characters/IsoPlayer;"),
+                        insnLine("INVOKESTATIC " + csgCls + ".parsePlayer (L" + cpCls + ";)Lzombie/characters/IsoPlayer;"))
+                .replace(insnLine("INVOKEVIRTUAL zombie/debug/DebugType.error (Ljava/lang/Object;)V"),
+                        insnLine("INVOKESTATIC " + csgCls + ".onVisualsMismatch (Lzombie/debug/DebugType;Ljava/lang/Object;)V"))
+                .replace(insnLine(getVisuals), insnLine("INVOKESTATIC " + guard + ".visualsList " + vlDesc));
+        failed += check("W115 手術後 (SyncVisuals)：parse 恰 1 處 visualsList（getItemVisuals 歸零）、processServer 頭部 aload_0／aload_2／visualsApply，"
+                        + "其餘方法與指令不變",
+                countExactCalls(pVisParse, Opcodes.INVOKESTATIC, guard, "visualsList", vlDesc) == 1
+                && countExactCalls(pVisParse, Opcodes.INVOKEVIRTUAL, "zombie/characters/IsoPlayer", "getItemVisuals",
+                        "(Lzombie/core/skinnedmodel/visual/ItemVisuals;)V") == 0
+                && methodText(pVisParse).equals(expectedVisParse)
+                && headCallSlotsOk(pVisServer, guard, "visualsApply", vaDesc, 0, 2)
+                && methodText(pVisServer).equals("    ALOAD 0\n    ALOAD 2\n    INVOKESTATIC " + guard + ".visualsApply " + vaDesc + "\n" + vVisServer)
+                && otherMethodsSame(jar, distJava, vis, "parse", parseDesc, "processServer", serverDesc));
+
+        // 4. helper 契約 + 負對照
+        ClassNode g = classNode(distJava, guard);
+        String bad = teleportHandlerViolations(g);
+        MethodNode mRm = declaredMethod(g, "removeAllPatches", "(L" + clothingType + ";)V");
+        MethodNode mAdd = declaredMethod(g, "addPatchForSync", "(L" + clothingType + ";IIIZ)V");
+        MethodNode mCi = declaredMethod(g, "clothingItem", ciDesc);
+        MethodNode mVl = declaredMethod(g, "visualsList", vlDesc);
+        MethodNode mFwd = declaredMethod(g, "forward", fwdDesc);
+        boolean delegateOk = countExactCalls(mRm, Opcodes.INVOKEVIRTUAL, clothingType, "removeAllPatches", "()V") == 1
+                && callsInTry(mRm, Opcodes.INVOKEVIRTUAL, clothingType, "removeAllPatches", "()V") == 0
+                && countExactCalls(mAdd, Opcodes.INVOKEVIRTUAL, clothingType, "addPatchForSync", "(IIIZ)V") == 1
+                && callsInTry(mAdd, Opcodes.INVOKEVIRTUAL, clothingType, "addPatchForSync", "(IIIZ)V") == 0
+                && countExactCalls(mCi, Opcodes.INVOKEVIRTUAL, "zombie/inventory/ItemContainer", "getItemWithID", "(I)Lzombie/inventory/InventoryItem;") == 1
+                && callsInTry(mCi, Opcodes.INVOKEVIRTUAL, "zombie/inventory/ItemContainer", "getItemWithID", "(I)Lzombie/inventory/InventoryItem;") == 0
+                && countExactCalls(mVl, Opcodes.INVOKEVIRTUAL, "zombie/characters/IsoPlayer", "getItemVisuals",
+                        "(Lzombie/core/skinnedmodel/visual/ItemVisuals;)V") == 1
+                && callsInTry(mVl, Opcodes.INVOKEVIRTUAL, "zombie/characters/IsoPlayer", "getItemVisuals",
+                        "(Lzombie/core/skinnedmodel/visual/ItemVisuals;)V") == 0
+                && countExactCalls(mFwd, Opcodes.INVOKEVIRTUAL, fields, "sendToRelativeClients", sendRelSig) == 1
+                && callsInTry(mFwd, Opcodes.INVOKEVIRTUAL, fields, "sendToRelativeClients", sendRelSig) == 0;
+
+        MethodNode fb = declaredMethod(classNode(distJava, "zombie/network/packets/MdcItemStatsGuard"), "fieldsBegin",
+                "(L" + fields + ";Lzombie/core/raknet/UdpConnection;)V");
+        List<MethodInsnNode> fbCalls = new ArrayList<>();
+        for (AbstractInsnNode in = fb == null ? null : fb.instructions.getFirst(); in != null && fbCalls.size() < 3; in = in.getNext()) {
+            if (in instanceof MethodInsnNode mi) {
+                fbCalls.add(mi);
+            }
+        }
+        MethodInsnNode third = fbCalls.size() == 3 ? fbCalls.get(2) : null;
+        boolean thirdOutsideTry = third != null;
+        for (TryCatchBlockNode t : fb == null ? List.<TryCatchBlockNode>of() : fb.tryCatchBlocks) {
+            int at = fb.instructions.indexOf(third);
+            if (fb.instructions.indexOf(t.start) <= at && at < fb.instructions.indexOf(t.end)) {
+                thirdOutsideTry = false;
+            }
+        }
+        boolean straight = third != null && straightTo(fb, third);
+        failed += check("W115 helper 契約：catch 只准 RuntimeException／LinkageError／ReflectiveOperationException、log 在雙型別 try 內、"
+                        + "五個改道各委派原方法恰 1 次且在 try 外；fieldsBegin 第三個呼叫是 MdcClothingStateGuard.fields、不在 try 內、無跳轉可達" + bad,
+                bad.isEmpty() && delegateOk && third != null
+                && third.getOpcode() == Opcodes.INVOKESTATIC && third.owner.equals(guard) && third.name.equals("fields")
+                && third.desc.equals("(L" + fields + ";Lzombie/core/raknet/UdpConnection;)V")
+                && thirdOutsideTry && straight);
+
+        // 負對照
+        MethodNode pVisWrite = method(distJava, vis, "write", "(Lzombie/core/network/ByteBufferWriter;)V");
+        MethodNode pClothWriteC = method(distJava, cloth, "writeClothing", "(Lzombie/core/network/ByteBufferWriter;I)V");
+        failed += check("W115 負對照：SyncVisuals.write 的 getItemVisuals 與 SyncClothing.writeClothing 的 getItemWithID 未被改道",
+                countExactCalls(pVisWrite, Opcodes.INVOKESTATIC, guard, "visualsList", vlDesc) == 0
+                && countExactCalls(pVisWrite, Opcodes.INVOKEVIRTUAL, "zombie/characters/IsoPlayer", "getItemVisuals",
+                        "(Lzombie/core/skinnedmodel/visual/ItemVisuals;)V") == 1
+                && countExactCalls(pClothWriteC, Opcodes.INVOKESTATIC, guard, "clothingItem", ciDesc) == 0
+                && countExactCalls(pClothWriteC, Opcodes.INVOKEVIRTUAL, "zombie/inventory/ItemContainer", "getItemWithID",
+                        "(I)Lzombie/inventory/InventoryItem;") == 1);
+
+        ClassNode widened = classNode(distJava, guard);
+        MethodNode wFields = declaredMethod(widened, "fields", "(L" + fields + ";Lzombie/core/raknet/UdpConnection;)V");
+        boolean mutable = wFields != null && !wFields.tryCatchBlocks.isEmpty();
+        if (mutable) {
+            wFields.tryCatchBlocks.get(0).type = "java/lang/Throwable";
+        }
+        ClassNode unguarded = classNode(distJava, guard);
+        MethodNode uAnn = declaredMethod(unguarded, "announce", "()V");
+        boolean cleared = uAnn != null && !uAnn.tryCatchBlocks.isEmpty();
+        if (cleared) {
+            uAnn.tryCatchBlocks.clear();
+        }
+        boolean inserted = third != null;
+        if (inserted) {
+            fb.instructions.insertBefore(third, new InsnNode(Opcodes.RETURN));
+        }
+        failed += check("W115 負對照：fields 的 catch 放寬成 Throwable、announce 的 log 拿掉 try、fieldsBegin 在 fields 前插 return 都會紅",
+                mutable && !teleportHandlerViolations(widened).isEmpty()
+                && cleared && !teleportHandlerViolations(unguarded).isEmpty()
+                && inserted && !straightTo(fb, third));
+        return failed;
+    }
+
+    /** {@code text} 內恰出現 1 次 {@code sub}。 */
+    static boolean hasOnce(String text, String sub) {
+        int i = text.indexOf(sub);
+        return i >= 0 && i == text.lastIndexOf(sub);
+    }
+
     /** 方法開頭到 target 之間沒有跳轉、switch、return 或 throw：target 一定會執行到。 */
     static boolean straightTo(MethodNode m, AbstractInsnNode target) {
         for (AbstractInsnNode in = m.instructions.getFirst(); in != null && in != target; in = in.getNext()) {
@@ -8337,6 +8654,7 @@ public final class SmokeCheck {
      * W103：42.22.2 原版本體（去 debug 的 methodText SHA-256）。begin 靠 process「背包查不到才走後備分支、過程中不動背包」
      *（process 途中改狀態的只有 WornItems.setItem／remove，兩個都只動穿戴清單）；enforce 拿掉項目後的結果靠 process 開頭的
      * 卸下段（lambda$process$0、isItemsContains）；「伺服器不處理被拿掉的項目」另靠 parse 只碰背包裡找得到的 ID。
+     * {@code parse} 與 {@code parseClothing} 與 W115（{@link #CLOTHING_STATE_LOCKED}）共用，W103 撤刀時搬過去。
      */
     static final String[][] WORN_ITEM_LOCKED = {
             {"zombie/network/packets/SyncClothingPacket", "process", "()V",
@@ -8397,10 +8715,12 @@ public final class SmokeCheck {
                         .contains("GETFIELD " + pkt + ".items : Ljava/util/ArrayList;"));
         failed += shaLocks(jar, "W103", WORN_ITEM_LOCKED);
         MethodNode pServer = method(distJava, pkt, "processServer", serverDesc);
-        failed += check("W103 手術後：processServer 頭部 aload_0／aload_2／begin，其餘指令與 frames 不變；SyncClothingPacket 其餘方法不變",
+        failed += check("W103 手術後：processServer 頭部 aload_0／aload_2／begin，其餘指令與 frames 不變；SyncClothingPacket 除 processServer、parse（W115）、parseClothing（W115）外其餘方法不變",
                 headCallSlotsOk(pServer, guard, "begin", beginDesc, 0, 2)
                 && methodText(pServer).equals("    ALOAD 0\n    ALOAD 2\n    INVOKESTATIC " + guard + ".begin " + beginDesc + "\n" + vText)
-                && otherMethodsSame(jar, distJava, pkt, "processServer", serverDesc));
+                && otherMethodsSame(jar, distJava, pkt, "processServer", serverDesc,
+                        "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                        "parseClothing", "(Lzombie/core/network/ByteBufferReader;I)V"));
         ClassNode g = classNode(distJava, guard);
         String bad = teleportHandlerViolations(g);
         String beginText = methodText(declaredMethod(g, "begin", beginDesc));

@@ -891,7 +891,7 @@ public final class PatchConfig {
                 "(Lzombie/vehicles/BaseVehicle;)V");
         permRemove.expectedHits = 1;
 
-        // ---- W20 衣物同步觀測（2026-08-28 立案；docs/patches.md 2ah）----
+        // ---- W20 衣物同步觀測（2026-08-28 立案；docs/patches.md 2ah）＋W115 衣物狀態同步驗證（docs/patches.md 2dw）----
         // 8/28 當輪 log 叢集：SyncVisuals mismatch ×129。(c) SyncVisuals 是純 positional 協定
         // （wire 無 item identity），跳項/clamp 會索引錯位套錯衣服，vanilla 整包拒絕反而安全——
         // 只觀測：redirect parse 的 ConnectionPlayer.getPlayer（捕獲 parse 對象）＋mismatch error
@@ -899,6 +899,9 @@ public final class PatchConfig {
         // 42.22.2：PlayerID playerId 欄位改成 ConnectionPlayer player，parse 只在 isConsistent
         // 後取一次 getPlayer 存進 slot 3，後段 getPrimaryHandItem／getInventory 改讀 aload_3
         // （原 3 處 getPlayer → 1 處）；error callsite 與整包 return 語境不變。
+        // W115（2dw）：同一 ClassPatch 上，parse 另改道 IsoPlayer.getItemVisuals → MdcClothingStateGuard.visualsList
+        // （on 時把 Clothing 的格子換成空白 ItemVisual，parse 階段不寫伺服器的 Clothing；非 Clothing 照原版），processServer 頭部掛 visualsApply（slots 0、2，
+        // 逐件合併：補丁與耐久留伺服器值，洞只收無補丁部位新增，血髒只收增加）。-Dmdc.clothingStateGuard=on|observe|off，預設 on。
         // (a) ContainerIdProbe 已於 2026-09-27 退役：9/23–9/26 共 40 個 session 每 session 僅 0–3 次 square-null，屬低頻原版現象。
         // (b) ItemDescription ctor tint 修復（getTint→tintOf）＋W20-2 ctor 頭部 onItemDescription＋
         // SyncClothingPacket.set 頭部 onClothingSet 已於 2026-11-10 42.22.2 對版退役：原版 ctor 改成
@@ -907,6 +910,7 @@ public final class PatchConfig {
         // 復活：git checkout 3f79700 -- patcher/src/PatchConfig.java patcher/src/SmokeCheck.java build.ps1
         //   patcher/game/zombie/mdc/ClothingSyncGuard.java patcher/tests/clothing-sync-guard（三檔只取 W20 段）
 
+        String clothingStateGuard = "zombie/network/packets/MdcClothingStateGuard";
         Patcher.ClassPatch syncVisuals = new Patcher.ClassPatch(
                 "zombie/network/packets/SyncVisualsPacket");
         Patcher.MethodOps svpParse = syncVisuals.method("parse",
@@ -918,7 +922,16 @@ public final class PatchConfig {
         svpParse.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
                 "zombie/debug/DebugType", "error", "(Ljava/lang/Object;)V",
                 "zombie/mdc/ClothingSyncGuard", "onVisualsMismatch"));
-        svpParse.expectedHits = 2;   // getPlayer 1 + error 1
+        svpParse.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
+                "zombie/characters/IsoPlayer", "getItemVisuals",
+                "(Lzombie/core/skinnedmodel/visual/ItemVisuals;)V",
+                clothingStateGuard, "visualsList"));
+        svpParse.expectedHits = 3;   // getPlayer 1 + error 1 + getItemVisuals 1
+        Patcher.MethodOps svpServer = syncVisuals.method("processServer",
+                "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V");
+        svpServer.headCall = new Patcher.HeadCall(clothingStateGuard, "visualsApply",
+                "(Lzombie/network/packets/SyncVisualsPacket;Lzombie/core/raknet/UdpConnection;)V", new int[]{0, 2});
+        svpServer.expectedHits = 1;
         patches.add(syncVisuals);
 
         // ---- W23 每 Steam 身分帳號上限的登入期執法（2026-09-06；docs/patches.md 2ak）----
@@ -1098,13 +1111,19 @@ public final class PatchConfig {
         // W114：書本已讀頁數同步驗證（docs/patches.md 2dv），同一個 ClassPatch。fieldsBegin 第二行呼叫 MdcReadPagesGuard.begin（物品頁數
         // 只收不高於伺服器的值，別人的容器一律伺服器值）；setAlreadyReadPagesForCharacter 裡唯一的 IsoGameCharacter.setAlreadyReadPages
         // 改道 charPages（角色紀錄只收送出者自己且不高於伺服器紀錄的值）。-Dmdc.readPagesGuard=on|observe|off，預設 on。
+        // W115：衣物狀態同步驗證（docs/patches.md 2dw），同一個 ClassPatch。fieldsBegin 第三行呼叫 MdcClothingStateGuard.fields（補丁與補丁外觀
+        // 留伺服器值、洞與血髒照規則合併）；processClothing 裡唯一的 Clothing.removeAllPatches 與 Clothing.addPatchForSync 改道同名 helper；
+        // processServer 裡唯一的 sendToRelativeClients 改道 forward（on 時衣物處理出過例外的那一包不轉發）。
         String itemStatsGuard = "zombie/network/packets/MdcItemStatsGuard";
         Patcher.ClassPatch itemFields = new Patcher.ClassPatch("zombie/network/packets/SyncItemFieldsPacket");
         Patcher.MethodOps itemFieldsServer = itemFields.method("processServer",
                 "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V");
         itemFieldsServer.headCall = new Patcher.HeadCall(itemStatsGuard, "fieldsBegin",
                 "(Lzombie/network/packets/SyncItemFieldsPacket;Lzombie/core/raknet/UdpConnection;)V", new int[]{0, 2});
-        itemFieldsServer.expectedHits = 1;
+        itemFieldsServer.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/network/packets/SyncItemFieldsPacket",
+                "sendToRelativeClients", "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;FF)V",
+                clothingStateGuard, "forward"));
+        itemFieldsServer.expectedHits = 2;   // fieldsBegin＋W115 forward
         Patcher.MethodOps itemFieldsParse = itemFields.method("parse",
                 "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V");
         itemFieldsParse.headCall = new Patcher.HeadCall(itemStatsGuard, "parseBegin",
@@ -1116,6 +1135,12 @@ public final class PatchConfig {
         itemFieldsChar.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/characters/IsoGameCharacter",
                 "setAlreadyReadPages", "(Ljava/lang/String;I)V", "zombie/network/packets/MdcReadPagesGuard", "charPages"));
         itemFieldsChar.expectedHits = 1;
+        Patcher.MethodOps itemFieldsClothing = itemFields.method("processClothing", "(Lzombie/inventory/InventoryItem;)V");
+        itemFieldsClothing.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/inventory/types/Clothing",
+                "removeAllPatches", "()V", clothingStateGuard, "removeAllPatches"));
+        itemFieldsClothing.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/inventory/types/Clothing",
+                "addPatchForSync", "(IIIZ)V", clothingStateGuard, "addPatchForSync"));
+        itemFieldsClothing.expectedHits = 2;   // removeAllPatches＋addPatchForSync
         patches.add(itemFields);
 
         // W112：ItemStatsPacket.processServer 頭部 statsBegin(packet, connection)（slots 0、2）：applyItemStats 之前改寫封包欄位——
@@ -1197,12 +1222,24 @@ public final class PatchConfig {
         // 封包列的穿戴物在伺服器那位玩家的背包裡找不到時記一行（不看穿戴欄；顯示用物品——傷口與繃帶的模型、原版化妝品——只累計，記 bodyModels 行），
         // enforce 整包判斷完才從封包的清單拿掉；原版 process 與轉發照跑。
         // -Dmdc.wornItemGuard=observe|enforce|off，預設 observe。
+        // W115（docs/patches.md 2dw）：同一個 ClassPatch，parse 頭部 clothingParse(b, connection)（slots 1、2），parseClothing 裡唯一的
+        // ItemContainer.getItemWithID 改道 clothingItem（on 時回傳 null，讓原版讀完位元組但不改衣物補丁）。
         Patcher.ClassPatch clothingSync = new Patcher.ClassPatch("zombie/network/packets/SyncClothingPacket");
         Patcher.MethodOps clothingSyncServer = clothingSync.method("processServer",
                 "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V");
         clothingSyncServer.headCall = new Patcher.HeadCall("zombie/network/packets/MdcWornItemGuard", "begin",
                 "(Lzombie/network/packets/SyncClothingPacket;Lzombie/core/raknet/UdpConnection;)V", new int[]{0, 2});
         clothingSyncServer.expectedHits = 1;
+        Patcher.MethodOps clothingSyncParse = clothingSync.method("parse",
+                "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V");
+        clothingSyncParse.headCall = new Patcher.HeadCall(clothingStateGuard, "clothingParse",
+                "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V", new int[]{1, 2});
+        clothingSyncParse.expectedHits = 1;
+        Patcher.MethodOps clothingSyncParseClothing = clothingSync.method("parseClothing",
+                "(Lzombie/core/network/ByteBufferReader;I)V");
+        clothingSyncParseClothing.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/inventory/ItemContainer",
+                "getItemWithID", "(I)Lzombie/inventory/InventoryItem;", clothingStateGuard, "clothingItem"));
+        clothingSyncParseClothing.expectedHits = 1;
         patches.add(clothingSync);
 
         // W104：衣物換型種類驗證（docs/patches.md 2dl）。物品交易這條路：Transaction.updateItem 換型分支的 CreateItem(item, extra) 改道

@@ -2385,7 +2385,7 @@ null（`nullTint` 路徑才有 `describeItem(visual)`）。補一刀 ctor 頭部
 
 **(b)／W20-2 退役（42.22.2 原版已修）**：`SyncClothingPacket$ItemDescription.<init>(WornItem)` 改成只呼叫一次 `getItem().getVisual()` 存進 slot 2，`ifnull` 時 `baseTexture`／`textureChoice` 給 -1，不是 null 才讀 `getBaseTexture`／`getTextureChoice`／`getTint`；之後 `tint` 仍是 null 就補 `ImmutableColor.white`——與本刀 enforce 相同。本節「撤刀訊號」預告的守衛已補上（形狀不同：IFNONNULL 從 2 變成 1 個 IFNULL＋1 個 IFNONNULL，所以是人工判定）。刪除 `ItemDescription.<init>` 的 `getTint` 改道與頭部 `onItemDescription`、`SyncClothingPacket.set` 頭部 `onClothingSet`（它只為 (b) 的 log 記玩家），兩個 class 不再出貨；`ClothingSyncGuard` 只留 (c)，`-Dmdc.clothingTintGuard` 失效（正式服 JVM json 裡的 `=1` 留著無害）。SmokeCheck 改釘退役依據：ctor `getVisual`=1、IFNULL=1、`getTint`=1、`ImmutableColor.white` 讀取 1，且兩個 class 不出貨。復活：`git checkout 3f79700 -- patcher/src/PatchConfig.java patcher/src/SmokeCheck.java build.ps1 patcher/game/zombie/mdc/ClothingSyncGuard.java patcher/tests/clothing-sync-guard`（前三檔只取 W20 段）。
 
-**(c) 重新錨定**：42.22 的封包玩家欄位由 `PlayerID playerId` 改成 `ConnectionPlayer player`，`parse` 在 `isConsistent` 之後只呼叫一次 `ConnectionPlayer.getPlayer()` 存進 slot 3，後段 `getPrimaryHandItem`／`getInventory` 改讀 `aload_3`（原本 3 處 `PlayerID.getPlayer()` → 1 處）。改道目標換成 `ConnectionPlayer.getPlayer()`、`parsePlayer` 參數型別跟著換，`expectedHits` 4 → 2（getPlayer 1＋error 1）；mismatch 的 `DebugType.error(Object)` callsite、`getItemVisuals` 與整包 return 語境不變。`ClothingSyncGuardTest` 改成 observe／off 兩組態（parseCounts、parsePlayer 委派與捕獲、mismatch 分佈）。
+**(c) 重新錨定**：42.22 的封包玩家欄位由 `PlayerID playerId` 改成 `ConnectionPlayer player`，`parse` 在 `isConsistent` 之後只呼叫一次 `ConnectionPlayer.getPlayer()` 存進 slot 3，後段 `getPrimaryHandItem`／`getInventory` 改讀 `aload_3`（原本 3 處 `PlayerID.getPlayer()` → 1 處）。改道目標換成 `ConnectionPlayer.getPlayer()`、`parsePlayer` 參數型別跟著換，`expectedHits` 4 → 2（getPlayer 1＋error 1）；mismatch 的 `DebugType.error(Object)` callsite、`getItemVisuals` 與整包 return 語境不變。`ClothingSyncGuardTest` 改成 observe／off 兩組態（parseCounts、parsePlayer 委派與捕獲、mismatch 分佈）。W115（[2dw](#2dw)）起同一個 `SyncVisualsPacket` ClassPatch 在 `parse` 新增 `IsoPlayer.getItemVisuals` 改道並在 `processServer` 頭部加 `visualsApply`（`expectedHits` 2 → 3、總命中 4）。
 
 ---
 
@@ -5703,7 +5703,7 @@ ERROR: General > GameWindow.frameStep> Exception thrown
 
 **保留鍵**：`-Dmdc.itemModDataKeys`（逗號分隔；預設值在 `MdcItemModDataGuard`）。不在清單裡的鍵不受影響。
 
-**手術**：`SyncItemFieldsPacket.processServer` 頭部 `MdcItemModDataGuard.begin(packet, connection)`（HeadCall slots 0、2；新 ClassPatch，命中 1），原版指令一條都不改。W112 起這個頭部改呼叫 `MdcItemStatsGuard.fieldsBegin`，它的第一個呼叫就是 `begin`，`parse` 也由 W112 掛鉤（見 [2dt](#2dt)）；第二個呼叫是 W114 的 `MdcReadPagesGuard.begin`（見 [2dv](#2dv)）。helper 判不出物品（例外）時把封包的 modData 設成 null：這一包的 modData 整份不套用、伺服器那份不動，其他欄位照常，並記一行 `dropped`；`LinkageError` 以外的 `Error` 照常外拋。
+**手術**：`SyncItemFieldsPacket.processServer` 頭部 `MdcItemModDataGuard.begin(packet, connection)`（HeadCall slots 0、2；新 ClassPatch，命中 1），原版指令一條都不改。W112 起這個頭部改呼叫 `MdcItemStatsGuard.fieldsBegin`，它的第一個呼叫就是 `begin`，`parse` 也由 W112 掛鉤（見 [2dt](#2dt)）；第二個呼叫是 W114 的 `MdcReadPagesGuard.begin`（見 [2dv](#2dv)）；第三個呼叫是 W115 的 `MdcClothingStateGuard.fields`，`processClothing` 與 `processServer` 的轉發呼叫也由 W115 掛鉤（見 [2dw](#2dw)）。helper 判不出物品（例外）時把封包的 modData 設成 null：這一包的 modData 整份不套用、伺服器那份不動，其他欄位照常，並記一行 `dropped`；`LinkageError` 以外的 `Error` 照常外拋。
 
 console（`kept`、`dropped` 合計每 10 秒最多 20 行）：
 
@@ -5735,7 +5735,7 @@ console（`kept`、`dropped` 合計每 10 秒最多 20 行）：
 
 **檢查**：逐項看封包列的穿戴物，背包裡找不到 ID 的那幾項（無對應項）各記一行。`observe` 只記；`enforce` 另把無對應項從封包的清單拿掉，之後原版流程照跑：伺服器不處理那幾項，轉發給其他客戶端的清單也沒有它們，其餘各項照穿。封包只指得到送出連線自己的玩家（原版）。顯示用物品正常遊玩就不在背包裡，有兩類：傷口與繃帶的模型，以及化妝介面預覽用的化妝品（原版的 27 種，只有外觀、沒有數值）。種類屬於這兩類、封包的位置也是原版穿它的位置（繃帶 `base:bandage`、傷口 `base:wound`、化妝品是物品腳本裡它自己的化妝位置）的無對應項不逐項記，只累計，第一次出現與之後每 10 分鐘最多各記一行 `bodyModels`，`enforce` 也把它們留在清單、照原版處理；位置不對，或那個 ID 當下已經穿著顯示用物品以外的東西時不算這一類，照樣逐項記，`enforce` 照樣拿掉。
 
-**手術**：`SyncClothingPacket.processServer` 頭部 `MdcWornItemGuard.begin(packet, connection)`（HeadCall slots 0、2；新 ClassPatch，命中 1），原版指令一條都不改。整包判斷完才動清單；判斷途中出例外時清單原封不動、這一包照原版處理（兩種模式都是），記一行 `anomaly`；`LinkageError` 以外的 `Error` 照常外拋。客戶端給的種類字串進 log 前截成 64 字元、只留英數與 `._-:`。W20 (b) 退役後 `SyncClothingPacket` 原本不出貨，這一刀讓它重新出貨，改的只有 `processServer` 頭部。
+**手術**：`SyncClothingPacket.processServer` 頭部 `MdcWornItemGuard.begin(packet, connection)`（HeadCall slots 0、2；新 ClassPatch，命中 1），原版指令一條都不改。整包判斷完才動清單；判斷途中出例外時清單原封不動、這一包照原版處理（兩種模式都是），記一行 `anomaly`；`LinkageError` 以外的 `Error` 照常外拋。客戶端給的種類字串進 log 前截成 64 字元、只留英數與 `._-:`。W20 (b) 退役後 `SyncClothingPacket` 原本不出貨，這一刀讓它重新出貨，改的只有 `processServer` 頭部；W115（[2dw](#2dw)）起同一個 ClassPatch 另於 `parse` 頭部與 `parseClothing` 掛鉤，`processServer` 本體仍只有這一刀改動。
 
 console（`unbacked`、`anomaly` 合計每 10 秒最多 20 行）：
 
@@ -5761,7 +5761,7 @@ console（`unbacked`、`anomaly` 合計每 10 秒最多 20 行）：
 
 **部署**：manifest 新增 `zombie/network/packets/MdcWornItemGuard.class` 與 `zombie/network/packets/SyncClothingPacket.class`（188 → 190 個 class：85 個 patched class、250 個命中點、105 個 helper）。
 
-**退場**：官方在伺服器端驗證這個封包列的物品，或 SmokeCheck 的上游指紋／SHA 鎖轉紅時重估。
+**退場**：官方在伺服器端驗證這個封包列的物品，或 SmokeCheck 的上游指紋／SHA 鎖轉紅時重估。W115（[2dw](#2dw)）還在時，`SyncClothingPacket` 的 ClassPatch 與 `parse`／`parseClothing` 的 SHA 鎖要留給 W115，撤 W103 時只刪 `processServer` 的 HeadCall，不刪整個 ClassPatch。
 
 <a id="2dl"></a>
 ## 2dl. 衣物換型種類驗證（W104，server，預設 on）
@@ -6119,7 +6119,7 @@ BIG 行：每次啟動前 3 次過半或重找過多（`cause=half`／`reloc`）
 **手術**（4 個新命中點：3 個頭部插入，加上 `parse` 裡 1 處 `FluidContainer.load` 同形改道；其餘原版指令不改）：
 - `ItemStatsPacket.processServer` 頭部 `MdcItemStatsGuard.statsBegin(packet, connection)`（HeadCall slots 0、2；新 ClassPatch）。
 - `SyncItemActivatedPacket.processServer` 頭部 `activatedBegin`（同上；新 ClassPatch）。
-- `SyncItemFieldsPacket.processServer` 頭部改呼叫 `fieldsBegin`（沿用 W102 的 ClassPatch 與命中點）：第一個呼叫就是 W102 的 `MdcItemModDataGuard.begin`，第二個是 W114 的 `MdcReadPagesGuard.begin`（[2dv](#2dv)），之後才處理數值。
+- `SyncItemFieldsPacket.processServer` 頭部改呼叫 `fieldsBegin`（沿用 W102 的 ClassPatch 與命中點）：第一個呼叫就是 W102 的 `MdcItemModDataGuard.begin`，第二個是 W114 的 `MdcReadPagesGuard.begin`（[2dv](#2dv)），第三個是 W115 的 `MdcClothingStateGuard.fields`（[2dw](#2dw)），之後才在自己的開關之後處理數值。
 - `SyncItemFieldsPacket.parse` 頭部 `parseBegin`（記下這一包與連線），唯一的 `FluidContainer.load` 同形改道 `fluidLoad`：先把客戶端的液體容器讀進暫存容器（讀掉同樣的位元組，格式錯照原版外拋），on 時伺服器那份只在送出者身上、量變少時調整量。observe、off 與 `EditItem` 連線照原版整份載入；沒經過 `parseBegin` 時當成別人的容器。
 
 helper 出例外時（on）把這一包的耐久、電量、溫度與潮濕改成伺服器的值，原版的液體與食物段不套用（已經採用的隨身液體減量照樣保留），記 `anomaly`；`LinkageError` 以外的 `Error` 照常外拋。
@@ -6147,7 +6147,7 @@ console（`kept`／`logged`、`anomaly` 合計每 10 秒最多 20 行；observe 
 
 **部署**：manifest 新增 `zombie/network/packets/MdcItemStatsGuard.class` 與兩個 patched class（`zombie/network/packets/ItemStatsPacket.class`、`zombie/network/packets/SyncItemActivatedPacket.class`），`SyncItemFieldsPacket.class` 換新（92 個 patched class、285 個命中點、120 個 helper）。只進伺服器包。
 
-**退場**：官方在伺服器端驗證這三個封包帶的物品數值，或 SmokeCheck 的上游指紋／SHA 鎖轉紅時重估。撤刀步驟：刪 `ItemStatsPacket`、`SyncItemActivatedPacket` 兩個 ClassPatch；刪 `SyncItemFieldsPacket.parse` 的 HeadCall 與改道；`build.ps1` helper 清單刪 `MdcItemStatsGuard`、刪 [9zzs/10]；SmokeCheck 刪 W112 段與 `ITEM_STATS_LOCKED`。`processServer` 的頭部分兩種情況：W114（[2dv](#2dv)）也已撤除時，HeadCall 與 W102 檢查的頭部都改回 `MdcItemModDataGuard.begin`；W114 還在時，HeadCall 改指向一個只依序呼叫 W102 與 W114 兩個 `begin` 的入口（Patcher 每個方法只能掛一個 HeadCall），W102 檢查的頭部改成驗這個入口，另外把 W114 用到的 `MdcItemStatsGuard.own`、`exempt` 搬進 `MdcReadPagesGuard`，`ITEM_STATS_LOCKED` 裡的 `SyncItemFieldsPacket.processServer` 與 `ContainerID.findObject` 搬進 `READ_PAGES_LOCKED`，W114 的 SmokeCheck 契約與行為測試跟著改。
+**退場**：官方在伺服器端驗證這三個封包帶的物品數值，或 SmokeCheck 的上游指紋／SHA 鎖轉紅時重估。撤刀步驟：刪 `ItemStatsPacket`、`SyncItemActivatedPacket` 兩個 ClassPatch；刪 `SyncItemFieldsPacket.parse` 的 HeadCall 與改道；`build.ps1` helper 清單刪 `MdcItemStatsGuard`、刪 [9zzs/10]；SmokeCheck 刪 W112 段與 `ITEM_STATS_LOCKED`。`processServer` 的頭部與 W114（[2dv](#2dv)）、W115（[2dw](#2dw)）共用：只有 W114 與 W115 都已撤除時，HeadCall 與 W102 檢查的頭部才能改回 `MdcItemModDataGuard.begin`；只要 W114 或 W115 還在，HeadCall 要改指向只依序呼叫仍留著的那些 `begin`／`fields` 的入口（Patcher 每個方法只能掛一個 HeadCall），W102 檢查的頭部改成驗這個入口，另外把 W114／W115 用到的 `MdcItemStatsGuard.own`、`exempt` 搬進留存的 helper，`ITEM_STATS_LOCKED` 裡的 `SyncItemFieldsPacket.processServer` 與 `ContainerID.findObject` 搬進對應的鎖，W114／W115 的 SmokeCheck 契約與行為測試跟著改。
 
 ---
 
@@ -6240,7 +6240,50 @@ console（`kept`／`logged` 與 `anomaly` 合計每 10 秒最多 20 行；observ
 
 **部署**：manifest 新增 `zombie/network/packets/MdcReadPagesGuard.class`，`SyncItemFieldsPacket.class` 換新（95 個 patched class、300 個命中點、123 個 helper）。只進伺服器包。
 
-**退場**：`-Dmdc.readPagesGuard=off` 即回原版。官方在伺服器端驗證這個封包帶的已讀頁數，或 SmokeCheck 的上游指紋／SHA 鎖轉紅時重估；這刀要擋的效果取決於原版 Lua（不在 jar、SHA 鎖不到），遊戲更新後要重跑實機 E2E。撤刀步驟：刪 `PatchConfig` 的 `setAlreadyReadPagesForCharacter` 改道與 `fieldsBegin` 的第二個呼叫；`build.ps1` helper 清單刪 `MdcReadPagesGuard`、刪 [9zzu/10]；SmokeCheck 刪 W114 段與 `READ_PAGES_LOCKED`，W102 檢查的 `otherMethodsSame` 拿掉 `setAlreadyReadPagesForCharacter`。
+**退場**：`-Dmdc.readPagesGuard=off` 即回原版。官方在伺服器端驗證這個封包帶的已讀頁數，或 SmokeCheck 的上游指紋／SHA 鎖轉紅時重估；這刀要擋的效果取決於原版 Lua（不在 jar、SHA 鎖不到），遊戲更新後要重跑實機 E2E。撤刀步驟：刪 `PatchConfig` 的 `setAlreadyReadPagesForCharacter` 改道與 `fieldsBegin` 的第二個呼叫；`build.ps1` helper 清單刪 `MdcReadPagesGuard`、刪 [9zzu/10]；SmokeCheck 刪 W114 段與 `READ_PAGES_LOCKED`，W102 檢查的 `otherMethodsSame` 拿掉 `setAlreadyReadPagesForCharacter`。W115（[2dw](#2dw)）的 `SmokeCheck` 檢查 `fieldsBegin` 第三個呼叫是 `MdcClothingStateGuard.fields`，若撤除 W114 要同步調整該位置與 W115 契約。
+
+---
+
+<a id="2dw"></a>
+## 2dw. 衣物狀態同步驗證（W115，server，預設 on）
+
+強化伺服器端三個衣物狀態同步封包（`SyncItemFields`、`SyncClothing`、`SyncVisuals`）的驗證：伺服器維持自己那份補丁與補丁外觀，依容器位置與規則只接收允許變動的破洞與血／髒，並且不採用 `SyncVisuals` 尾端送來的衣物耐久；背包等非 `Clothing` 穿戴物照原版。缺口細節不在公開文件描述。
+
+**檢查**（on）：
+- 補丁（新增、移除、裁縫等級、布料種類、`hasHole` 與 `ItemVisual` 補丁外觀）：三個封包一律維持伺服器的補丁物件（保留原有的 `conditionGain`）與補丁外觀。原版只在容器沒有 parent 且有 sourceGrid（地上的物品）時把 `SyncItemFields` 轉發給附近玩家；on 時 `SyncItemFields` 一律將封包的 `dirtyness` 與 `bloodLevel` 換成伺服器衣物的值，會轉發時把封包 `patches` 換成伺服器的補丁（封包沒帶外觀段且伺服器有外觀時，`itemVisual` 換成伺服器外觀的拷貝，含補丁外觀），不轉發時把 `patches` 清成 null；伺服器 `getVisual()` 為 null 時 `itemVisual` 設成 null；`fields`、`removeAllPatches`、`addPatchForSync` 三個入口出過例外的那一包不轉發。另外兩個封包轉發時本來就從伺服器物件重讀。
+- 破洞：送出者自己身上的衣物（`PlayerInventory` 與背包裡的袋子）只接收「伺服器該部位沒有補丁」的新增破洞，不接收任何破洞移除；其他容器（世界物件、車、地上、屍體）裡的衣物一律留伺服器的破洞。有補丁部位的新增與自己身上只少 1 個洞只計 `quiet`、不印行；自己身上少 2 個洞以上或其他容器的新增／移除會印行。
+- 各部位血、髒：送出者自己身上的衣物各部位取 `max(伺服器, 客戶端)`；`SyncVisuals` 只要任一部位收下變高就以 `BloodClothingType.calcTotalBloodLevel`／`calcTotalDirtLevel` 重算衣物總血量／總髒度，`SyncItemFields` 跟原版一樣不動伺服器的總量；其他容器裡的衣物一律留伺服器的血與髒。差 1/255 以內不計數、不印行；自己身上降幅 ≤ 0.05 只計 `quiet`、不印行；自己身上降幅 > 0.05 或其他容器的差異會印行。
+- 非 `Clothing` 穿戴物與 `SyncVisuals` 尾端欄位：背包（`InventoryContainer`）等不是 `Clothing` 的穿戴物照原版由 `parse` 照收外觀、`visualsApply` 跳過；`Clothing` 尾端的耐久（`condition`）一律留伺服器的（鞋子踩踏耗損走 `SyncItemFields`，由 [W112](#2dt) 依既有規則處理）；血與髒總量只隨上面的重算規則更新。
+- 既有欄位與豁免：名稱、收藏、掛載位置與 modData 等其他欄位照原版；`SyncItemFields` 裡的鞋子耐久／modData／書本頁數仍由 [W112](#2dt)、[W102](#2dj)、[W114](#2dv) 處理；有 `EditItem` 權限的連線照原版處理且不留殘餘狀態。
+
+**手術**（7 個新命中點，沿用既有三個 ClassPatch，不改原版其餘指令與 frames）：
+- `SyncItemFieldsPacket`（沿用 W102／W112／W114 的 ClassPatch，不新增重複 ClassPatch）：`processServer` 頭部 `fieldsBegin` 第三個呼叫是 `MdcClothingStateGuard.fields(packet, connection)`（在 W114 之後、W112 開關之前，W102／W112 關掉時照擋），方法內唯一的 `sendToRelativeClients` 同形改道到 `MdcClothingStateGuard.forward`（on 時這三個入口出過例外的那一包直接返回、不轉發，其他照原版）；`processClothing` 裡唯一的 `Clothing.removeAllPatches` 與 `Clothing.addPatchForSync` 同形改道到 helper，阻止清除或重寫伺服器補丁並代換封包的補丁與外觀供轉發。
+- `SyncClothingPacket`（沿用 [W103](#2dk) 的 ClassPatch）：`parse` 頭部插入 `MdcClothingStateGuard.clothingParse(reader, connection)` 記下這一包的 buffer 與連線；`parseClothing` 裡唯一的 `ItemContainer.getItemWithID` 同形改道到 `clothingItem`，on 時於記錄差異後回傳 null 讓原版吃掉補丁位元組但不改衣物（observe 回原物件並用 absolute get 偷看差異）。
+- `SyncVisualsPacket`（沿用 [W20](#2ah) 的 ClassPatch）：`parse` 裡唯一的 `IsoPlayer.getItemVisuals` 同形改道到 `visualsList`，on 時記下真陣列並只將 `out` 中 `getInventoryItem() instanceof Clothing` 的格子換成空白 `ItemVisual`（對伺服器衣物零寫入，背包等非 `Clothing` 格子留給原版照寫；observe 改拍快照）；`processServer` 頭部插入 `MdcClothingStateGuard.visualsApply(packet, connection)`（HeadCall slots 0、2），on 時逐件對 `Clothing` 合併並視部位血／髒升高重算總量（非 `Clothing` 格子跳過）、observe 時比對前後快照與 `cond` 差異只記。
+
+**例外與降級**：`fields`、`removeAllPatches`、`addPatchForSync` 出例外時（on）記 `anomaly`、把封包 `patches` 設成 null（`fields` 另把 `itemVisual` 設成 null）、記下該包由 `forward` 攔下不轉發，並守住補丁不被移除或覆寫，讀不到伺服器狀態時不讓這一包被轉發；`clothingItem` 缺 buffer 或出例外時（on）記 `anomaly` 並回傳 null 不改補丁；`visualsList` 出例外時（on）將 `out` 填成空白 `ItemVisual` 使該包對伺服器零寫入；`visualsApply` 驗連線不符（`parse` 與 `processServer` 非同一連線）時不合併並記 `anomaly`，逐件合併中途出例外時每件各自照規則合併（前面幾件已合併、後面的留伺服器值）並記 `anomaly`。各處 `LinkageError` 以外的 `Error` 照常外拋。
+
+console（`kept`／`logged`、`anomaly` 合計每 10 秒最多 20 行，超過只計 `suppressed`；差異備註超過 256 字元時截斷並加 `…`；observe 的動詞是 `logged`）：
+
+```text
+[MinidoracatJavaPatch][ClothingStateGuard] 首次生效 mode=<on|observe|off>.
+[MinidoracatJavaPatch][ClothingStateGuard] kept via=<SyncItemFields|SyncClothing|SyncVisuals> where=<own|world> item=<物品類型>#<id> <差異> connectionPlayers=<…> refused=<n> quiet=<n> suppressed=<n> anomalies=<n>.
+[MinidoracatJavaPatch][ClothingStateGuard] anomaly via=<SyncItemFields|SyncClothing|SyncVisuals> reason=<例外類別> suppressed=<n> anomalies=<n>.
+```
+
+`kept` 行不一定是惡意：客戶端狀態比伺服器舊（例如剛縫補、洗淨或伺服器剛調整狀態而客戶端尚未收到同步）時也會記一行。
+
+**開關**：`-Dmdc.clothingStateGuard=on|observe|off`（`0` 也是 off），預設 `on`，需重啟。`observe` 只記差異、完全照原版套用；on 與 observe 記錄的差異有兩處不同：`SyncVisuals` 的 on 只比外觀（補丁物件與尾端耐久直接留伺服器值、不計數，補丁差異由外觀補丁旗標判定；`observe` 另比對補丁物件與尾端 `cond=現值→舊值`），`SyncItemFields` 只有補丁外觀不同、補丁物件相同時不計數。`observe` 會在交回原版前結算已辨識的補丁差異，輸出仍受限流。`off` 照原版不記。和 W102、W103、W112、W114 的開關互不影響。
+
+**已知限制**：送出封包的客戶端不會收到校正（同 W102、W112、W114）：在伺服器下次同步那件衣物之前，客戶端本機仍保留自己算的視覺或補丁狀態；其他玩家若由 `SyncItemFields` 轉發則會收到伺服器保留的補丁與外觀，另外兩個封包轉發時本來就從伺服器重讀。on 模式下 helper 出例外的那一包 `SyncItemFields` 整包不轉發，附近玩家要等那件物品下次同步，才會看到這包已在伺服器套用的其他欄位（名稱、耐久等）。上線前已經存在的衣物狀態無法區分，不會回溯調整。本刀只涵蓋這三個封包中的衣物補丁、破洞、各部位血／髒與 `SyncVisuals` 尾端衣物耐久；身體本身的血與髒、背包等非 `Clothing` 穿戴物或其他物品／容器的同步路徑不在範圍內。
+
+**守門與驗證**：
+- SmokeCheck：上游指紋——`SyncItemFieldsPacket.processServer` 恰呼叫 `processClothing` 1 次與 `sendToRelativeClients` 1 次（後者在前者之後）、`processClothing` 恰 1 處 `removeAllPatches`／`addPatchForSync` 與四個 `copy*`；`SyncClothingPacket.parse` 恰呼叫 `parseClothing` 1 次、`parseClothing` 恰 1 處 `getItemWithID`／`removeAllPatches`／`addPatchForSync`、`writeClothing` 恰 1 處讀伺服器衣物與補丁；`SyncVisualsPacket.parse` 恰 1 處 `getItemVisuals`／`removeAllPatches`／`parsePatches`／`setConditionNoSound`、`processServer` 恰 1 處 `sendToClients`、`write` 恰 1 處呼叫 `getItemVisuals`，且 `PacketTypes$PacketType.onServerPacket` 先 `parseServer` 再 `processServer`。42 個原版方法本體 SHA 鎖（各配負對照）：涵蓋三個封包的相關方法（含 `SyncItemFieldsPacket.writePatches`／`writeItemVisual`）、`INetworkPacket.sendToRelativeClients`、`ContainerID.set`、`GameServer.getConnectionFromPlayer`、`Clothing` 的補丁操作與 `getPatchesNumber`、`ItemVisual` 讀寫與拷貝、`WornItems.getItemVisuals`、`IsoPlayer.getItemVisuals`、`BloodClothingType` 的 `calcTotalBloodLevel`／`calcTotalDirtLevel`／`addHole` 及 `InventoryItem.setContainer`。手術後逐方法比對 7 個掛點（含 `SyncItemFieldsPacket.processServer` 恰 1 處 `forward` 改道且原 `sendToRelativeClients` 歸零）與其餘指令／frames 不變；helper 的 catch 只准 `RuntimeException`／`LinkageError`／`ReflectiveOperationException`、每個 `DebugLog.log` 都在含前兩者的 try 內、五個改道各委派原方法恰 1 次且在 try 外、`fieldsBegin` 第三個呼叫是 `MdcClothingStateGuard.fields` 且不在 try 內、無跳轉可達（配四個負對照：`SyncVisuals.write`／`SyncClothing.writeClothing` 未被改道、catch 放寬成 `Throwable`、`announce` 移除 try、`fields` 前插 `RETURN` 均轉紅）。
+- `ClothingStateGuardTest`（`build.ps1` [9zzv/10]，on、observe、off、W112 off、W102 off、jar 原版、logthrow 七個 JVM，自驗 argv）：`SyncClothing` 與 `SyncVisuals` 走真實 `ByteBufferWriter`／`ByteBufferReader`、`parse` 與 `processServer`，`SyncItemFields` 直接設欄位後跑 `processServer` 並以 `write` 與 `readItemVisual`／`readPatches`／序列化位元組解回驗證轉發內容與總量；使用真實 `Clothing`、`InventoryContainer`、`ItemVisual`、`ClothingPatch` 與 `WornItems`，並以 `ForwardProbeConn` 實測轉發計數。涵蓋一致封包（同一個補丁物件與 `conditionGain` 保留、零 `refused`）、超出範圍的補丁參數、少補丁／`p.patches==null`／缺視覺段（不外拋且補丁外觀不變）、送出者身上 `SyncVisuals` 與 `SyncItemFields` 破洞（少 1 洞計 `quiet`、少 2 洞印行、有補丁部位新增洞計 `quiet` 不收、無補丁部位新增洞照收）、血／髒（只收增加；`SyncVisuals` 連續 `+1/255` 單步均重算總量，`SyncItemFields` 不動總量；差 1/255 不計、`≤ 0.05` 計 `quiet`、`> 0.05` 印行）、`SyncVisuals` 尾端耐久高低皆留伺服器值與背包等非 `Clothing` 穿戴物照原版、地上轉發容器（7a／7b 伺服器總血量與總髒度互異並從序列化位元組驗轉發總量；7a 驗全模式轉發計數 +1；7b 驗封包缺外觀段時補帶伺服器外觀拷貝含 P0 髒度保留；7e 驗 helper 例外時 guard 不轉發且 observe／off／vanilla 照轉發；7f 驗伺服器衣物沒有外觀時照轉發其他欄位（計數 +1）、guard 不附外觀；7g 驗同一個封包物件重用時，前一包在不轉發容器出例外不影響下一包轉發）與不轉發容器（玩家身上／木箱不組 `patches` 且容器不變、總血髒留伺服器值）、`SyncVisuals` 數量不符（`isConsistent` 為 false 不進 `processServer`）與讀到第二件時封包截斷（只接受 `BufferUnderflowException` 且配原版對照驗證第一件 Clothing 零寫入）且無殘留、`EditItem` 豁免與無殘留、同連線第二玩家與查不到連線視同不豁免、跨連線 `SyncVisuals` 記 `anomaly` 且不合併、三個封包 helper 例外不外拋並留伺服器值（`SyncItemFields` 另清空 `patches`／`itemVisual`）、W102／W112／W114 與鞋子耐久降低同包生效、observe（含 `cond=` 與交回原版前先寫出記錄）、長備註超過 256 字元截斷並加 `…`、off／jar 原版負對照、20 行/10 秒限流與 `suppressed`/`quiet`、logthrow（`DebugLog` 拋 `IllegalStateException` 時保護照做、拋 `OutOfMemoryError` 時照常外拋）。
+
+**部署**：manifest 新增 `zombie/network/packets/MdcClothingStateGuard.class`，`SyncItemFieldsPacket.class`、`SyncClothingPacket.class`、`SyncVisualsPacket.class` 三個 patched class 換新（95 個 patched class、307 個命中點、124 個 helper）。只進伺服器包。
+
+**退場**：`-Dmdc.clothingStateGuard=off` 即回原版。官方在伺服器端驗證這三個封包的衣物狀態，或 SmokeCheck 的上游指紋／SHA 鎖轉紅時重估。撤刀步驟：從 `SyncItemFieldsPacket`、`SyncClothingPacket`、`SyncVisualsPacket` 既有三個 `ClassPatch` 中移除 W115 各自新增的 `MethodOp` 與 `SyncItemFieldsPacket.processServer` 的 `forward` redirect（`expectedHits` 2 → 1，不得整筆刪除仍由 W102／W112／W114／W103／W20 使用的 ClassPatch），調整 `W20` `SyncVisualsPacket.parse` 的 `expectedHits`（3 → 2）；從 `MdcItemStatsGuard.fieldsBegin` 移除第三行的 `MdcClothingStateGuard.fields(p, c)`；`build.ps1` helper 清單刪 `MdcClothingStateGuard`、刪 [9zzv/10]；SmokeCheck 刪 W115 段與 `CLOTHING_STATE_LOCKED`，並把 W102（`processServer` 比對與 `processClothing`）與 W103（`parse`、`parseClothing`）的檢查／略過清單還原（若 W103 已先撤刀，需確認 W103 留下的 `SyncClothingPacket` 鎖與 ClassPatch 一併清理）。
 
 ---
 

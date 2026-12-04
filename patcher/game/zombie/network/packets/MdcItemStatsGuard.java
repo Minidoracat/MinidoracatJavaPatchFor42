@@ -181,10 +181,11 @@ public final class MdcItemStatsGuard {
         }
     }
 
-    /** {@code SyncItemFieldsPacket.processServer} 頭部：先跑 W102、W114，再夾數值。不得把例外丟給原版。 */
+    /** {@code SyncItemFieldsPacket.processServer} 頭部：先跑 W102、W114、W115，再夾數值。不得把例外丟給原版。 */
     public static void fieldsBegin(SyncItemFieldsPacket p, UdpConnection c) {
         MdcItemModDataGuard.begin(p, c);   // W102，自帶例外紀律與開關
         MdcReadPagesGuard.begin(p, c);   // W114，自帶例外紀律與開關
+        MdcClothingStateGuard.fields(p, c);   // W115，自帶例外紀律與開關
         parsePacket = null;   // 物品沒有液體時 parse 走不到 fluidLoad：別讓 static 留著上一包和它的連線
         parseConnection = null;
         announce();

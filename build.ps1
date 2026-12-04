@@ -168,6 +168,7 @@ $helperEntries = @(
     'zombie/network/packets/MdcItemModDataGuard.class',
     'zombie/network/packets/MdcItemStatsGuard.class',
     'zombie/network/packets/MdcReadPagesGuard.class',
+    'zombie/network/packets/MdcClothingStateGuard.class',
     'zombie/network/packets/MdcObjectModDataGuard.class',
     'zombie/network/packets/MdcObjectModDataGuard$Rules.class',
     'zombie/network/packets/MdcWornItemGuard.class',
@@ -1162,6 +1163,23 @@ java -Xverify:all -cp "$R\work\out;$TJ" zombie.network.packets.ReadPagesGuardTes
 Assert-Ok "ReadPagesGuardTest（vanilla，jar 原版負對照）"
 java -Xverify:all -cp $rpCp zombie.network.packets.ReadPagesGuardTest logthrow
 Assert-Ok "ReadPagesGuardTest（logthrow on，日誌拋例外時保護照做、Error 照常外拋）"
+
+Write-Host "[9zzv/10] 衣物狀態同步驗證（W115）：SyncClothing／SyncVisuals 走真實 ByteBufferWriter／Reader、parse 與 processServer，SyncItemFields 直接設欄位後跑 processServer 再以 write 與 readItemVisual／readPatches 解回驗轉發內容並從序列化位元組驗轉發總量；封包一致不變不記且補丁物件是同一個；補丁與補丁外觀一律留伺服器值（超出範圍的補丁參數不拋例外、少帶、p.patches==null 與沒帶外觀段仍留）；送出者身上破洞只收無補丁部位的新增（少 1 只計 quiet、少 2 印行）、血髒只收增加（SyncVisuals 連續 +1/255 單步重算總量、SyncItemFields 不動總量、降 ≤ 0.05 只計 quiet、差 1/255 不記）、SyncVisuals 尾端耐久一律留伺服器值、背包等非 Clothing 穿戴物照原版；地上轉發容器（含轉發計數）帶伺服器補丁／外觀拷貝／總血髒、伺服器衣物沒外觀時照轉發但不附外觀、同一個封包物件重用時不殘留不轉發標記、不轉發容器（玩家身上與木箱）維持容器與伺服器值且 p.patches==null；SyncVisuals 數量不符（isConsistent==false 不進 processServer）與讀第二件截斷時 Clothing 零寫入（配原版對照）、不殘留；EditItem 照原版、同連線第二個玩家與查不到連線當作不豁免、跨連線記 anomaly；helper 例外留伺服器值、清 p.patches／p.itemVisual 且例外那一包不轉發；W102、W112、W114 與鞋子耐久降低同包生效；observe（含 cond= 與交回原版前先寫 logged 行）、長備註截斷「…」、off 與 jar 原版照收（負對照）；限流與 suppressed／quiet 計數；logthrow：日誌拋例外時保護照做、Error 照常外拋..."
+$csgCp = "$R\work\out;$R\dist\java;$TJ"
+java -Xverify:all -cp $csgCp zombie.network.packets.ClothingStateGuardTest on
+Assert-Ok "ClothingStateGuardTest（on，出貨組態）"
+java -Xverify:all "-Dmdc.clothingStateGuard=observe" -cp $csgCp zombie.network.packets.ClothingStateGuardTest observe
+Assert-Ok "ClothingStateGuardTest（observe，只記不改）"
+java -Xverify:all "-Dmdc.clothingStateGuard=off" -cp $csgCp zombie.network.packets.ClothingStateGuardTest off
+Assert-Ok "ClothingStateGuardTest（off，kill switch）"
+java -Xverify:all "-Dmdc.itemStatsGuard=off" -cp $csgCp zombie.network.packets.ClothingStateGuardTest w112off
+Assert-Ok "ClothingStateGuardTest（w112off，W112 關掉時這刀照擋）"
+java -Xverify:all "-Dmdc.itemModDataGuard=off" -cp $csgCp zombie.network.packets.ClothingStateGuardTest w102off
+Assert-Ok "ClothingStateGuardTest（w102off，W102 關掉時這刀照擋）"
+java -Xverify:all -cp "$R\work\out;$TJ" zombie.network.packets.ClothingStateGuardTest vanilla
+Assert-Ok "ClothingStateGuardTest（vanilla，jar 原版負對照）"
+java -Xverify:all -cp $csgCp zombie.network.packets.ClothingStateGuardTest logthrow
+Assert-Ok "ClothingStateGuardTest（logthrow on，日誌拋例外時保護照做、Error 照常外拋）"
 
 Write-Host "[10/10] entity removal 尺度 benchmark（時間只報告，不設機器相依閾值）..."
 java -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.FastIdentityArrayRemovalBenchmark
