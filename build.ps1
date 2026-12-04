@@ -167,6 +167,7 @@ $helperEntries = @(
     'zombie/network/packets/MdcLightSettingsGuard.class',
     'zombie/network/packets/MdcItemModDataGuard.class',
     'zombie/network/packets/MdcItemStatsGuard.class',
+    'zombie/network/packets/MdcReadPagesGuard.class',
     'zombie/network/packets/MdcObjectModDataGuard.class',
     'zombie/network/packets/MdcObjectModDataGuard$Rules.class',
     'zombie/network/packets/MdcWornItemGuard.class',
@@ -1144,6 +1145,23 @@ java -Xverify:all "-Dmdc.objectModDataGuard=enforce" "-Dmdc.objectModDataExtraKe
 Assert-Ok "ObjectModDataGuardTest（extra，追加保留鍵與寫錯的條目）"
 java -Xverify:all "-Dmdc.objectModDataGuard=enforce" -cp $omCp zombie.network.packets.ObjectModDataGuardTest logthrow
 Assert-Ok "ObjectModDataGuardTest（logthrow enforce，日誌拋例外時保護照做）"
+
+Write-Host "[9zzu/10] 書本已讀頁數同步驗證（W114）：真 processServer 與 setAlreadyReadPagesForCharacter 改道；送出者身上的書物品頁數只收不高於伺服器的值、別的容器一律留伺服器的；角色紀錄只收送出者自己的玩家且不高於伺服器紀錄的值（封包原值判）、別的角色不寫、沒有紀錄的不新增高值；負數留伺服器的；差 1 與只有角色被拒只計數；EditItem 照原版、被拒一包後不殘留；W102、W112 同包照生效；helper 例外時角色不寫、物品留伺服器的；observe 只記、off 與 jar 原版照收（負對照）、W112 或 W102 關掉時這刀照擋；logthrow：日誌拋例外時保護照做、Error 照常外拋..."
+$rpCp = "$R\work\out;$R\dist\java;$TJ"
+java -Xverify:all -cp $rpCp zombie.network.packets.ReadPagesGuardTest on
+Assert-Ok "ReadPagesGuardTest（on，出貨組態）"
+java -Xverify:all "-Dmdc.readPagesGuard=observe" -cp $rpCp zombie.network.packets.ReadPagesGuardTest observe
+Assert-Ok "ReadPagesGuardTest（observe，只記不改）"
+java -Xverify:all "-Dmdc.readPagesGuard=off" -cp $rpCp zombie.network.packets.ReadPagesGuardTest off
+Assert-Ok "ReadPagesGuardTest（off，kill switch）"
+java -Xverify:all "-Dmdc.itemStatsGuard=off" -cp $rpCp zombie.network.packets.ReadPagesGuardTest w112off
+Assert-Ok "ReadPagesGuardTest（w112off，W112 關掉時這刀照擋）"
+java -Xverify:all "-Dmdc.itemModDataGuard=off" -cp $rpCp zombie.network.packets.ReadPagesGuardTest w102off
+Assert-Ok "ReadPagesGuardTest（w102off，W102 關掉時這刀照擋）"
+java -Xverify:all -cp "$R\work\out;$TJ" zombie.network.packets.ReadPagesGuardTest vanilla
+Assert-Ok "ReadPagesGuardTest（vanilla，jar 原版負對照）"
+java -Xverify:all -cp $rpCp zombie.network.packets.ReadPagesGuardTest logthrow
+Assert-Ok "ReadPagesGuardTest（logthrow on，日誌拋例外時保護照做、Error 照常外拋）"
 
 Write-Host "[10/10] entity removal 尺度 benchmark（時間只報告，不設機器相依閾值）..."
 java -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.FastIdentityArrayRemovalBenchmark

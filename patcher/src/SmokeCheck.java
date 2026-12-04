@@ -4159,6 +4159,7 @@ public final class SmokeCheck {
         failed += checkLightSettings(jar, distJava);
         failed += checkItemModDataGuard(jar, distJava);
         failed += checkItemStatsGuard(jar, distJava);
+        failed += checkReadPagesGuard(jar, distJava);
         failed += checkObjectModDataGuard(jar, distJava);
         failed += checkWornItemGuard(jar, distJava);
         failed += checkTransactionExtraGuard(jar, distJava);
@@ -7876,11 +7877,12 @@ public final class SmokeCheck {
         MethodNode pServer = method(distJava, pkt, "processServer", serverDesc);
         String entry = "zombie/network/packets/MdcItemStatsGuard";
         failed += check("W102 手術後：processServer 頭部 aload_0／aload_2／W112 的 MdcItemStatsGuard.fieldsBegin（它第一行呼叫 begin，見 W112 契約），"
-                        + "其餘指令與 frames 不變；SyncItemFieldsPacket 除 processServer 與 parse（W112）外其餘方法不變",
+                        + "其餘指令與 frames 不變；SyncItemFieldsPacket 除 processServer、parse（W112）、setAlreadyReadPagesForCharacter（W114）外其餘方法不變",
                 headCallSlotsOk(pServer, entry, "fieldsBegin", beginDesc, 0, 2)
                 && methodText(pServer).equals("    ALOAD 0\n    ALOAD 2\n    INVOKESTATIC " + entry + ".fieldsBegin " + beginDesc + "\n" + vText)
                 && otherMethodsSame(jar, distJava, pkt, "processServer", serverDesc,
-                        "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V"));
+                        "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                        "setAlreadyReadPagesForCharacter", "(Lzombie/inventory/InventoryItem;)V"));
         ClassNode g = classNode(distJava, guard);
         String bad = teleportHandlerViolations(g);
         failed += check("W102 helper 契約：catch 只有 RuntimeException／LinkageError／ReflectiveOperationException（沒有 Throwable、Error、catch-all），"
@@ -8037,6 +8039,129 @@ public final class SmokeCheck {
         }
         failed += check("W112 例外型別鎖負對照：announce 的 DebugLog.log 拿掉 try 會紅", cleared && !teleportHandlerViolations(bare).isEmpty());
         return failed;
+    }
+
+    /**
+     * W114：42.22.2 原版本體（去 debug 的 methodText SHA-256）。helper 靠這些行為：{@code setAlreadyReadPagesForCharacter} 只在容器
+     * parent 是角色時把封包的 alreadyReadPages 寫進那個角色的紀錄；角色紀錄的讀寫（找不到就新增一筆）；Literature 的頁數讀寫是單純欄位。
+     * {@code SyncItemFieldsPacket.processServer} 與 {@code ContainerID.findObject} 已在 W112 的鎖（ITEM_STATS_LOCKED）裡，W112 撤刀時要搬過來；
+     * W114 的入口 begin 也掛在 W112 的 fieldsBegin，並用到 MdcItemStatsGuard 的 own、exempt：撤 W112 時見 docs 2dt 退場段。{@code ContainerID.parse}：own 型的玩家由連線解析。
+     */
+    static final String[][] READ_PAGES_LOCKED = {
+            {"zombie/network/packets/SyncItemFieldsPacket", "setAlreadyReadPagesForCharacter", "(Lzombie/inventory/InventoryItem;)V",
+                    "1cbc4dd8902825da70cff8bcbc700ed304fb1d75e3da7af9360c9ad7daca148b"},
+            {"zombie/characters/IsoGameCharacter", "getAlreadyReadPages", "(Ljava/lang/String;)I",
+                    "2e112b6967789f324725820f887f2ad592b9b419808f49a08398e8b8b2d22838"},
+            {"zombie/characters/IsoGameCharacter", "setAlreadyReadPages", "(Ljava/lang/String;I)V",
+                    "01fb9cb009911a25fc118c6703976c6c5d091101d4c7b1202d0494d83f39f947"},
+            {"zombie/inventory/types/Literature", "getAlreadyReadPages", "()I",
+                    "80a34035fe34d00f74f771c6dc92deba924d8388868aeebcdc35101556754dd7"},
+            {"zombie/inventory/types/Literature", "setAlreadyReadPages", "(I)V",
+                    "973cfdc47be9ea1e90ea95cdacc922b5c75468524d5e6e86b16dd5a16af1bc32"},
+            {"zombie/network/fields/ContainerID", "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                    "7f7fd9ffff750dc17c162ee6516e4bcf590259ce4748b20dbb22031529f26a3b"},
+    };
+
+    /**
+     * W114 書本已讀頁數同步驗證：存在理由（processServer 仍把封包的頁數寫進書、再交給 setAlreadyReadPagesForCharacter 寫角色紀錄；
+     * 變紅＝官方行為變了，先重估撤刀，不改斷言）、改道點的形狀、helper 契約（fieldsBegin 第二個呼叫是 W114 的 begin、不在 try 內）、
+     * 例外型別鎖的負對照。
+     */
+    static int checkReadPagesGuard(Path jar, Path distJava) throws Exception {
+        int failed = 0;
+        String guard = "zombie/network/packets/MdcReadPagesGuard";
+        String pkt = "zombie/network/packets/SyncItemFieldsPacket";
+        String serverDesc = "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V";
+        String charDesc = "(Lzombie/inventory/InventoryItem;)V";
+        String pagesGet = "GETFIELD " + pkt + ".alreadyReadPages : I";
+        String bookSet = "INVOKEVIRTUAL zombie/inventory/types/Literature.setAlreadyReadPages (I)V";
+        String charCall = pkt + ".setAlreadyReadPagesForCharacter " + charDesc;
+        String charSet = "INVOKEVIRTUAL zombie/characters/IsoGameCharacter.setAlreadyReadPages (Ljava/lang/String;I)V";
+        String vServer = methodText(methodFromJar(jar, pkt, "processServer", serverDesc));
+        String vChar = methodText(methodFromJar(jar, pkt, "setAlreadyReadPagesForCharacter", charDesc));
+        int getAt = vServer.indexOf(pagesGet);
+        int callAt = vServer.indexOf(charCall);
+        int charCalls = 0;
+        int fromServer = 0;
+        int fromClient = 0;
+        for (MethodNode m : classNodeFromJar(jar, pkt).methods) {
+            for (AbstractInsnNode in : m.instructions) {
+                if (in instanceof MethodInsnNode mi && mi.owner.equals(pkt) && mi.name.equals("setAlreadyReadPagesForCharacter") && mi.desc.equals(charDesc)) {
+                    charCalls++;
+                    if (m.name.equals("processServer") && m.desc.equals(serverDesc)) {
+                        fromServer++;
+                    } else if (m.name.equals("processClient") && m.desc.equals("(Lzombie/core/raknet/UdpConnection;)V")) {
+                        fromClient++;
+                    }
+                }
+            }
+        }
+        failed += check("W114 上游指紋：processServer 恰讀 alreadyReadPages 1 次、緊接交給 Literature.setAlreadyReadPages，之後恰呼叫 "
+                        + "setAlreadyReadPagesForCharacter 1 次（全 class 恰 2 處，processServer、processClient 各 1，實際 " + charCalls + "／"
+                        + fromServer + "／" + fromClient + "）；該方法恰 1 處 IsoGameCharacter.setAlreadyReadPages，頁數取自封包欄位",
+                getAt >= 0 && getAt == vServer.lastIndexOf(pagesGet)
+                && vServer.contains(insnLine(pagesGet) + insnLine(bookSet))
+                && callAt > getAt && callAt == vServer.lastIndexOf(charCall) && charCalls == 2 && fromServer == 1 && fromClient == 1
+                && vChar.indexOf(insnLine(charSet)) >= 0 && vChar.indexOf(insnLine(charSet)) == vChar.lastIndexOf(insnLine(charSet))
+                && vChar.indexOf(pagesGet) >= 0 && vChar.indexOf(pagesGet) < vChar.indexOf(insnLine(charSet)));
+        failed += shaLocks(jar, "W114", READ_PAGES_LOCKED);
+        MethodNode pChar = method(distJava, pkt, "setAlreadyReadPagesForCharacter", charDesc);
+        failed += check("W114 手術後：setAlreadyReadPagesForCharacter 唯一的 IsoGameCharacter.setAlreadyReadPages 同形改道 charPages，"
+                        + "其餘指令與 frames 不變（processServer 頭部見 W102 檢查）",
+                methodText(pChar).equals(vChar.replace(insnLine(charSet), insnLine("INVOKESTATIC " + guard
+                        + ".charPages (Lzombie/characters/IsoGameCharacter;Ljava/lang/String;I)V"))));
+        ClassNode g = classNode(distJava, guard);
+        String bad = teleportHandlerViolations(g);
+        MethodNode fb = declaredMethod(classNode(distJava, "zombie/network/packets/MdcItemStatsGuard"), "fieldsBegin",
+                "(L" + pkt + ";Lzombie/core/raknet/UdpConnection;)V");
+        List<MethodInsnNode> calls = new ArrayList<>();
+        for (AbstractInsnNode in = fb == null ? null : fb.instructions.getFirst(); in != null && calls.size() < 2; in = in.getNext()) {
+            if (in instanceof MethodInsnNode mi) {
+                calls.add(mi);
+            }
+        }
+        MethodInsnNode second = calls.size() == 2 ? calls.get(1) : null;
+        boolean secondOutsideTry = second != null;
+        for (TryCatchBlockNode t : fb == null ? List.<TryCatchBlockNode>of() : fb.tryCatchBlocks) {
+            int at = fb.instructions.indexOf(second);
+            if (fb.instructions.indexOf(t.start) <= at && at < fb.instructions.indexOf(t.end)) {
+                secondOutsideTry = false;
+            }
+        }
+        boolean straight = second != null && straightTo(fb, second);   // 有人在方法開頭到 W114 的 begin 之間加 if … return 時要紅
+        MethodNode begin = declaredMethod(g, "begin", "(L" + pkt + ";Lzombie/core/raknet/UdpConnection;)V");
+        failed += check("W114 helper 契約：catch 只有 RuntimeException／LinkageError／ReflectiveOperationException（沒有 Throwable、Error、catch-all），"
+                        + "每個 DebugLog.log 都在含 RuntimeException＋LinkageError 的 try 內，begin 有 try；"
+                        + "W112 fieldsBegin 的第二個呼叫是 W114 的 begin、不在 try 內、方法開頭到它之間沒有跳轉或 return" + bad,
+                bad.isEmpty() && begin != null && !begin.tryCatchBlocks.isEmpty()
+                && second != null && second.getOpcode() == Opcodes.INVOKESTATIC && second.owner.equals(guard) && second.name.equals("begin")
+                && second.desc.equals("(L" + pkt + ";Lzombie/core/raknet/UdpConnection;)V") && secondOutsideTry && straight);
+        ClassNode widened = classNode(distJava, guard);
+        MethodNode wBegin = declaredMethod(widened, "begin", "(L" + pkt + ";Lzombie/core/raknet/UdpConnection;)V");
+        boolean mutable = wBegin != null && !wBegin.tryCatchBlocks.isEmpty();
+        if (mutable) {
+            wBegin.tryCatchBlocks.get(0).type = "java/lang/Throwable";
+        }
+        failed += check("W114 例外型別鎖負對照：begin 的 catch 放寬成 Throwable 會紅", mutable && !teleportHandlerViolations(widened).isEmpty());
+        boolean inserted = second != null;
+        if (inserted) {
+            fb.instructions.insertBefore(second, new InsnNode(Opcodes.RETURN));   // fb 是這次讀出的副本，上面判完就拿來當負對照
+        }
+        failed += check("W114 頭部負對照：fieldsBegin 在 W114 的 begin 前插一個 return 會紅", inserted && !straightTo(fb, second));
+        return failed;
+    }
+
+    /** 方法開頭到 target 之間沒有跳轉、switch、return 或 throw：target 一定會執行到。 */
+    static boolean straightTo(MethodNode m, AbstractInsnNode target) {
+        for (AbstractInsnNode in = m.instructions.getFirst(); in != null && in != target; in = in.getNext()) {
+            int type = in.getType();
+            int op = in.getOpcode();
+            if (type == AbstractInsnNode.JUMP_INSN || type == AbstractInsnNode.TABLESWITCH_INSN || type == AbstractInsnNode.LOOKUPSWITCH_INSN
+                    || op >= Opcodes.IRETURN && op <= Opcodes.RETURN || op == Opcodes.ATHROW) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Textifier 把 TRYCATCHBLOCK 印在最前面：頭部插入的指令文字接在這些行之後。 */

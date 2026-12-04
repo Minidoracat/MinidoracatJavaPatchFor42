@@ -1095,6 +1095,9 @@ public final class PatchConfig {
         // W112：物品數值同步驗證（docs/patches.md 2dt），同一個 ClassPatch。fieldsBegin 夾 condition／headCondition（不高於伺服器）、
         // haveBeenRepaired（一律伺服器值），別人的容器一律伺服器值；parse 頭部 parseBegin 記下這一包，parse 裡唯一一處 FluidContainer.load
         // 改道 fluidLoad（先載進暫存容器，伺服器那份只在自己身上且總量變少時調量）。-Dmdc.itemStatsGuard=on|observe|off，預設 on。
+        // W114：書本已讀頁數同步驗證（docs/patches.md 2dv），同一個 ClassPatch。fieldsBegin 第二行呼叫 MdcReadPagesGuard.begin（物品頁數
+        // 只收不高於伺服器的值，別人的容器一律伺服器值）；setAlreadyReadPagesForCharacter 裡唯一的 IsoGameCharacter.setAlreadyReadPages
+        // 改道 charPages（角色紀錄只收送出者自己且不高於伺服器紀錄的值）。-Dmdc.readPagesGuard=on|observe|off，預設 on。
         String itemStatsGuard = "zombie/network/packets/MdcItemStatsGuard";
         Patcher.ClassPatch itemFields = new Patcher.ClassPatch("zombie/network/packets/SyncItemFieldsPacket");
         Patcher.MethodOps itemFieldsServer = itemFields.method("processServer",
@@ -1109,6 +1112,10 @@ public final class PatchConfig {
         itemFieldsParse.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/entity/components/fluids/FluidContainer",
                 "load", "(Ljava/nio/ByteBuffer;I)V", itemStatsGuard, "fluidLoad"));
         itemFieldsParse.expectedHits = 2;   // parseBegin＋fluidLoad
+        Patcher.MethodOps itemFieldsChar = itemFields.method("setAlreadyReadPagesForCharacter", "(Lzombie/inventory/InventoryItem;)V");
+        itemFieldsChar.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/characters/IsoGameCharacter",
+                "setAlreadyReadPages", "(Ljava/lang/String;I)V", "zombie/network/packets/MdcReadPagesGuard", "charPages"));
+        itemFieldsChar.expectedHits = 1;
         patches.add(itemFields);
 
         // W112：ItemStatsPacket.processServer 頭部 statsBegin(packet, connection)（slots 0、2）：applyItemStats 之前改寫封包欄位——
