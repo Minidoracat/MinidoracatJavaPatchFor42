@@ -167,6 +167,7 @@
 | 問題 | 原版哪裡出錯 | 玩家可以怎麼做 | TIS |
 |---|---|---|---|
 | 駕駛中的車被留在已卸載的 chunk 上（[回報](report/2026-10-01-vehicle-orphaned-chunk-river-warp-tis.md)） | client 卸載 chunk 時，車上有本機玩家的車移不掉，也沒有被移到已載入的 chunk。這台車之後不再回報位置、也不更新聲音（引擎聲「消失」）。等伺服器記的舊位置落到 client 的載入範圍外，一則車輛更新就會把駕駛拉回那個舊位置，車可能因此掉進水裡：下不了車，畫面一直全黑。 | 客戶端修補包（0.2.7，W61–W63）讓這種車照常更新，兩種瞬移都不再發生。沒裝時：開車時引擎聲突然消失或車子自己煞停，就沿原路倒退，等引擎聲回來再開。已經卡在水裡就重登幾次（每次重登車都往岸邊移幾格），或請管理員移位。 | 草稿 |
+| 延伸 3D 放置模式視窗打不開（[回報](report/2026-10-02-extended-placement-labelaxisz-tis.md)） | `ISExtendedPlacementUI:adjust()` 讀 `self.labelaxisz.name`，這個欄位從未賦值（Z 軸標籤是 `labelzmov`）。這一行只在 Z 軸標籤是三個裡最寬時執行；原版字型與翻譯走不到，但字型或翻譯 MOD 可能走到，視窗就會報錯打不開。 | 純原版不受影響。用了會觸發的 MOD 時，把字型大小換一檔。我們的中文翻譯包（CatLangFor42）在字級「中」會碰到，已補上欄位別名繞過。 | 草稿 |
 | 有雞舍的 chunk 卸載時被斷線踢回主選單（[回報](report/2026-10-03-hutch-removefromworld-npe-tis.md)） | 42.21.0：`IsoHutch.removeFromWorld` 對 `animalInside` 的每個值呼叫 `removeFromUpdateLists()`，但 client 自己的動物同步會把 `null` 寫進這個 map（例如母雞進巢箱下蛋時）。client 卸載那個 chunk 時（走開、開車離開或傳送），NPE 一路拋到 `IngameState.updateInternal` 的 catch，client 被斷線送回主選單。已在本機伺服器實機重現。 | 重登就能回到遊戲。我們的 Lua 修復 MOD 會在 client 清掉這些空格（[MinidoracatFixesFor42](https://github.com/Minidoracat/MinidoracatFixesFor42) 的 `MDFX_HutchNullSlotGuard`，Workshop 42.21.0-0.13.0 起）。 | 草稿 |
 
 ## 官方已修
