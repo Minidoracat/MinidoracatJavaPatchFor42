@@ -163,6 +163,7 @@ $helperEntries = @(
     'zombie/mdc/TrailerAnimalDefer$Entry.class',
     'zombie/core/MdcBuildActionGuard.class',
     'zombie/mdc/SpriteUpdateGuard.class',
+    'zombie/mdc/SpriteUpdateGuard$Ctx.class',
     'zombie/mdc/ZombieReuseOwner.class',
     'zombie/network/packets/MdcLightSettingsGuard.class',
     'zombie/network/packets/MdcItemModDataGuard.class',
@@ -814,11 +815,17 @@ Assert-Ok "MdcBuildActionGuardTest（buildTypeCheck=off，W76 原版負對照）
 java -Xverify:all "-Dmdc.buildRangeCheck=off" -cp "$R\work\out;$R\dist\java;$TJ" zombie.core.MdcBuildActionGuardTest range-off
 Assert-Ok "MdcBuildActionGuardTest（buildRangeCheck=off，W77 原版負對照）"
 
-Write-Host "[9zt/10] UpdateItemSprite 距離（W79）：真 receiveUpdateItemSprite＋真 wire，玩家身旁、20 格邊界、樓層差 1、同機多人任一位在範圍內照原版取格子；21 格、遠處、樓層差 2、都不在範圍內、連線沒有玩家不取格子並記 log；off 原版負對照..."
+Write-Host "[9zt/10] UpdateItemSprite 伺服器端驗證（W79）：真 receiveUpdateItemSprite＋真 wire。距離：玩家身旁、20 格邊界、樓層差 1、同機多人任一位在範圍內照原版取格子；21 格、遠處、樓層差 2、都不在範圍內、連線沒有玩家不取格子並記 log。內容（原版 addBrokenTiles／addFenceTiles 餵小表）：圍籬表內轉換（含轉角拆分後的下一包、smashFence 設回第 0 階）放行並轉發一次、轉發內容是伺服器的結果，任意換圖、跨圍籬、沒有主圖、id 查不到、空名、數量不符、判斷出錯拒絕且不轉發，多出的附加圖剔除；封包不在緩衝區開頭、標頭讀不完時不留讀取器；observe 只記、checkoff 只剩距離、off 原版負對照；logthrow：日誌拋例外時判定照做、Error 照常外拋..."
 java -Xverify:all -cp "$R\work\out;$R\dist\java;$TJ" zombie.network.SpriteUpdateGuardTest on
 Assert-Ok "SpriteUpdateGuardTest（on，出貨組態）"
+java -Xverify:all "-Dmdc.spriteUpdateCheck=observe" -cp "$R\work\out;$R\dist\java;$TJ" zombie.network.SpriteUpdateGuardTest observe
+Assert-Ok "SpriteUpdateGuardTest（spriteUpdateCheck=observe）"
+java -Xverify:all "-Dmdc.spriteUpdateCheck=off" -cp "$R\work\out;$R\dist\java;$TJ" zombie.network.SpriteUpdateGuardTest checkoff
+Assert-Ok "SpriteUpdateGuardTest（spriteUpdateCheck=off，只剩距離）"
 java -Xverify:all "-Dmdc.spriteUpdateRange=off" -cp "$R\work\out;$R\dist\java;$TJ" zombie.network.SpriteUpdateGuardTest off
-Assert-Ok "SpriteUpdateGuardTest（off，原版負對照）"
+Assert-Ok "SpriteUpdateGuardTest（spriteUpdateRange=off，原版負對照）"
+java -Xverify:all -cp "$R\work\out;$R\dist\java;$TJ" zombie.network.SpriteUpdateGuardTest logthrow
+Assert-Ok "SpriteUpdateGuardTest（logthrow on，日誌拋例外時判定照做、Error 照常外拋）"
 
 Write-Host "[9zu/10] 回收的殭屍物件清掉上一輪的網路擁有者（W80）：真 reuseZombie＋helper 對照 jar 內原版（resetForReuse 換同形替身），帶擁有者進池 on 清成 null、原版與 off 照舊，原方法在清之前呼叫、例外原樣上拋、已在池裡照原版早退，心跳帶抑噪 #5 計數..."
 # on＝出貨組態；off＝不清擁有者（原版負對照，計數照常）。測試自驗 argv 與實際開關相符。

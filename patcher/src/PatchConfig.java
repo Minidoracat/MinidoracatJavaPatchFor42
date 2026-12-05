@@ -1067,14 +1067,15 @@ public final class PatchConfig {
                 "(Ljava/lang/String;Ljava/lang/String;)Z", wmIndex, "isInSameSafehouse"));
         wmSafehouse.expectedHits = 1;
 
-        // W79：UpdateItemSprite 距離檢查（docs/patches.md 2cn）。頭部 begin(connection)（slot 1）綁定連線，方法內唯一
-        // IsoCell.getGridSquare(III)（javap offset 47，之後 ifnull 跳 return）改道 SpriteUpdateGuard：連線上沒有玩家在範圍內時
-        // 回 null，原版什麼都不做。kill switch -Dmdc.spriteUpdateRange=0|off。
+        // W79：UpdateItemSprite 伺服器端驗證（docs/patches.md 2cn）。頭部 begin(bb, connection)（slot 0、1）綁定讀取器與連線，
+        // 方法內唯一 IsoCell.getGridSquare(III)（javap offset 47，6 個欄位讀完、附加圖數量之前，之後 ifnull 跳 return）改道
+        // SpriteUpdateGuard：連線上沒有玩家在範圍內，或主圖不是不變／原版圍籬轉換時回 null，原版什麼都不做；放行時在讀取器裡
+        // 剔除伺服器沒有的附加圖。kill switch -Dmdc.spriteUpdateRange=0|off（整刀）、-Dmdc.spriteUpdateCheck=on|observe|off（內容）。
         String spriteGuard = "zombie/mdc/SpriteUpdateGuard";
         Patcher.MethodOps spriteIngress = gameServer.method("receiveUpdateItemSprite",
                 "(Lzombie/core/network/ByteBufferReader;Lzombie/core/raknet/UdpConnection;S)V");
         spriteIngress.headCall = new Patcher.HeadCall(spriteGuard, "begin",
-                "(Lzombie/core/raknet/UdpConnection;)V", new int[]{1});
+                "(Lzombie/core/network/ByteBufferReader;Lzombie/core/raknet/UdpConnection;)V", new int[]{0, 1});
         spriteIngress.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
                 "zombie/iso/IsoCell", "getGridSquare", "(III)Lzombie/iso/IsoGridSquare;",
                 spriteGuard, "getGridSquare"));

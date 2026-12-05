@@ -2,7 +2,7 @@
 
 [English](catalog.en.md) | **繁體中文** · [回到 README](../README.zh-TW.md)
 
-本 repo 的所有修補，依類別分表：原版哪裡出錯、修補做什麼、有沒有回報給 TIS。第一欄的連結會開啟那項修補在 [patches.md](patches.md) 的技術說明（附 bytecode 證據的根因、安全論證、檢查、實測結果）。42.22.2 的伺服器修補共 95 個 patched class、307 個命中點、124 個 helper class。
+本 repo 的所有修補，依類別分表：原版哪裡出錯、修補做什麼、有沒有回報給 TIS。第一欄的連結會開啟那項修補在 [patches.md](patches.md) 的技術說明（附 bytecode 證據的根因、安全論證、檢查、實測結果）。42.22.2 的伺服器修補共 95 個 patched class、307 個命中點、125 個 helper class。
 
 
 狀態欄以 42.22.2 的預設值為準。每項伺服器修補都有 `-Dmdc.*` 開關可回原版（見各節）。**TIS** 欄：編號連到我們的論壇回報；「草稿」表示回報已寫好但還沒發；「未回報」表示還沒寫。42.22.2 由官方修掉而退役的修補移到[官方已修](#官方已修)。
@@ -107,7 +107,7 @@
 | W67 安全屋內的畜牧區（[2cc](patches.md#2cc)） | 任何玩家都能刪任何一塊畜牧區，連同相連的一起刪，別人安全屋裡的也一樣。 | 要刪的整組壓到安全屋時，只接受那間的屋主、成員或管理員（`CanSetupSafehouses`）；其他人刪的話，伺服器保留這些畜牧區、補回刪除者的畫面並告訴他原因。伺服器政策。 | 未回報 |
 | W76 建造請求的類別驗證（[2cl](patches.md#2cl)） | 建造請求的伺服器端驗證有缺口；細節不在此公開。 | 請求指名的建造類別必須是 `ISBuildingObject` 的子類（沿 metatable 鏈找，不寫死名單，原版與 MOD 的建造類別都能過），否則回 Reject 並記錄。 | 未回報 |
 | W77 建造距離驗證（[2cl](patches.md#2cl)） | 同上。 | 建造原點與物件會占用的格子都不在玩家每軸 8 格內（舊式建造只看原點），或引擎查格、建新格可能動到的樓層離玩家超過 1.5 層時回 Reject 並記錄；有作弊建造權限的管理員不限。 | [#103685](https://theindiestone.com/forums/topic/103685-42222-mp-dedicated-server-does-not-check-player-distance-in-buildaction-requests/) |
-| W79 物件外觀更新距離驗證（[2cn](patches.md#2cn)） | 物件外觀更新的伺服器端驗證有缺口；細節不在此公開。 | 送封包的連線上必須有玩家在該物件 20 格內，否則不改、不轉發並記錄；拆解、修理、開車撞圍籬照常。殭屍弄壞的圍籬 20 格內沒有玩家時，伺服器維持原圖（服主裁定）。 | [#103687](https://theindiestone.com/forums/topic/103687-42222-mp-dedicated-server-does-not-check-player-distance-in-updateitemsprite-packets/) |
+| W79 物件外觀更新驗證（[2cn](patches.md#2cn)） | 物件外觀更新的伺服器端驗證有缺口；細節不在此公開。 | 送封包的連線上必須有玩家在該物件 20 格內；範圍內的請求，主圖只接受不變或原版圍籬受損表裡的轉換，不符合就整包不改、不轉發並記錄；附加圖只能變少，多出來的伺服器不加，其餘照常套用並轉發。拆解、修理、開車撞圍籬、殭屍弄壞圍籬、清掃車照常。殭屍弄壞的圍籬 20 格內沒有玩家時，伺服器維持原圖（服主裁定）。 | [#103687](https://theindiestone.com/forums/topic/103687-42222-mp-dedicated-server-does-not-check-player-distance-in-updateitemsprite-packets/) |
 | W82 燈具設定同步驗證（[2cq](patches.md#2cq)） | 燈具設定同步的伺服器端驗證有缺口；細節不在此公開。 | 伺服器不採用客戶端不該改的燈具設定欄位：從客戶端只接受打掉燈泡與關燈，而且送封包的連線上要有玩家在燈的 50 格內；轉發給其他客戶端的是伺服器的值，被擋的封包會記錄。 | 未回報 |
 | W96 步行瞬移觀測與踢人（[2de](patches.md#2de)） | 反作弊 `AntiCheatSpeed` 每秒取樣一次步行位置算速度，超過只依選項處理：設成只記 log（本服的設定）時，伺服器一秒後就接受瞬移後的位置；改成踢人時，它對瞬移後一秒內的每一包都累計，登入後的位置修正或網路延遲後的追趕也會被踢。 | 沿用原版同一次取樣，每次取樣最多一行 log（帳號、SteamID、速度、起訖座標、距登入／基準點／伺服器傳送／下車的秒數、封包間隔；跳到遠處又跳回原處時標出對應的那一行）。權限、踢人與 log 的帳號都看送出封包的連線；排除有傳送權限的角色、車上與下車那一次（原版車輛上限內）、被車撞，登入／重生／伺服器傳送後的寬限期（預設 60 秒）只豁免第一次跳動。預設 observe 只記 log；`-Dmdc.teleportWatch=kick` 對門檻（預設 150 格／秒）以上的取樣用原版反作弊的踢人流程。 | 未回報 |
 | W97 Steam 模式也擋 IP 封鎖（[2df](patches.md#2df)） | 伺服器只在非 Steam 模式登入時查 `bannedip`。Steam 模式下 `/banip`、`/banuser … -ip`、管理面板寫進 `bannedip` 的位址都不會擋之後的登入：同一個 IP 換一個 Steam 帳號照樣進得來。 | Steam 模式下直連的連線登入時照原版同一句 SQL 查 `bannedip`，查到就照原版回「已封鎖」；Steam Relay 連線（位址是共用的轉送位址，原版也不讓封）與本機位址不查。 | [#103689](https://theindiestone.com/forums/topic/103689-42222-mp-dedicated-server-does-not-check-bannedip-on-login-in-steam-mode/) |

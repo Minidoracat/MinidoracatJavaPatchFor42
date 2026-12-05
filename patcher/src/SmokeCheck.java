@@ -5622,6 +5622,10 @@ public final class SmokeCheck {
         return cn.fields.stream().anyMatch(f -> f.name.equals(name) && f.desc.equals(desc));
     }
 
+    static boolean finalField(ClassNode cn, String name, String desc) {
+        return cn.fields.stream().anyMatch(f -> f.name.equals(name) && f.desc.equals(desc) && (f.access & Opcodes.ACC_FINAL) != 0);
+    }
+
     /** 讀 jar 內 vanilla class 的完整 ClassNode（欄位契約守門用）。 */
     static ClassNode classNodeFromJar(Path jar, String cls) throws Exception {
         try (java.util.jar.JarFile jf = new java.util.jar.JarFile(jar.toFile())) {
@@ -7726,15 +7730,190 @@ public final class SmokeCheck {
                 "INVOKESTATIC " + sug + ".getGridSquare (L" + cell + ";III)Lzombie/iso/IsoGridSquare;");
         int recvHead = 0;   // Textifier 先印 TRYCATCHBLOCK 宣告，頭部插入的指令接在它們之後
         while (vRecvText.startsWith("    TRYCATCHBLOCK", recvHead)) recvHead = vRecvText.indexOf('\n', recvHead) + 1;
-        failed += check("W79 手術後：頭部 aload_1／begin、唯一 getGridSquare 同形改道 SpriteUpdateGuard，其餘指令與 frames 不變",
-                headCallSlotsOk(pRecv, sug, "begin", "(Lzombie/core/raknet/UdpConnection;)V", 1)
+        failed += check("W79 手術後：頭部 aload_0／aload_1／begin、唯一 getGridSquare 同形改道 SpriteUpdateGuard，其餘指令與 frames 不變",
+                headCallSlotsOk(pRecv, sug, "begin", "(Lzombie/core/network/ByteBufferReader;Lzombie/core/raknet/UdpConnection;)V", 0, 1)
                 && methodText(pRecv).equals(vRecvText.substring(0, recvHead)
-                        + "    ALOAD 1\n    INVOKESTATIC " + sug + ".begin (Lzombie/core/raknet/UdpConnection;)V\n"
+                        + "    ALOAD 0\n    ALOAD 1\n    INVOKESTATIC " + sug
+                        + ".begin (Lzombie/core/network/ByteBufferReader;Lzombie/core/raknet/UdpConnection;)V\n"
                         + vRecvText.substring(recvHead)));
         failed += check("W79 helper 契約：getGridSquare 恰一次呼叫原版 IsoCell.getGridSquare(III)",
                 countExactCalls(method(distJava, sug, "getGridSquare", "(L" + cell + ";III)Lzombie/iso/IsoGridSquare;"),
                         Opcodes.INVOKEVIRTUAL, cell, "getGridSquare", gsqDesc) == 1);
+        // W79 內容檢查的前提：wire 欄位順序（送出端與接收端）與字串格式（getUTF）、getGridSquare 在 6 個欄位讀完、附加圖數量之前；
+        // 合法送出點只有這幾個圍籬方法，且新圖都取自反射讀的四張表；表是單例的 final 欄位、Reset 只 clear。任一項變紅＝重驗放行規則。
+        String w79Broken = "zombie/iso/BrokenFences";
+        String w79Bent = "zombie/iso/BentFences";
+        String w79Obj = "zombie/iso/IsoObject";
+        String w79Kt = "(Lse/krka/kahlua/j2se/KahluaTableImpl;)V";
+        failed += shaLocks(jar, "W79", new String[][]{
+                {gs, "receiveUpdateItemSprite", recvDesc, "186dfeec470086cd1696e9c6595cee040eff1cdadd01f61c0dc58f326d5a6d0b"},
+                {w79Obj, "transmitUpdatedSpriteToServer", "()V", "579a86b8539813e5334f6bacbfeff282f12f2c2557619e66aeffb8977800a2e2"},
+                {w79Obj, "transmitUpdatedSprite", "()V", "52a81d4cc681a65539be6f684b737e42e256aa21fb1f9faa7ad5fcd493e829d9"},
+                {"zombie/iso/sprite/IsoSpriteManager", "getSprite", "(I)Lzombie/iso/sprite/IsoSprite;",
+                        "b224efb3e6e99ffbdcde2e363c6a70d496cdf75f9112568843db9e80d152d7a9"},
+                {"zombie/core/network/ByteBufferReader", "getUTF", "()Ljava/lang/String;",
+                        "3aad5491260227f7ae28b27e314ec3a5fdd05842298bcfe8d3c17ed7bc92fb9e"},
+                {w79Broken, "updateSprite", "(L" + w79Obj + ";ZZ)V", "861289b9564752306d8cfc748baf26186f8e940658ca4a1a226098c00eebd986"},
+                {w79Broken, "addBrokenTiles", w79Kt, "2bc16f874833904456a3be4efa569113c5a3b85d6e9e17c7161809a49aaa4a91"},
+                {w79Broken, "Reset", "()V", "bb302eaae7a21032732935c76dc2f5d77a36a19627d6d05c4e800d93169aa89e"},
+                // smash 規則的「舊圖是哪個物件」由這兩個方法決定
+                {w79Broken, "getBreakableObject", "(Lzombie/iso/IsoGridSquare;Z)L" + w79Obj + ";",
+                        "13f096d9f5de8b3e684e901c0d3e2222c6b528abba85831cf5c9bc7c7123d8dc"},
+                {w79Bent, "getObjectForEntry", "(Lzombie/iso/IsoGridSquare;Ljava/util/ArrayList;I)L" + w79Obj + ";",
+                        "289145060aa5a81aa790205c56b6880cf7efff7127f359a551f5cdd47cc074c7"},
+                {w79Bent, "smashFence", "(L" + w79Obj + ";Lzombie/iso/IsoDirections;I)V",
+                        "482877dae8c30341208e30aa30913d197d59f25452de62b5a7cb66d9d6cd46a9"},
+                {w79Bent, "swapTiles", "(L" + w79Obj + ";Lzombie/iso/IsoDirections;ZI)V",
+                        "704966b1a084e009f77f5b68025e479aac56f92bfd2c3b4a63e6c491cef61655"},
+                {w79Bent, "splitCorner", "(L" + w79Obj + ";Lzombie/iso/IsoGridSquare;Lzombie/iso/BentFences$Entry;)V",
+                        "5d86f6c562602fb5b46706661ce3ba727a1f1ac2236ff4a3f543504549100982"},
+                {w79Bent, "resetFence", "(L" + w79Obj + ";)V", "34b80775e5729456d12b066ea2235e9ba68fa3f33d9b9b3f548ffd3071ef4f23"},
+                {w79Bent, "addFenceTiles", "(I" + w79Kt.substring(1), "5bafc604d8fe2824a85fb9724f15faf71dd30e587e358350124097b3735d0230"},
+                {w79Bent, "Reset", "()V", "75d78ffaeb94758cc7105809a3df19fe44b822266b5e31621a724251c00819ef"},
+                {w79Bent + "$Entry", "isNorth", "()Z", "22a26ab4b4d8bc493c77b3e170e7f3b913fc4bab15b8fa807cc11606aa3557a9"},
+        });
+        JarIndex w79Idx = JarIndex.load(jar);
+        Map<String, Integer> w79Senders = w79SenderCensus(w79Idx);
+        String w79Sent = "→transmitUpdatedSprite";
+        Map<String, Integer> w79SendersWant = Map.of(
+                w79Bent + ".resetFence(L" + w79Obj + ";)V" + w79Sent, 1,
+                w79Bent + ".smashFence(L" + w79Obj + ";Lzombie/iso/IsoDirections;I)V" + w79Sent, 1,
+                w79Bent + ".splitCorner(L" + w79Obj + ";Lzombie/iso/IsoGridSquare;L" + w79Bent + "$Entry;)V" + w79Sent, 1,
+                w79Bent + ".swapTiles(L" + w79Obj + ";Lzombie/iso/IsoDirections;ZI)V" + w79Sent, 1,
+                w79Broken + ".updateSprite(L" + w79Obj + ";ZZ)V" + w79Sent, 1,
+                "zombie/iso/IsoGridSquare.damageSpriteSheetRopeFromBottom()V" + w79Sent, 1,
+                w79Obj + ".transmitUpdatedSprite()V→transmitUpdatedSpriteToServer", 1);
+        failed += check("W79 vanilla 前提：jar 內送出換圖的 Java 呼叫點（owner 往上解析到 IsoObject 的 transmitUpdatedSprite／ToServer，"
+                        + "任何 invoke 形式與方法參考）恰是 5 個圍籬方法＋伺服器的樹枝繩＋transmitUpdatedSprite 本身、各自次數不變（多了＝新的合法來源，先重驗放行規則）",
+                w79Senders.equals(w79SendersWant));
+        if (!w79Senders.equals(w79SendersWant)) {
+            System.out.println("  實際：" + w79Senders);
+        }
+        Set<String> w79Subs = new HashSet<>();
+        java.util.ArrayDeque<String> w79Todo = new java.util.ArrayDeque<>(w79Idx.subtypes().getOrDefault(w79Obj, List.of()));
+        while (!w79Todo.isEmpty()) {
+            String sub = w79Todo.poll();
+            if (w79Subs.add(sub)) {
+                w79Todo.addAll(w79Idx.subtypes().getOrDefault(sub, List.of()));
+            }
+        }
+        List<String> w79Overrides = new ArrayList<>();
+        java.util.TreeSet<String> w79Writers = new java.util.TreeSet<>();
+        for (ClassNode cn : w79Idx.classes().values()) {
+            for (MethodNode m : cn.methods) {
+                if (w79Subs.contains(cn.name) && m.desc.equals("()V")
+                        && (m.name.equals("transmitUpdatedSprite") || m.name.equals("transmitUpdatedSpriteToServer"))) {
+                    w79Overrides.add(cn.name + "." + m.name);
+                }
+                for (AbstractInsnNode in : m.instructions) {
+                    if (in instanceof FieldInsnNode f && f.getOpcode() == Opcodes.GETSTATIC
+                            && f.owner.equals("zombie/network/PacketTypes$PacketType") && f.name.equals("UpdateItemSprite")) {
+                        w79Writers.add(cn.name + "." + m.name + m.desc);
+                    }
+                }
+            }
+        }
+        java.util.TreeSet<String> w79WritersWant = new java.util.TreeSet<>(List.of(
+                w79Obj + ".transmitUpdatedSpriteToClients(Lzombie/core/raknet/UdpConnection;)V",
+                w79Obj + ".transmitUpdatedSpriteToServer()V",
+                "zombie/network/PacketTypes$PacketType.$values()[Lzombie/network/PacketTypes$PacketType;"));
+        failed += check("W79 vanilla 前提：IsoObject 的子類別（" + w79Subs.size() + " 個）沒有覆寫 transmitUpdatedSprite／ToServer，"
+                        + "直接讀 PacketType.UpdateItemSprite 的方法恰是這幾個（多了＝不經 IsoObject 的新送出點）",
+                w79Subs.size() > 10 && w79Overrides.isEmpty() && w79Writers.equals(w79WritersWant));
+        if (!w79Overrides.isEmpty() || !w79Writers.equals(w79WritersWant)) {
+            System.out.println("  覆寫：" + w79Overrides + " 讀封包類型：" + w79Writers);
+        }
+        String w79Thump = "zombie/iso/objects/IsoThumpable";
+        ClassNode w79Probe = classNodeFromJar(jar, w79Thump);
+        MethodNode w79ProbeM = new MethodNode(Opcodes.ACC_PUBLIC, "mdcCensusProbe", "()V", null, null);
+        w79ProbeM.instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        w79ProbeM.instructions.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, w79Thump, "transmitUpdatedSprite", "()V", false));
+        w79ProbeM.instructions.add(new InvokeDynamicInsnNode("run", "(L" + w79Thump + ";)Ljava/lang/Runnable;",
+                new Handle(Opcodes.H_INVOKESTATIC, "java/lang/invoke/LambdaMetafactory", "metafactory",
+                        "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;"
+                                + "Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;", false),
+                org.objectweb.asm.Type.getType("()V"),
+                new Handle(Opcodes.H_INVOKEVIRTUAL, w79Thump, "transmitUpdatedSprite", "()V", false),
+                org.objectweb.asm.Type.getType("()V")));
+        w79ProbeM.instructions.add(new InsnNode(Opcodes.RETURN));
+        w79Probe.methods.add(w79ProbeM);
+        Map<String, ClassNode> w79Mutated = new HashMap<>(w79Idx.classes());
+        w79Mutated.put(w79Thump, w79Probe);
+        Map<String, Integer> w79ProbeCensus = w79SenderCensus(new JarIndex(w79Mutated, w79Idx.subtypes()));
+        failed += check("W79 送出點普查負對照：子類別型別的變數呼叫 transmitUpdatedSprite（owner＝IsoThumpable）、方法參考 IsoThumpable::transmitUpdatedSprite 都數得到",
+                w79ProbeCensus.containsKey(w79Thump + ".mdcCensusProbe()V→transmitUpdatedSprite")
+                && w79ProbeCensus.containsKey(w79Thump + ".mdcCensusProbe()V→ref:transmitUpdatedSprite"));
+        ClassNode w79BrokenNode = classNodeFromJar(jar, w79Broken);
+        ClassNode w79TileNode = classNodeFromJar(jar, w79Broken + "$Tile");
+        ClassNode w79BentNode = classNodeFromJar(jar, w79Bent);
+        ClassNode w79EntryNode = classNodeFromJar(jar, w79Bent + "$Entry");
+        failed += check("W79 反射欄位：BrokenFences.allMap（final THashMap）、Tile.self／left／right（ArrayList）、"
+                        + "BentFences.fenceMap（final HashMap）、Entry.stages（HashMap）、Entry.dir（IsoDirections）都在；兩個單例是 static final（快取的表參考不會換掉）",
+                finalField(w79BrokenNode, "allMap", "Lgnu/trove/map/hash/THashMap;")
+                && hasField(w79TileNode, "self", "Ljava/util/ArrayList;") && hasField(w79TileNode, "left", "Ljava/util/ArrayList;")
+                && hasField(w79TileNode, "right", "Ljava/util/ArrayList;")
+                && finalField(w79BentNode, "fenceMap", "Ljava/util/HashMap;")
+                && hasField(w79EntryNode, "stages", "Ljava/util/HashMap;")
+                && hasField(w79EntryNode, "dir", "Lzombie/iso/IsoDirections;")
+                && staticFinalField(w79BrokenNode, "instance", "L" + w79Broken + ";")
+                && staticFinalField(w79BentNode, "instance", "L" + w79Bent + ";"));
+        // 判定的 catch 多一個 ReflectiveOperationException（反射讀表）：只放行 <clinit> 與 contentAllowed 這兩處，其餘照 W92–W95 型別鎖
+        String w79Clinit = " " + sug + ".<clinit> catch=java/lang/ReflectiveOperationException";
+        String w79Judge = " " + sug + ".contentAllowed catch=java/lang/ReflectiveOperationException";
+        ClassNode w79Guard = classNode(distJava, sug);
+        String w79Log = logHandlerViolations(w79Guard);
+        failed += check("W79 helper 契約：每個 DebugLog.log 都在 try 內、handler 恰為 RuntimeException＋LinkageError；"
+                        + "ReflectiveOperationException 只在載表與判定兩處" + w79Log,
+                w79Log.contains(w79Clinit) && w79Log.contains(w79Judge) && w79Log.replace(w79Clinit, "").replace(w79Judge, "").isEmpty());
+        ClassNode w79Widened = classNode(distJava, sug);
+        ClassNode w79Unguarded = classNode(distJava, sug);
+        MethodNode w79Report = w79Widened.methods.stream().filter(m -> m.name.equals("reportContent")).findFirst().orElse(null);
+        MethodNode w79Announce = declaredMethod(w79Unguarded, "announce", "()V");
+        boolean w79Mutable = w79Report != null && !w79Report.tryCatchBlocks.isEmpty() && w79Announce != null
+                && !w79Announce.tryCatchBlocks.isEmpty();
+        if (w79Mutable) {
+            w79Report.tryCatchBlocks.get(0).type = "java/lang/Throwable";
+            w79Announce.tryCatchBlocks.clear();
+        }
+        failed += check("W79 例外型別鎖負對照：reportContent 的 catch 放寬成 Throwable、announce 的 log 拿掉 try 都會紅",
+                w79Mutable && !logHandlerViolations(w79Widened).replace(w79Clinit, "").replace(w79Judge, "").isEmpty()
+                && !logHandlerViolations(w79Unguarded).replace(w79Clinit, "").replace(w79Judge, "").isEmpty());
         return failed;
+    }
+
+    static boolean staticFinalField(ClassNode cn, String name, String desc) {
+        int both = Opcodes.ACC_STATIC | Opcodes.ACC_FINAL;
+        return cn.fields.stream().anyMatch(f -> f.name.equals(name) && f.desc.equals(desc) && (f.access & both) == both);
+    }
+
+    /** W79 送出換圖的呼叫點：任何 invoke 形式與 invokedynamic 的方法參考（鍵多 ref:），owner 往上解析到 IsoObject 宣告的
+     *  transmitUpdatedSprite／ToServer，「類別.方法描述→被呼叫者」＝次數。 */
+    static Map<String, Integer> w79SenderCensus(JarIndex idx) {
+        Map<String, Integer> out = new java.util.TreeMap<>();
+        for (ClassNode cn : idx.classes().values()) {
+            for (MethodNode m : cn.methods) {
+                String at = cn.name + "." + m.name + m.desc + "→";
+                for (AbstractInsnNode in : m.instructions) {
+                    if (in instanceof MethodInsnNode mi) {
+                        w79Sender(idx, out, at, mi.owner, mi.name, mi.desc);
+                    } else if (in instanceof InvokeDynamicInsnNode indy) {
+                        for (Object arg : indy.bsmArgs) {
+                            if (arg instanceof Handle h) {
+                                w79Sender(idx, out, at + "ref:", h.getOwner(), h.getName(), h.getDesc());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    private static void w79Sender(JarIndex idx, Map<String, Integer> out, String at, String owner, String name, String desc) {
+        if (desc.equals("()V") && (name.equals("transmitUpdatedSprite") || name.equals("transmitUpdatedSpriteToServer"))
+                && "zombie/iso/IsoObject".equals(idx.declaringClass(owner, name, desc))) {
+            out.merge(at + name, 1, Integer::sum);
+        }
     }
 
     /**

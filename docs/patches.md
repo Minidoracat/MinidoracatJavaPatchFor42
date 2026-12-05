@@ -4752,37 +4752,48 @@ console（與 owner 檢查共用 TimedActionProbe 的時間窗；首次生效與
 ---
 
 <a id="2cn"></a>
-## 2cn. 物件外觀更新的距離驗證（W79，server，預設 on）
+## 2cn. 物件外觀更新的伺服器端驗證（W79，server，預設 on）
 
-強化伺服器端的 `UpdateItemSprite` 驗證：送封包的連線上必須有玩家在該物件附近，否則不改、不轉發。缺口細節不在公開文件描述。
+強化伺服器端的 `UpdateItemSprite` 驗證：送封包的連線上必須有玩家在該物件附近；範圍內的請求，主圖只接受不變或原版圍籬受損表裡的轉換，不符合就整包不改、不轉發；附加圖只能變少，多出來的伺服器不加，其餘照常套用並轉發。缺口細節不在公開文件描述。
 
-**合法來源**：只有客戶端 `IsoObject.transmitUpdatedSprite()` 的客戶端分支會送。呼叫者是 `ISMoveablesAction` 的 scrap／repair（玩家身旁）與 `BentFences.smashFence`／`BrokenFences.destroyFence`（駕駛撞圍籬，車旁、沿圍籬幾格；殭屍弄壞圍籬時，載入那一塊的每個客戶端也各送一份）；其他搬運、拆解的 sprite 更新在伺服器 `complete()` 裡進行。正式服 MOD 沒有在客戶端送這個封包。
+**合法來源**（2026-12-05 普查，42.22.2）：jar 內會送這個封包的 Java 呼叫點只有圍籬：`BrokenFences.updateSprite`（殭屍翻倒或撞壞矮圍籬、車撞）與 `BentFences` 的 `smashFence`、`swapTiles`、`splitCorner`、`resetFence`（彎曲、扶正、倒塌）。圍籬損壞由客戶端計算，載入那一塊的每個客戶端都會送一份，伺服器自己不算。原版 Lua 的搬運、旋轉、拆成廢料、修理在 MP 都在伺服器的 `complete()` 執行，客戶端不送（這一段之前寫成「scrap／repair 由客戶端送」，是錯的）。正式服 MOD 只有清掃車在客戶端送：主圖不變、附加圖（路面髒污）少一個。
 
-**檢查**：每軸差 ≤ 20 格、樓層差 ≤ 1.5；封包不帶玩家，同機多人時任一位在範圍內就放行。20 格是撞圍籬時駕駛離撞擊點、`smashFence` 沿圍籬改幾格、長拖車與伺服器位置落後的餘量（估計值，沒有實機量）。安全屋沒有加：本服的安全屋權限在家族 Safehouse MOD（Lua），原版 `SafeHouse` 以名字判斷，合法撞圍籬也可能發生在別人的安全屋旁。
+**檢查**：
+- 距離：每軸差 ≤ 20 格、樓層差 ≤ 1.5；封包不帶玩家，同機多人時任一位在範圍內就放行。20 格是撞圍籬時駕駛離撞擊點、`smashFence` 沿圍籬改幾格、長拖車與伺服器位置落後的餘量（估計值，沒有實機量）。安全屋沒有加：本服的安全屋權限在家族 Safehouse MOD（Lua），原版 `SafeHouse` 以名字判斷，合法撞圍籬也可能發生在別人的安全屋旁。
+- 主圖（2026-12-05 起）：封包的 sprite id 要查得到已登記的圖（查不到就拒絕，不看名字），而且和伺服器上那個物件的舊圖相同（同一張或同名），或是原版表裡同一道圍籬的下一個狀態：`BrokenFences` 同一筆的 self／left／right，以及同一筆的損壞圖設回可彎圍籬第 0 階的完好圖（`smashFence`）；`BentFences` 同一道圍籬的任一階段；兩個轉角屬性都有的轉角圖換成依那道圍籬方向留下的那一半（照原版 `Entry.isNorth()`：南北向 `CornerNorthWall`、東西向 `CornerWestWall`），以及拆完之後那一半換成同一道的圖（`splitCorner` 之後同一個物件的下一包）。表在伺服器啟動時由原版 Lua 載入，helper 用反射讀（`BrokenFences.allMap`、`Tile.self/left/right`、`BentFences.fenceMap`、`Entry.stages`、`Entry.dir`）。其他新圖（包括伺服器物件沒有主圖、名字是空字串）都拒絕。
+- 附加圖：封包裡伺服器物件沒有的附加圖（逐張比對、重複的算兩張），在讀取器裡改寫成 −1，原版查不到 sprite 就跳過；不整包拒絕，因為兩端的附加圖可能各自算出不同（推測，沒量）。附加圖數量宣告的筆數超過封包內容時拒絕。
+- 物件索引越界或負值照原版（原版本來就什麼都不做）。單一封包判斷出錯就拒絕那一包；讀不到圍籬表時內容檢查整個停用、只剩距離，首次生效行寫 `reflect=missing:…`。
 
-**手術**：`GameServer.receiveUpdateItemSprite` 頭部 `SpriteUpdateGuard.begin(connection)`（HeadCall slot 1），唯一 `IsoCell.getGridSquare(III)`（javap offset 47，之後存起來、`ifnull` 跳到 return）1:1 改道 `SpriteUpdateGuard.getGridSquare`（在既有 GameServer ClassPatch 上，命中 2）。不通過時回 null，原版什麼都不做。
+**手術**：`GameServer.receiveUpdateItemSprite` 頭部 `SpriteUpdateGuard.begin(bb, connection)`（HeadCall slot 0、1），唯一 `IsoCell.getGridSquare(III)`（javap offset 47，6 個欄位讀完、附加圖數量之前，之後存起來、`ifnull` 跳到 return）1:1 改道 `SpriteUpdateGuard.getGridSquare`（在既有 GameServer ClassPatch 上，命中 2）。`begin` 記下送封包的連線，標頭完整時再記下讀取器與封包開頭位置；改道點用絕對位置讀回 sprite id、名稱、物件索引與附加圖，不移動讀取位置。不通過時回 null，原版什麼都不做。
 
 console（拒絕時每 10 秒最多 20 行）：
 
 ```text
-[MinidoracatJavaPatch][SpriteUpdateGuard] refused target=<x>,<y>,<z> connectionPlayers=<…> at=<各玩家位置> maxRange=20.0 refused=<n> suppressed=<n> anomalies=<n>.
+[MinidoracatJavaPatch][SpriteUpdateGuard] 首次生效 range=on maxRange=20.0 maxDz=1.5 check=on|observe|off reflect=ok.
+[MinidoracatJavaPatch][SpriteUpdateGuard] refused target=<x>,<y>,<z> connectionPlayers=<…> at=<各玩家位置> maxRange=20.0 refused=<n> suppressed=<n> anomalies=<n> contentRefused=<n>.
+[MinidoracatJavaPatch][SpriteUpdateGuard] refused reason=sprite|malformed|error target=<x>,<y>,<z> index=<i> old=<舊圖> new=<新圖> attached=<n> connectionPlayers=<…> at=<…> refused=<n> observed=<n> suppressed=<n> anomalies=<n> contentRefused=<n>.
+[MinidoracatJavaPatch][SpriteUpdateGuard] dropped-attached target=<x>,<y>,<z> index=<i> sprite=<圖> dropped=<剔除>/<封包附加圖數> connectionPlayers=<…> attachedDropped=<n> suppressed=<n>.
 ```
 
-**驗收**：上線後拆物件、修理、開車撞圍籬照常；出現 `refused` 行時看 `at=` 與 `target=` 的距離，正常操作被擋就放寬門檻。
+observe 模式把內容那兩行的 `refused`、`dropped-attached` 換成 `would-refuse`、`would-drop-attached`，只記不擋、不改寫。
+
+**驗收**：上線後拆物件、修理、旋轉家具、開車撞圍籬、殭屍弄壞圍籬照常；出現 `refused` 行時看 `at=` 與 `target=` 的距離，正常操作被擋就放寬門檻。`reason=sprite` 不以「0 行」為準：圍籬的損壞由客戶端計算，下面兩種在原版圍籬照常運作時也會出現（讀碼與模擬推得，測試機實測 0 行）——(1) 圍籬倒塌時客戶端只在自己那邊加碎片物件，之後同一格的物件索引和伺服器錯開，`new=` 是圍籬的圖、`old=` 是同一格的別的物件（原版會把圍籬的圖套到那個物件上）；(2) 載入那一塊的幾個客戶端各送一份，晚到的舊狀態被擋，例如 `old=` 已倒的圖、`new=` 半損的圖，伺服器最後的圖和原版相同。所以 `new=` 是圍籬的圖（BrokenFences／BentFences 表裡的圖，名稱多半是 `fencing_` 開頭）的行可以不管，`new=` 不是圍籬的圖時逐條看是不是原版沒列到的合法轉換。距離拒絕成批出現時，內容拒絕的行可能被記錄上限擠掉：看兩種 `refused` 行尾的 `contentRefused=`（內容檢查擋下的總數）。`attachedDropped` 只計通過其他檢查的封包裡、伺服器物件沒有的附加圖（on 剔除，observe 只計）：前面就被拒絕的封包不會算到這裡，記錄行也有上限，所以沒有 `dropped-attached` 行不代表沒有人送多出來的附加圖。
 
 **2026-11-13 殭屍弄壞圍籬**：正式服的 `refused` 行多半是同一幀三格一組、送出者離目標每軸 25–76 格，實機（雙客戶端，9 輪）確認來源是殭屍弄壞圍籬：損壞由客戶端計算，載入那一塊的每個客戶端都會送，遠處那幾份被擋。圍籬 20 格內有玩家時伺服器採用他那份；沒有時伺服器與其他人維持原圖，送出者本機那道壞掉的圍籬要等他重新載入那一塊才變回原圖。服主裁定維持 20 格，不為圍籬另外放行。
 
-**kill switch**：`-Dmdc.spriteUpdateRange=0|off`，需重啟。
+**kill switch**：`-Dmdc.spriteUpdateRange=0|off` 整刀回原版；`-Dmdc.spriteUpdateCheck=on|observe|off` 只管主圖與附加圖（observe 只記，off 只剩距離），預設 on。都需重啟。
 
-**部署**：manifest 新增 `zombie/mdc/SpriteUpdateGuard.class`，`zombie/network/GameServer.class` 換新（連同 W76、W77：156 → 159 個 class）。
+**部署**：manifest 新增 `zombie/mdc/SpriteUpdateGuard.class`，`zombie/network/GameServer.class` 換新（連同 W76、W77：156 → 159 個 class）。2026-12-05 內容檢查再加 `zombie/mdc/SpriteUpdateGuard$Ctx.class`（每條執行緒一份重用的封包上下文）。
 
 **守門與驗證**：
-- SmokeCheck：上游指紋——`receiveUpdateItemSprite` 恰 1 個 `getGridSquare(III)`，存起來後 null 就跳過，方法內沒有讀 `UdpConnection.players`；手術後頭部 `aload_1; begin`、唯一 `getGridSquare` 同形改道，其餘指令與 frames 不變；helper 恰一次呼叫原版。
-- `SpriteUpdateGuardTest`（`build.ps1` [9zt/10]，on、off 兩個 JVM，自驗 argv）：走 dist 內手術後的真 `receiveUpdateItemSprite`＋真 wire，真 `IsoCell` 的伺服器分支轉給記錄呼叫的 `ServerMap` 子類。照原版取格子：玩家身旁、每軸恰 20 格、樓層差 1、同機多人任一位在範圍內；不取格子並記 log：21 格、遠處、樓層差 2、同機多人都不在範圍內、連線上沒有玩家；off 照原版。
+- SmokeCheck：上游指紋——`receiveUpdateItemSprite` 恰 1 個 `getGridSquare(III)`，存起來後 null 就跳過，方法內沒有讀 `UdpConnection.players`；手術後頭部 `aload_0; aload_1; begin`、唯一 `getGridSquare` 同形改道，其餘指令與 frames 不變；helper 恰一次呼叫原版。內容檢查的前提：`receiveUpdateItemSprite`、`transmitUpdatedSpriteToServer`、`transmitUpdatedSprite`、`IsoSpriteManager.getSprite(int)`、`ByteBufferReader.getUTF`（字串格式）、5 個圍籬送出方法、兩個載表方法、兩個 `Reset`、`Entry.isNorth()`，以及決定 smash 時舊圖是哪個物件的 `BrokenFences.getBreakableObject` 與 `BentFences.getObjectForEntry` 的本體 SHA 鎖（各帶負對照）；jar 內送出換圖的 Java 呼叫點（呼叫對象往上解析到 `IsoObject`，任何 invoke 形式與 invokedynamic 的方法參考，連同次數）恰是 5 個圍籬方法、伺服器端的樹枝繩與 `transmitUpdatedSprite` 本身（多了＝新的合法來源；負對照：用子類別型別的變數呼叫、寫成方法參考都數得到），`IsoObject` 的子類別都沒有覆寫這兩個方法，直接讀 `PacketType.UpdateItemSprite` 的方法恰是原本那幾個；反射讀的 7 個欄位存在、型別相符，兩張表是 final 欄位、兩個單例是 static final；每個 `DebugLog.log` 的 handler 恰為 `RuntimeException`＋`LinkageError`（負對照：放寬成 `Throwable`、拿掉 try 都會紅）。
+- `SpriteUpdateGuardTest`（`build.ps1` [9zt/10]，on、observe、checkoff、off、logthrow 五個 JVM，自驗 argv）：走 dist 內手術後的真 `receiveUpdateItemSprite`＋真 wire，真 `IsoCell` 的伺服器分支轉給記錄呼叫的 `ServerMap` 子類（只在測試那一格的座標回格子），轉發給其他連線的那一包由替身收件端記錄，並核對封包類型、格子座標與物件索引。距離：照原版取格子——玩家身旁、每軸恰 20 格、樓層差 1、同機多人任一位在範圍內；不取格子並記 log——21 格、遠處、樓層差 2、同機多人都不在範圍內、連線上沒有玩家。內容（原版 `addBrokenTiles`／`addFenceTiles` 餵小表，含南北向與東西向的轉角，以及照原版形狀、同一張轉角圖同時在兩個方向第 0 階的轉角）：放行並轉發一次、轉發的主圖與附加圖是伺服器套用後的結果——可破圍籬完好換 left／right、left 換 self，同一筆的損壞圖設回可彎圍籬第 0 階，可彎圍籬彎一階、扶正、同一道跨階，兩個方向的轉角各換成留下的那一半、留下的那一半換成同一道的圖（同一個物件連送兩包，各轉發一次），原版形狀的轉角兩個方向各換成留下的那一半、留下的那一半彎一階，只在東西向那道的受損轉角換成 CornerWestWall、它換成同一道的圖（那張圖在同一道出現兩次），附加圖少一個；拒絕、物件不變、不轉發——已倒的再換、損壞圖設回不可彎的完好圖、換成另一筆的第 0 階、轉角換成另一個方向的那一半、另一個方向的那一半換成同一道的圖、受損轉角換成 CornerNorthWall、受損轉角留下的那一半換成別道的圖、轉角單側圖換成別道、換成別道圍籬、可破換可彎、非圍籬換圍籬圖（含在同一道出現兩次的圖）、換成另一張已登記的圖、沒有主圖、兩張空名的圖、id 查不到（沒有名字或名字和舊圖相同）、封包不在緩衝區開頭時換成另一張圖、附加圖數量不符、判斷出錯（fail-closed，anomalies +1）；多出的附加圖剔除（含重複兩張），轉發的也只有伺服器留下的那些；封包不在緩衝區開頭時圍籬轉換照樣放行；標頭讀不完（只有 id、名稱不夠長、名稱長度為負）時讀取器不留在上下文；物件索引越界與負值交還原版、不轉發；連續 25 包超過 log 上限時判定照常；`refused`、其中的 `contentRefused` 與 `observed` 照模式核對。observe 全部照原版套用、只有 `would-*` 行；checkoff 只剩距離；off 全部照原版；logthrow 把日誌串流換成一寫就拋例外：首次生效、距離、內容、剔除的記錄都爆掉時判定照做（剔除後轉發的也只有留下的）、只計 anomalies，改拋 `OutOfMemoryError` 時照常從 `receiveUpdateItemSprite` 拋出。
 
-**退場**：官方在伺服器端驗證 `UpdateItemSprite` 的距離，或改成伺服器權威時撤刀。
+**退場**：官方在伺服器端驗證 `UpdateItemSprite` 的距離與內容，或改成伺服器權威時撤刀。
 
 **2026-11-10 42.22.2 對版**：`receiveUpdateItemSprite` 只有 `IsoGridSquare.getObjects()` 的回傳型別從 `PZArrayList` 改成 `List`（改成 `invokeinterface size／get`）；唯一 `getGridSquare(III)` 仍在 javap offset 47、之後 `astore 9`／`aload 9`／`ifnull` 跳到 return，命中 2/2，保留。`SpriteUpdateGuardTest` on／off 綠。
+
+**2026-12-05 內容檢查（W79 第二階段）**：依上面的合法來源普查，在距離之外加了主圖與附加圖的檢查；不佔新 W 號、命中數不變。實機驗收結果在部署後補上。
 
 ---
 
