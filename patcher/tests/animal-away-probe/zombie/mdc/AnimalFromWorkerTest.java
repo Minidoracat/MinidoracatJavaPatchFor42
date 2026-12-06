@@ -214,7 +214,7 @@ public final class AnimalFromWorkerTest {
         static long deferNs() { return AnimalAwayProbe.DEFER_NS; }
         static void zone(IsoAnimal a, int hours) { AnimalAwayProbe.updateStatsAwayZone(a, hours); }
         static void drain(long nowNs, java.util.function.Predicate<DesignationZoneAnimal> loaded,
-                java.util.function.Consumer<DesignationZoneAnimal> refresh) {
+                java.util.function.Predicate<DesignationZoneAnimal> refresh) {
             AnimalAwayProbe.drain(nowNs, loaded, refresh);
         }
     }

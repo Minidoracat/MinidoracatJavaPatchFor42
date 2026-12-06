@@ -816,6 +816,20 @@ public final class PatchConfig {
         // W93（docs/patches.md 2db）不加手術：AnimalRequestGate.getPacket 先呼叫 AnimalRelevancyGate.beginConnection，
         // 每條連線的對齊半徑與載具判定提到動物迴圈外；-Dmdc.animalRelevancyHoist=2|observe（預設）／1|on／0|off。
         animalSyncSend.expectedHits = 6;
+        // ---- W119 動物同步 sendToClients 寫入加鎖（2026-12-07；docs/patches.md 2dz）----
+        // update() 在 synchronized (sendToClients) 內走訪並清空，兩個 setSendToClients 多載卻沒拿鎖，
+        // 背景執行緒經 setHealth/sendExtraUpdateToClients 寫入時偶發 CME。兩個 setter 內的
+        // HashSet.add／addAll（各在 offset 4）改道 AnimalSyncLock，對同一個 sendToClients 實例加鎖。
+        Patcher.MethodOps animalSyncSetOne = animalSync.method("setSendToClients", "(Ljava/lang/Short;)V");
+        animalSyncSetOne.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
+                "java/util/HashSet", "add", "(Ljava/lang/Object;)Z",
+                "zombie/mdc/AnimalSyncLock", "add"));
+        animalSyncSetOne.expectedHits = 1;
+        Patcher.MethodOps animalSyncSetAll = animalSync.method("setSendToClients", "(Ljava/util/HashSet;)V");
+        animalSyncSetAll.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
+                "java/util/HashSet", "addAll", "(Ljava/util/Collection;)Z",
+                "zombie/mdc/AnimalSyncLock", "addAll"));
+        animalSyncSetAll.expectedHits = 1;
         patches.add(animalSync);
 
         // ---- W15 主迴圈凍結看門狗（2026-08-24 兩波卡頓的觀測刀；docs/patches.md 2ac）----
@@ -1291,6 +1305,20 @@ public final class PatchConfig {
         zoneMeta.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
                 "zombie/characters/animals/IsoAnimal", "updateStatsAway", "(I)V", awayProbe, "updateStatsAwayZone"));
         zoneMeta.expectedHits = 2;   // 成年、幼體兩個迴圈（javap offset 47、106）
+        // ---- W118-2 離線補算範圍內的相連畜牧區記憶化（2026-12-07；docs/patches.md 2ea）----
+        // getFullZoneSize()（offset 5）與 getHutchsConnected()（offset 11）各呼叫一次 getAllDZones(null, this, null)。
+        // 改道 ZoneNetMemo.allDZones：在 AnimalAwayProbe.delegate / liveHourGrow 的 try/finally 範圍內依清單指紋記憶結果。
+        String getAllDZonesDesc = "(Ljava/util/ArrayList;Lzombie/iso/areas/DesignationZoneAnimal;Lzombie/iso/areas/DesignationZoneAnimal;)Ljava/util/ArrayList;";
+        Patcher.MethodOps zoneFullSize = zoneAnimal.method("getFullZoneSize", "()I");
+        zoneFullSize.redirects.add(new Patcher.Site(Opcodes.INVOKESTATIC,
+                "zombie/iso/areas/DesignationZoneAnimal", "getAllDZones", getAllDZonesDesc,
+                "zombie/mdc/ZoneNetMemo", "allDZones"));
+        zoneFullSize.expectedHits = 1;
+        Patcher.MethodOps zoneHutchs = zoneAnimal.method("getHutchsConnected", "()Ljava/util/ArrayList;");
+        zoneHutchs.redirects.add(new Patcher.Site(Opcodes.INVOKESTATIC,
+                "zombie/iso/areas/DesignationZoneAnimal", "getAllDZones", getAllDZonesDesc,
+                "zombie/mdc/ZoneNetMemo", "allDZones"));
+        zoneHutchs.expectedHits = 1;
         patches.add(zoneAnimal);
 
         // W33：分娩品種守衛。checkPregnancy 內唯一 addBaby() 1:1 改道；幼崽品種查不到就不生，
@@ -2035,6 +2063,22 @@ public final class PatchConfig {
                 "setClientForce", "(F)V", uvWatch, "setClientForce"));
         vehPhysicsProcess.expectedHits = 2;   // headCall 1＋setClientForce 1
         patches.add(vehPhysics);
+
+        // ---- W120 屍體物品暫存緩衝擴大至 64 KB（2026-12-07；docs/patches.md 2ec）----
+        // InventoryItem.<clinit>（offset 16–22）配置 20,000 bytes 的靜態 tempBuffer，超過就讓 storeInByteData 拋
+        // BufferOverflowException。在 PUTSTATIC tempBuffer 之前用 FieldPutWrap 換成 65,536 bytes，並在 storeInByteData
+        // 唯一 RETURN（offset 174）前加 TailCall 記錄超過 20,006 bytes 的案件。helper 靜態初始化不碰遊戲類別。
+        String corpseBuf = "zombie/mdc/CorpseItemBuffer";
+        Patcher.ClassPatch invItem = new Patcher.ClassPatch("zombie/inventory/InventoryItem");
+        Patcher.MethodOps invClinit = invItem.method("<clinit>", "()V");
+        invClinit.fieldPutWraps.add(new Patcher.FieldPutWrap(Opcodes.PUTSTATIC,
+                "zombie/inventory/InventoryItem", "tempBuffer", "Ljava/nio/ByteBuffer;",
+                corpseBuf, "tempBuffer"));
+        invClinit.expectedHits = 1;
+        Patcher.MethodOps invStore = invItem.method("storeInByteData", "(Lzombie/iso/IsoObject;)V");
+        invStore.tailCall = new Patcher.TailCall(corpseBuf, "afterStore", "(Lzombie/inventory/InventoryItem;)V");
+        invStore.expectedHits = 1;
+        patches.add(invItem);
 
         return patches;
     }

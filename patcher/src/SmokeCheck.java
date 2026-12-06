@@ -4175,6 +4175,9 @@ public final class SmokeCheck {
         failed += checkTeleportWatch(jar, distJava);
         failed += checkSteamIpBan(jar, distJava);
         failed += surfaceOffsetChecks(distJava, jar, false);
+        failed += checkAnimalSyncLock(jar, distJava);
+        failed += checkZoneNetMemo(jar, distJava);
+        failed += checkCorpseItemBuffer(jar, distJava);
 
         // ---- W74 尋路執行緒觀測（docs/patches.md 2ci）----
         // 存在理由：判讀依賴原版每輪先跑 chunk／格子／載具／請求四個任務佇列（8 個 poll）、再 PathfindNative.update()、
@@ -6367,6 +6370,13 @@ public final class SmokeCheck {
                         "update", "()V") == 0
                 && jarWideCallsiteCensus(jar, Opcodes.INVOKEVIRTUAL, "zombie/characters/animals/datas/AnimalData",
                         "update", "()V") == 1);
+        String dataCls = "zombie/characters/animals/datas/AnimalData";
+        MethodNode vUpdateStatsAway = methodFromJar(jar, animal, "updateStatsAway", "(I)V");
+        MethodNode vDataUpdate = methodFromJar(jar, dataCls, "update", "()V");
+        failed += check("W56/W118 vanilla 前提：IsoAnimal.updateStatsAway 寫 AnimalData.lastHourCheck（PUTFIELD），AnimalData.update 讀 lastHourCheck（GETFIELD）並呼叫 GameTime.getHour（變紅代表 TIS 改了整點判定，要重估 restoreCrossedHour）",
+                countExactFields(vUpdateStatsAway, Opcodes.PUTFIELD, dataCls, "lastHourCheck", "I") == 1
+                && countExactFields(vDataUpdate, Opcodes.GETFIELD, dataCls, "lastHourCheck", "I") == 1
+                && countExactCalls(vDataUpdate, Opcodes.INVOKEVIRTUAL, "zombie/GameTime", "getHour", "()I") >= 1);
         String vChunkRemove = methodText(methodFromJar(jar, "zombie/iso/IsoChunk", "removeFromWorld", "()V"));
         int handoffAt = vChunkRemove.indexOf("INVOKEVIRTUAL " + popCls + ".removeChunkFromWorld");
         int objRemoveAt = vChunkRemove.indexOf("INVOKEVIRTUAL zombie/iso/IsoMovingObject.removeFromWorld ()V");
@@ -11966,6 +11976,280 @@ public final class SmokeCheck {
                 countExactCalls(gate, Opcodes.INVOKESTATIC, "zombie/network/MdcSteamIpBan", "check", checkDesc) == 1
                         && firstCallIndex(gate, Opcodes.INVOKESTATIC, "zombie/network/MdcSteamIpBan", "check", checkDesc)
                         < firstCallIndex(gate, Opcodes.INVOKEVIRTUAL, swdb, "authClient", authDesc));
+        return failed;
+    }
+
+    /** W119：動物同步 sendToClients 的寫入者與更新鎖，改版轉紅須重估。 */
+    static final String[][] ANIMAL_SYNC_LOCKED = {
+            {"zombie/popman/animal/AnimalSynchronizationManager", "update", "()V",
+                    "b213c42c91f470ca020b2a59473a560daba2f5cfb8942e6b0e7f55944404521d"},
+            {"zombie/popman/animal/AnimalSynchronizationManager", "setSendToClients", "(Ljava/lang/Short;)V",
+                    "a127100fe05a218669efa62a5bd42b82fa61d207965553e1f3c752e2941916d1"},
+            {"zombie/popman/animal/AnimalSynchronizationManager", "setSendToClients", "(Ljava/util/HashSet;)V",
+                    "9a043baeecb2e8aeb08ed3f583b7c029082000ed0d67ee2b7da9948da7966e07"},
+    };
+
+    /** W119 動物同步 sendToClients 寫入加鎖（docs/patches.md 2dz）。 */
+    static int checkAnimalSyncLock(Path jar, Path distJava) throws Exception {
+        int failed = 0;
+        String asmCls = "zombie/popman/animal/AnimalSynchronizationManager";
+        String lockCls = "zombie/mdc/AnimalSyncLock";
+        failed += shaLocks(jar, "W119", ANIMAL_SYNC_LOCKED);
+
+        MethodNode vOne = methodFromJar(jar, asmCls, "setSendToClients", "(Ljava/lang/Short;)V");
+        MethodNode pOne = method(distJava, asmCls, "setSendToClients", "(Ljava/lang/Short;)V");
+        String addVanilla = "INVOKEVIRTUAL java/util/HashSet.add (Ljava/lang/Object;)Z";
+        String addPatched = "INVOKESTATIC " + lockCls + ".add (Ljava/util/HashSet;Ljava/lang/Object;)Z";
+        String wantOne = methodText(vOne).replace(addVanilla, addPatched);
+        failed += check("W119 手術後：setSendToClients(Short) 恰 1 個 AnimalSyncLock.add、0 個 HashSet.add，其餘指令與 frames 不變",
+                countExactCalls(pOne, Opcodes.INVOKESTATIC, lockCls, "add", "(Ljava/util/HashSet;Ljava/lang/Object;)Z") == 1
+                        && countExactCalls(pOne, Opcodes.INVOKEVIRTUAL, "java/util/HashSet", "add", "(Ljava/lang/Object;)Z") == 0
+                        && wantOne.equals(methodText(pOne)));
+        failed += check("W119 負對照：原版 setSendToClients(Short) 跑手術後斷言必失敗",
+                !wantOne.equals(methodText(vOne)));
+
+        MethodNode vAll = methodFromJar(jar, asmCls, "setSendToClients", "(Ljava/util/HashSet;)V");
+        MethodNode pAll = method(distJava, asmCls, "setSendToClients", "(Ljava/util/HashSet;)V");
+        String addAllVanilla = "INVOKEVIRTUAL java/util/HashSet.addAll (Ljava/util/Collection;)Z";
+        String addAllPatched = "INVOKESTATIC " + lockCls + ".addAll (Ljava/util/HashSet;Ljava/util/Collection;)Z";
+        String wantAll = methodText(vAll).replace(addAllVanilla, addAllPatched);
+        failed += check("W119 手術後：setSendToClients(HashSet) 恰 1 個 AnimalSyncLock.addAll、0 個 HashSet.addAll，其餘指令與 frames 不變",
+                countExactCalls(pAll, Opcodes.INVOKESTATIC, lockCls, "addAll", "(Ljava/util/HashSet;Ljava/util/Collection;)Z") == 1
+                        && countExactCalls(pAll, Opcodes.INVOKEVIRTUAL, "java/util/HashSet", "addAll", "(Ljava/util/Collection;)Z") == 0
+                        && wantAll.equals(methodText(pAll)));
+        failed += check("W119 負對照：原版 setSendToClients(HashSet) 跑手術後斷言必失敗",
+                !wantAll.equals(methodText(vAll)));
+
+        ClassNode hNode = classNode(distJava, lockCls);
+        // add/addAll 裡的 synchronized (set) 會產生 type==null 的 monitorexit try-catch，不含 DebugLog.log；驗證後移除以便套用 logHandlerViolations
+        boolean syncTryOnly = true;
+        for (MethodNode m : hNode.methods) {
+            if ("add".equals(m.name) || "addAll".equals(m.name)) {
+                syncTryOnly &= !m.tryCatchBlocks.isEmpty()
+                        && m.tryCatchBlocks.stream().allMatch(t -> t.type == null)
+                        && countExactCalls(m, Opcodes.INVOKESTATIC, "zombie/debug/DebugLog", "log", "(Ljava/lang/String;)V") == 0;
+                m.tryCatchBlocks.clear();
+            } else {
+                syncTryOnly &= m.tryCatchBlocks.stream().noneMatch(t -> t.type == null);
+            }
+        }
+        String logViolations = logHandlerViolations(hNode);
+        failed += check("W119 helper 契約：add/addAll 只有 synchronized 的 null handler（無 DebugLog.log）；DebugLog.log 在 try 內且 handler 恰為 RuntimeException＋LinkageError"
+                + logViolations, syncTryOnly && logViolations.isEmpty());
+        ClassNode widened = classNode(distJava, lockCls);
+        ClassNode narrowed = classNode(distJava, lockCls);
+        for (ClassNode c : List.of(widened, narrowed)) {
+            for (MethodNode m : c.methods) {
+                if ("add".equals(m.name) || "addAll".equals(m.name)) {
+                    m.tryCatchBlocks.clear();
+                }
+            }
+        }
+        MethodNode wBeat = declaredMethod(widened, "maybeBeat", "(ZJJ[Ljava/lang/String;)V");
+        MethodNode nBeat = declaredMethod(narrowed, "maybeBeat", "(ZJJ[Ljava/lang/String;)V");
+        boolean mutable = wBeat != null && nBeat != null && wBeat.tryCatchBlocks.size() == 2 && nBeat.tryCatchBlocks.size() == 2;
+        if (mutable) {
+            wBeat.tryCatchBlocks.get(0).type = "java/lang/Throwable";
+            nBeat.tryCatchBlocks.removeIf(t -> "java/lang/LinkageError".equals(t.type));
+        }
+        failed += check("W119 日誌 handler 型別鎖負對照：maybeBeat 放寬成 Throwable、收窄成只有 RuntimeException 都會紅",
+                mutable && !logHandlerViolations(widened).isEmpty() && !logHandlerViolations(narrowed).isEmpty());
+        MethodNode pBeat = declaredMethod(hNode, "maybeBeat", "(ZJJ[Ljava/lang/String;)V");
+        boolean beatLockFree = pBeat != null;
+        if (beatLockFree) {
+            for (AbstractInsnNode in : pBeat.instructions) {
+                if (in instanceof FieldInsnNode fi && lockCls.equals(fi.owner)
+                        && ("THREADS".equals(fi.name) || "threadCount".equals(fi.name)
+                                || "calls".equals(fi.name) || "offThread".equals(fi.name)
+                                || "announced".equals(fi.name) || "lastBeatNs".equals(fi.name))) {
+                    beatLockFree = false;
+                }
+            }
+        }
+        failed += check("W119 helper 契約：maybeBeat 出鎖後不再讀取共用的計數或執行緒陣列", beatLockFree);
+        return failed;
+    }
+
+    /** W118-2：相連畜牧區純函數與呼叫端原版本體 SHA 鎖，改版轉紅須重估。 */
+    static final String[][] ZONE_NET_MEMO_LOCKED = {
+            {"zombie/iso/areas/DesignationZoneAnimal", "getAllDZones",
+                    "(Ljava/util/ArrayList;Lzombie/iso/areas/DesignationZoneAnimal;Lzombie/iso/areas/DesignationZoneAnimal;)Ljava/util/ArrayList;",
+                    "d703ef0d0e61347b54d20b79defa3d3087d3468c96f6fefe7f42aad4b2c40d1e"},
+            {"zombie/iso/areas/DesignationZoneAnimal", "getZone", "(III)Lzombie/iso/areas/DesignationZoneAnimal;",
+                    "da14f57eb83c22145c6faf048771743cadd9edfc953dfc254b43b841abc24998"},
+            {"zombie/iso/areas/DesignationZoneAnimal", "getFullZoneSize", "()I",
+                    "67b98b3129ef2d3ed860d1d1e30f84c9679fb40fbe85baa609e1739f955d4381"},
+            {"zombie/iso/areas/DesignationZoneAnimal", "getHutchsConnected", "()Ljava/util/ArrayList;",
+                    "848bb94c6bd00f0df99fd5d5e9f79110d1c5dc0716b359e297983505d25e8faf"},
+    };
+
+    /** W118-2 相連畜牧區記憶化（docs/patches.md 2ea）。 */
+    static int checkZoneNetMemo(Path jar, Path distJava) throws Exception {
+        int failed = 0;
+        String dza = "zombie/iso/areas/DesignationZoneAnimal";
+        String memo = "zombie/mdc/ZoneNetMemo";
+        String probe = "zombie/mdc/AnimalAwayProbe";
+        String allDesc = "(Ljava/util/ArrayList;L" + dza + ";L" + dza + ";)Ljava/util/ArrayList;";
+        failed += shaLocks(jar, "W118-2", ZONE_NET_MEMO_LOCKED);
+
+        String vCall = "INVOKESTATIC " + dza + ".getAllDZones " + allDesc;
+        String pCall = "INVOKESTATIC " + memo + ".allDZones " + allDesc;
+        MethodNode vSize = methodFromJar(jar, dza, "getFullZoneSize", "()I");
+        MethodNode pSize = method(distJava, dza, "getFullZoneSize", "()I");
+        String wantSize = methodText(vSize).replace(vCall, pCall);
+        failed += check("W118-2 手術後：getFullZoneSize 恰 1 個 ZoneNetMemo.allDZones、0 個殘留 getAllDZones，其餘指令與 frames 不變",
+                countExactCalls(pSize, Opcodes.INVOKESTATIC, memo, "allDZones", allDesc) == 1
+                        && countExactCalls(pSize, Opcodes.INVOKESTATIC, dza, "getAllDZones", allDesc) == 0
+                        && wantSize.equals(methodText(pSize)));
+        failed += check("W118-2 負對照：原版 getFullZoneSize 跑手術後斷言必失敗",
+                !wantSize.equals(methodText(vSize)));
+
+        MethodNode vHutch = methodFromJar(jar, dza, "getHutchsConnected", "()Ljava/util/ArrayList;");
+        MethodNode pHutch = method(distJava, dza, "getHutchsConnected", "()Ljava/util/ArrayList;");
+        String wantHutch = methodText(vHutch).replace(vCall, pCall);
+        failed += check("W118-2 手術後：getHutchsConnected 恰 1 個 ZoneNetMemo.allDZones、0 個殘留 getAllDZones，其餘指令與 frames 不變",
+                countExactCalls(pHutch, Opcodes.INVOKESTATIC, memo, "allDZones", allDesc) == 1
+                        && countExactCalls(pHutch, Opcodes.INVOKESTATIC, dza, "getAllDZones", allDesc) == 0
+                        && wantHutch.equals(methodText(pHutch)));
+        failed += check("W118-2 負對照：原版 getHutchsConnected 跑手術後斷言必失敗",
+                !wantHutch.equals(methodText(vHutch)));
+
+        ClassNode vCls = classNodeFromJar(jar, dza);
+        ClassNode pCls = classNode(distJava, dza);
+        Set<String> touched = Set.of("doMeta(I)V", "getFullZoneSize()I", "getHutchsConnected()Ljava/util/ArrayList;");
+        List<String> changed = new ArrayList<>();
+        for (MethodNode vm : vCls.methods) {
+            if (touched.contains(vm.name + vm.desc)) {
+                continue;
+            }
+            MethodNode pm = declaredMethod(pCls, vm.name, vm.desc);
+            if (pm == null || !methodText(vm).equals(methodText(pm))) {
+                changed.add(vm.name + vm.desc);
+            }
+        }
+        failed += check("W118-2 負對照：DesignationZoneAnimal 其餘方法不變" + (changed.isEmpty() ? "" : "（變了 " + changed + "）"),
+                changed.isEmpty() && pCls.methods.size() == vCls.methods.size());
+
+        MethodNode pDelegate = method(distJava, probe, "delegate", "(Lzombie/characters/animals/IsoAnimal;I)V");
+        MethodNode pLive = method(distJava, probe, "liveHourGrow", "(Lzombie/characters/animals/datas/AnimalData;Z)V");
+        failed += check("W118-2 範圍契約：AnimalAwayProbe.delegate 與 liveHourGrow 各呼叫 ZoneNetMemo.begin() 與 end(Z) 至少一次",
+                countExactCalls(pDelegate, Opcodes.INVOKESTATIC, memo, "begin", "()Z") == 1
+                        && countExactCalls(pDelegate, Opcodes.INVOKESTATIC, memo, "end", "(Z)V") >= 1
+                        && countExactCalls(pLive, Opcodes.INVOKESTATIC, memo, "begin", "()Z") == 1
+                        && countExactCalls(pLive, Opcodes.INVOKESTATIC, memo, "end", "(Z)V") >= 1);
+
+        ClassNode hNode = classNode(distJava, memo);
+        String logViolations = logHandlerViolations(hNode);
+        failed += check("W118-2 helper 契約：DebugLog.log 在 try 內且 handler 恰為 RuntimeException＋LinkageError" + logViolations,
+                logViolations.isEmpty());
+        ClassNode widened = classNode(distJava, memo);
+        ClassNode narrowed = classNode(distJava, memo);
+        MethodNode wBeat = declaredMethod(widened, "maybeBeat", "()V");
+        MethodNode nBeat = declaredMethod(narrowed, "maybeBeat", "()V");
+        boolean mutable = wBeat != null && nBeat != null && wBeat.tryCatchBlocks.size() == 2 && nBeat.tryCatchBlocks.size() == 2;
+        if (mutable) {
+            wBeat.tryCatchBlocks.get(0).type = "java/lang/Throwable";
+            nBeat.tryCatchBlocks.removeIf(t -> "java/lang/LinkageError".equals(t.type));
+        }
+        failed += check("W118-2 日誌 handler 型別鎖負對照：maybeBeat 放寬成 Throwable、收窄成只有 RuntimeException 都會紅",
+                mutable && !logHandlerViolations(widened).isEmpty() && !logHandlerViolations(narrowed).isEmpty());
+        return failed;
+    }
+
+    /** W120：storeInByteData 原版本體 SHA 鎖，改版轉紅須重估。 */
+    static final String[][] CORPSE_BUFFER_LOCKED = {
+            {"zombie/inventory/InventoryItem", "storeInByteData", "(Lzombie/iso/IsoObject;)V",
+                    "84772e2e946d173b82a30f7dac1de47dc7f6838e8a8ff5402cb7773e7c4bb725"},
+    };
+
+    /** W120 屍體物品暫存緩衝（docs/patches.md 2ec）。 */
+    static int checkCorpseItemBuffer(Path jar, Path distJava) throws Exception {
+        int failed = 0;
+        String itemCls = "zombie/inventory/InventoryItem";
+        String helper = "zombie/mdc/CorpseItemBuffer";
+        failed += shaLocks(jar, "W120", CORPSE_BUFFER_LOCKED);
+
+        MethodNode vClinit = methodFromJar(jar, itemCls, "<clinit>", "()V");
+        int putCount = 0;
+        boolean seqOk = false;
+        for (AbstractInsnNode in : vClinit.instructions) {
+            if (isField(in, Opcodes.PUTSTATIC, itemCls, "tempBuffer", "Ljava/nio/ByteBuffer;")) {
+                putCount++;
+                AbstractInsnNode alloc = prevReal(in);
+                AbstractInsnNode size = alloc == null ? null : prevReal(alloc);
+                seqOk = isCall(alloc, Opcodes.INVOKESTATIC, "java/nio/ByteBuffer", "allocate", "(I)Ljava/nio/ByteBuffer;")
+                        && size instanceof IntInsnNode si && si.getOpcode() == Opcodes.SIPUSH && si.operand == 20_000;
+            }
+        }
+        failed += check("W120 vanilla 前提：InventoryItem.<clinit> 恰 1 次 sipush 20000 → ByteBuffer.allocate → putstatic tempBuffer",
+                putCount == 1 && seqOk);
+
+        MethodNode pClinit = method(distJava, itemCls, "<clinit>", "()V");
+        String putInsn = "PUTSTATIC " + itemCls + ".tempBuffer : Ljava/nio/ByteBuffer;";
+        String wrapCall = "INVOKESTATIC " + helper + ".tempBuffer (Ljava/nio/ByteBuffer;)Ljava/nio/ByteBuffer;";
+        String wantClinit = methodText(vClinit).replace(putInsn, wrapCall + "\n    " + putInsn);
+        failed += check("W120 手術後：<clinit> 恰 1 個 CorpseItemBuffer.tempBuffer 插在 putstatic tempBuffer 之前，其餘指令與 frames 不變",
+                countExactCalls(pClinit, Opcodes.INVOKESTATIC, helper, "tempBuffer", "(Ljava/nio/ByteBuffer;)Ljava/nio/ByteBuffer;") == 1
+                        && wantClinit.equals(methodText(pClinit)));
+        failed += check("W120 負對照：原版 <clinit> 跑手術後斷言必失敗",
+                !wantClinit.equals(methodText(vClinit)));
+
+        MethodNode vStore = methodFromJar(jar, itemCls, "storeInByteData", "(Lzombie/iso/IsoObject;)V");
+        MethodNode pStore = method(distJava, itemCls, "storeInByteData", "(Lzombie/iso/IsoObject;)V");
+        String ret = "    RETURN\n";
+        String wantStore = methodText(vStore).replace(ret,
+                "    ALOAD 0\n    INVOKESTATIC " + helper + ".afterStore (L" + itemCls + ";)V\n" + ret);
+        failed += check("W120 手術後：storeInByteData 唯一 RETURN 前恰插 aload_0＋CorpseItemBuffer.afterStore，其餘指令與 frames 不變",
+                occurrences(methodText(vStore), ret) == 1
+                        && countExactCalls(pStore, Opcodes.INVOKESTATIC, helper, "afterStore", "(L" + itemCls + ";)V") == 1
+                        && wantStore.equals(methodText(pStore)));
+        failed += check("W120 負對照：原版 storeInByteData 跑手術後斷言必失敗",
+                !wantStore.equals(methodText(vStore)));
+
+        ClassNode vCls = classNodeFromJar(jar, itemCls);
+        ClassNode pCls = classNode(distJava, itemCls);
+        Set<String> touched = Set.of("<clinit>()V", "storeInByteData(Lzombie/iso/IsoObject;)V");
+        List<String> changed = new ArrayList<>();
+        for (MethodNode vm : vCls.methods) {
+            if (touched.contains(vm.name + vm.desc)) {
+                continue;
+            }
+            MethodNode pm = declaredMethod(pCls, vm.name, vm.desc);
+            if (pm == null || !methodText(vm).equals(methodText(pm))) {
+                changed.add(vm.name + vm.desc);
+            }
+        }
+        failed += check("W120 負對照：InventoryItem 其餘方法不變" + (changed.isEmpty() ? "" : "（變了 " + changed + "）"),
+                changed.isEmpty() && pCls.methods.size() == vCls.methods.size());
+
+        ClassNode hNode = classNode(distJava, helper);
+        MethodNode hClinit = declaredMethod(hNode, "<clinit>", "()V");
+        boolean cleanClinit = hClinit != null;
+        if (cleanClinit) {
+            for (AbstractInsnNode in : hClinit.instructions) {
+                if (in instanceof MethodInsnNode mi && mi.owner.startsWith("zombie/") && !mi.owner.equals(helper)) {
+                    cleanClinit = false;
+                } else if (in instanceof FieldInsnNode fi && fi.owner.startsWith("zombie/") && !fi.owner.equals(helper)) {
+                    cleanClinit = false;
+                } else if (in instanceof TypeInsnNode ti && ti.desc.startsWith("zombie/") && !ti.desc.equals(helper)) {
+                    cleanClinit = false;
+                }
+            }
+        }
+        String logViolations = logHandlerViolations(hNode);
+        failed += check("W120 helper 契約：CorpseItemBuffer.<clinit> 不碰任何 zombie/* 遊戲類別；DebugLog.log 在 try 內且 handler 恰為 RuntimeException＋LinkageError"
+                + logViolations, cleanClinit && logViolations.isEmpty());
+        ClassNode widened = classNode(distJava, helper);
+        ClassNode narrowed = classNode(distJava, helper);
+        MethodNode wAfter = declaredMethod(widened, "afterStore", "(L" + itemCls + ";)V");
+        MethodNode nAfter = declaredMethod(narrowed, "afterStore", "(L" + itemCls + ";)V");
+        boolean mutable = wAfter != null && nAfter != null && wAfter.tryCatchBlocks.size() == 2 && nAfter.tryCatchBlocks.size() == 2;
+        if (mutable) {
+            wAfter.tryCatchBlocks.get(0).type = "java/lang/Throwable";
+            nAfter.tryCatchBlocks.removeIf(t -> "java/lang/LinkageError".equals(t.type));
+        }
+        failed += check("W120 日誌 handler 型別鎖負對照：afterStore 放寬成 Throwable、收窄成只有 RuntimeException 都會紅",
+                mutable && !logHandlerViolations(widened).isEmpty() && !logHandlerViolations(narrowed).isEmpty());
         return failed;
     }
 

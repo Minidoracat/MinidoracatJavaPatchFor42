@@ -6,7 +6,8 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Consumer;
+import java.util.function.IntSupplier;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 
 import zombie.GameTime;
@@ -104,6 +105,13 @@ public final class AnimalAwayProbe {
     private static final boolean DEFER = OWN && !"0".equals(System.getProperty("mdc.animalCatchUpDefer"));
     /** W56：延後最長等待（真實時間）；畜牧區一直只載入一部分時，逾時就以已載入的部分補算。 */
     static final long DEFER_NS = Math.max(0L, Long.getLong("mdc.animalCatchUpDeferMs", 10_000L)) * 1_000_000L;
+    /** W118：每幀補算預算（真實時間 ms，0＝不設上限＝kill switch）。 */
+    static final long BUDGET_MS = Math.max(0L, Long.getLong("mdc.animalCatchUpBudgetMs", 20L));
+    static final long BUDGET_NS = BUDGET_MS * 1_000_000L;
+    /** W118：可替換時鐘（測試用）。 */
+    static LongSupplier clock = System::nanoTime;
+    /** W56／W118：可替換遊戲小時來源（測試用）。 */
+    static IntSupplier gameHour = () -> GameTime.getInstance().getHour();
     /** W56：飼料槽進世界時登記回所在畜牧區。 */
     private static final boolean TROUGH_REGISTER = !"0".equals(System.getProperty("mdc.troughZoneRegister"));
     /** 超過此時數（zone 值）計入 big。 */
@@ -128,9 +136,13 @@ public final class AnimalAwayProbe {
     private static long runNs, runLastEndNs, runCalls, maxRunNs, maxRunCalls;
     private static long deferred, deferDrained, deferTimeouts, deferUnloaded, deferDead, deferZoneSkips, deferDirect;
     private static long deferFailures, deferLeaving, deferTransferred, zoneRefreshes, maxDeferNs;
+    private static long inlineNs, budgetCarried, budgetFrames, backlogMax, drainMaxNs, inlineMaxNs;
     /** W56 延後中的補算（只在主執行緒：fromWorker、IsoWorld.update、chunk 卸載）；ORDER 保留延後順序，完成的條目標 done 後壓縮。 */
     private static final Map<IsoAnimal, Deferred> PENDING = new IdentityHashMap<>();
     private static final List<Deferred> ORDER = new ArrayList<>();
+    /** W118：因每幀預算中斷時跨幀沿用的已 check() 畜牧區集合；整批未中斷結束或佇列清空時清空。 */
+    private static final Set<DesignationZoneAnimal> DRAIN_REFRESHED =
+            Collections.newSetFromMap(new IdentityHashMap<>());
     /**
      * observe 委派的一次性票證（主執行緒）：只放行「正是這隻動物」的下一次 updateStatsAway 入口，放行即消耗；
      * 委派期間若有 MOD 回呼對別的動物（或同一隻再一次）直接呼叫，照樣當成直接呼叫受上限約束。
@@ -195,7 +207,12 @@ public final class AnimalAwayProbe {
             data.parent.timeSinceLastUpdate = GameTime.getInstance().getCalender().getTimeInMillis();
             clockRefresh++;
         }
-        data.hourGrow(meta);
+        boolean memo = ZoneNetMemo.begin();
+        try {
+            data.hourGrow(meta);
+        } finally {
+            ZoneNetMemo.end(memo);
+        }
     }
 
     /**
@@ -214,6 +231,9 @@ public final class AnimalAwayProbe {
             if (d != null) {
                 d.done = true;   // 直接呼叫接手這段離線，延後的那次不再補
                 deferDirect++;
+                if (PENDING.isEmpty()) {
+                    DRAIN_REFRESHED.clear();
+                }
             }
         }
         try {
@@ -312,7 +332,12 @@ public final class AnimalAwayProbe {
         if (chunk && DEFER && defer(animal, hours, applied, animalHours)) {
             return;
         }
-        run(animal, hours, applied, animalHours, chunk ? "chunk" : "zone");
+        long t0 = clock.getAsLong();
+        try {
+            run(animal, hours, applied, animalHours, chunk ? "chunk" : "zone");
+        } finally {
+            inlineNs += Math.max(0L, clock.getAsLong() - t0);
+        }
     }
 
     private static void run(IsoAnimal animal, int hours, int applied, long animalHours, String source) {
@@ -349,29 +374,55 @@ public final class AnimalAwayProbe {
             return false;
         }
         animal.fromMeta = true;   // 42.22 原版 fromWorker 已對畜牧區內的設（IngameState.loading 時除外）：凍結到補算為止，期間也不刷新時鐘
-        Deferred d = new Deferred(animal, hours, applied, animalHours, animal.timeSinceLastUpdate, System.nanoTime());
+        Deferred d = new Deferred(animal, hours, applied, animalHours, animal.timeSinceLastUpdate, clock.getAsLong(),
+                currentGameHour());
         PENDING.put(animal, d);
         ORDER.add(d);
         deferred++;
         return true;
     }
 
-    /** {@code IsoWorld.update} 內唯一的 {@code DesignationZone.update()}：照原版更新畜牧區後，補完已就緒的延後補算。 */
+    /** {@code IsoWorld.update} 內唯一的 {@code DesignationZone.update()}：照原版更新畜牧區後，依每幀預算補完已就緒的延後補算。 */
     public static void zoneUpdate() {
         try {
             DesignationZone.update();
         } finally {
+            long inline = inlineNs;
+            inlineNs = 0L;
+            if (inline > inlineMaxNs) {
+                inlineMaxNs = inline;
+            }
             if (!ORDER.isEmpty()) {
-                drain(System.nanoTime(), AnimalAwayProbe::zoneLoaded, DesignationZoneAnimal::check);
+                long budget = BUDGET_NS > 0L ? Math.max(0L, BUDGET_NS - inline) : Long.MAX_VALUE;
+                drain(clock.getAsLong(), AnimalAwayProbe::zoneLoaded, AnimalAwayProbe::refreshZone, budget);
+            } else if (!DRAIN_REFRESHED.isEmpty()) {
+                DRAIN_REFRESHED.clear();
             }
         }
     }
 
+    /** W118：呼叫 check() 前先讀 isFullyStreamed()，回報這次 check() 是否真的生效（未完整串流時原版直接返回）。 */
+    static boolean refreshZone(DesignationZoneAnimal zone) {
+        boolean streamed = zone.isFullyStreamed();
+        zone.check();
+        return streamed;
+    }
+
     /**
-     * 補完就緒或逾時的延後補算：先對它們的相連畜牧區各 {@code check()} 一次（重建槽、地上食物、河邊格；只對兩角都已
-     * 載入的畜牧區生效），再依延後順序委派。每筆最晚在逾時那一輪結束；例外只計數，不中斷其他筆，也不讓動物停在凍結狀態。
+     * 補完就緒或逾時的延後補算（不設預算上限，保留給既有測試與明確全排空呼叫）。
      */
-    static void drain(long nowNs, Predicate<DesignationZoneAnimal> loaded, Consumer<DesignationZoneAnimal> refresh) {
+    static void drain(long nowNs, Predicate<DesignationZoneAnimal> loaded, Predicate<DesignationZoneAnimal> refresh) {
+        drain(nowNs, loaded, refresh, Long.MAX_VALUE);
+    }
+
+    /**
+     * 補完就緒或逾時的延後補算：逐筆處理，每筆先對尚未成功重建且本幀未試過的相連畜牧區各 {@code check()} 一次
+     * （重建槽、地上食物、河邊格；只對兩角都已載入的畜牧區生效），再依延後順序委派。每筆開始前若本次已補過至少一筆且用時超過
+     * {@code budgetNs} 就記帳後留待下一幀。
+     */
+    static void drain(long nowNs, Predicate<DesignationZoneAnimal> loaded, Predicate<DesignationZoneAnimal> refresh,
+            long budgetNs) {
+        long startNs = clock.getAsLong();
         Map<DesignationZoneAnimal, List<DesignationZoneAnimal>> nets = new IdentityHashMap<>();
         Map<DesignationZoneAnimal, Boolean> loadedMemo = new IdentityHashMap<>();
         List<Deferred> due = new ArrayList<>();
@@ -385,24 +436,51 @@ public final class AnimalAwayProbe {
                 due.add(d);
             }
         }
+        boolean carried = false;
+        Set<DesignationZoneAnimal> triedThisFrame = Collections.newSetFromMap(new IdentityHashMap<>());
         if (!due.isEmpty()) {
-            Set<DesignationZoneAnimal> refreshed = Collections.newSetFromMap(new IdentityHashMap<>());
-            for (Deferred d : due) {
-                for (DesignationZoneAnimal zone : d.net) {
-                    if (refreshed.add(zone)) {
-                        try {
-                            refresh.accept(zone);
-                            zoneRefreshes++;
-                        } catch (RuntimeException e) {
-                            anomalies++;
+            int processed = 0;
+            for (int i = 0; i < due.size(); i++) {
+                Deferred d = due.get(i);
+                if (d.done) {
+                    continue;
+                }
+                if (processed > 0 && budgetNs != Long.MAX_VALUE && clock.getAsLong() - startNs >= budgetNs) {
+                    int remaining = 0;
+                    for (int j = i; j < due.size(); j++) {
+                        if (!due.get(j).done) {
+                            remaining++;
                         }
                     }
+                    if (remaining > 0) {
+                        budgetCarried += remaining;
+                        budgetFrames++;
+                        backlogMax = Math.max(backlogMax, remaining);
+                        carried = true;
+                    }
+                    break;
                 }
-            }
-            for (Deferred d : due) {
+                for (DesignationZoneAnimal zone : d.net) {
+                    if (DRAIN_REFRESHED.contains(zone) || !triedThisFrame.add(zone)) {
+                        continue;
+                    }
+                    try {
+                        if (refresh.test(zone)) {
+                            DRAIN_REFRESHED.add(zone);
+                            zoneRefreshes++;
+                        }
+                    } catch (RuntimeException e) {
+                        anomalies++;
+                    }
+                }
                 finish(d, nowNs);
+                processed++;
             }
         }
+        if (!carried || PENDING.isEmpty()) {
+            DRAIN_REFRESHED.clear();
+        }
+        drainMaxNs = Math.max(drainMaxNs, Math.max(0L, clock.getAsLong() - startNs));
         ORDER.removeIf(d -> d.done);
     }
 
@@ -429,6 +507,7 @@ public final class AnimalAwayProbe {
             }
             animal.timeSinceLastUpdate = d.clock;   // 補算從延後當下的時鐘逐小時推進
             run(animal, d.hours, d.applied, d.animalHours, "chunk");
+            restoreCrossedHour(animal, d.enqueuedHour);
             if (d.timedOut && ENABLED) {
                 detail(animal, d.hours, d.applied, d.animalHours, 0L, animal.isDead(), "chunk-timeout");
             }
@@ -440,6 +519,35 @@ public final class AnimalAwayProbe {
         } finally {
             d.animal.fromMeta = false;
             animal.fromMeta = false;
+        }
+    }
+
+    private static int currentGameHour() {
+        try {
+            return gameHour.getAsInt();
+        } catch (RuntimeException e) {
+            anomalies++;
+            return -1;
+        }
+    }
+
+    private static void restoreCrossedHour(IsoAnimal animal, int enqueuedHour) {
+        if (enqueuedHour < 0) {
+            return;
+        }
+        try {
+            if (animal.isDead()) {
+                return;
+            }
+            int nowHour = gameHour.getAsInt();
+            if (nowHour != enqueuedHour) {
+                AnimalData data = animal.getData();
+                if (data != null) {
+                    data.lastHourCheck = enqueuedHour;
+                }
+            }
+        } catch (RuntimeException e) {
+            anomalies++;
         }
     }
 
@@ -548,6 +656,9 @@ public final class AnimalAwayProbe {
                 d.done = true;
                 animal.timeSinceLastUpdate = d.clock;
                 deferUnloaded++;
+                if (PENDING.isEmpty()) {
+                    DRAIN_REFRESHED.clear();
+                }
             }
         }
     }
@@ -572,7 +683,10 @@ public final class AnimalAwayProbe {
             }
         }
         deferLeaving++;
-        finish(d, System.nanoTime());
+        finish(d, clock.getAsLong());
+        if (PENDING.isEmpty()) {
+            DRAIN_REFRESHED.clear();
+        }
     }
 
     /**
@@ -603,17 +717,19 @@ public final class AnimalAwayProbe {
         final long animalHours;
         final long clock;
         final long since;
+        final int enqueuedHour;
         List<DesignationZoneAnimal> net = List.of();
         boolean timedOut;
         boolean done;
 
-        Deferred(IsoAnimal animal, int hours, int applied, long animalHours, long clock, long since) {
+        Deferred(IsoAnimal animal, int hours, int applied, long animalHours, long clock, long since, int enqueuedHour) {
             this.animal = animal;
             this.hours = hours;
             this.applied = applied;
             this.animalHours = animalHours;
             this.clock = clock;
             this.since = since;
+            this.enqueuedHour = enqueuedHour;
         }
     }
 
@@ -621,12 +737,14 @@ public final class AnimalAwayProbe {
     private static void delegate(IsoAnimal animal, int applied) {
         IsoAnimal previous = probeTicket;
         probeTicket = animal;
+        boolean memo = ZoneNetMemo.begin();
         try {
             animal.updateStatsAway(applied);
         } catch (RuntimeException e) {
             delegateFailures++;
             throw e;
         } finally {
+            ZoneNetMemo.end(memo);
             probeTicket = previous;
         }
     }
@@ -748,7 +866,10 @@ public final class AnimalAwayProbe {
                         + " deferFailures=" + deferFailures + " deferLeaving=" + deferLeaving
                         + " deferTransferred=" + deferTransferred + " deferPending=" + PENDING.size()
                         + " maxDeferMs=" + maxDeferNs / 1_000_000L + " zoneRefreshes=" + zoneRefreshes
-                        + " defer=" + (DEFER ? 1 : 0) + " troughRegister=" + (TROUGH_REGISTER ? 1 : 0));
+                        + " defer=" + (DEFER ? 1 : 0) + " troughRegister=" + (TROUGH_REGISTER ? 1 : 0)
+                        + " budgetMs=" + BUDGET_MS + " budgetCarried=" + budgetCarried
+                        + " budgetFrames=" + budgetFrames + " backlogMax=" + backlogMax
+                        + " drainMsMax=" + drainMaxNs / 1_000_000L + " inlineMsMax=" + inlineMaxNs / 1_000_000L);
             }
         } catch (RuntimeException | LinkageError e) {
             anomalies++;
@@ -814,6 +935,12 @@ public final class AnimalAwayProbe {
     static long deferTransferredForTest() { return deferTransferred; }
     static long zoneRefreshesForTest() { return zoneRefreshes; }
     static int pendingForTest() { return PENDING.size(); }
+    static long budgetCarriedForTest() { return budgetCarried; }
+    static long budgetFramesForTest() { return budgetFrames; }
+    static long backlogMaxForTest() { return backlogMax; }
+    static long drainMaxNsForTest() { return drainMaxNs; }
+    static long inlineMaxNsForTest() { return inlineMaxNs; }
+    static long inlineNsForTest() { return inlineNs; }
 
     private AnimalAwayProbe() {}
 }

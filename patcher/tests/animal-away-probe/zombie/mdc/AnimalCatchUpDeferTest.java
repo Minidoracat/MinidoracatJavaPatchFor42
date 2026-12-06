@@ -7,7 +7,7 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
-import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 import java.util.function.Predicate;
 
 import zombie.GameTime;
@@ -34,9 +34,11 @@ public final class AnimalCatchUpDeferTest {
 
     public static void main(String[] args) throws Exception {
         String mode = args.length > 0 ? args[0] : "on";
-        boolean defer = mode.equals("on") || mode.equals("notrough") || mode.equals("deferms0");
+        boolean defer = mode.equals("on") || mode.equals("notrough") || mode.equals("deferms0")
+                || mode.equals("budget") || mode.equals("nobudget");
         boolean trough = !mode.equals("notrough");
-        long wantDeferNs = mode.equals("deferms0") ? 0L : 10_000_000_000L;
+        long wantDeferNs = (mode.equals("deferms0") || mode.equals("budget") || mode.equals("nobudget"))
+                ? 0L : 10_000_000_000L;
         expect("旗標與 argv 相符", AnimalAwayProbe.deferForTest() == defer
                 && AnimalAwayProbe.troughRegisterForTest() == trough && AnimalAwayProbe.DEFER_NS == wantDeferNs);
 
@@ -47,6 +49,11 @@ public final class AnimalCatchUpDeferTest {
         gt.setDay(10);
         GameTime.setInstance(gt);
         long now = gt.getCalender().getTimeInMillis();
+        if (mode.equals("budget") || mode.equals("nobudget")) {
+            runBudgetCases(mode, now);
+            finish(mode);
+            return;
+        }
         if (mode.equals("deferms0")) {
             // 正式入口：IsoWorld.update 改道到 zoneUpdate；測試環境沒有世界，zoneLoaded 判未載入、check() 失敗只計數，
             // 逾時 0 時同一次 zoneUpdate 就補完。
@@ -70,12 +77,13 @@ public final class AnimalCatchUpDeferTest {
         Set<DesignationZoneAnimal> loadedZones = Collections.newSetFromMap(new IdentityHashMap<>());
         List<DesignationZoneAnimal> refreshed = new ArrayList<>();
         Predicate<DesignationZoneAnimal> loaded = loadedZones::contains;
-        Consumer<DesignationZoneAnimal> refresh = z -> {
+        Predicate<DesignationZoneAnimal> refresh = z -> {
             refreshed.add(z);
             if (z == d) {
                 throw new IllegalStateException("check boom");
             }
             z.troughs.add(rawTrough());
+            return true;
         };
 
         // chunk 路徑（fromWorker）以動物自身時鐘補算（這裡離線 30h）。
@@ -100,6 +108,7 @@ public final class AnimalCatchUpDeferTest {
                     cow.calls == 2 && cow.lastHours == 0);
             expect("不延後：不排隊、排空不做事", AnimalAwayProbe.pendingForTest() == 0
                     && AnimalAwayProbe.deferredForTest() == 0 && !AnimalAwayProbe.awaitingCatchUp(cow));
+            crossHourNegativeCases(now);
             troughCase(trough);
             finish(mode);
             return;
@@ -224,8 +233,363 @@ public final class AnimalCatchUpDeferTest {
         expect("換成新物件：補算 6h 落在新物件、從延後當下的時鐘起算，舊物件不補、解凍",
                 placed.calls == 1 && placed.lastHours == 6 && placed.startClock == now - 6 * HOUR && old.calls == 0
                         && !old.fromMeta && AnimalAwayProbe.deferTransferredForTest() == 1);
+        crossHourCases(now, loaded, refresh);
         troughCase(trough);
         finish(mode);
+    }
+
+    private static void runBudgetCases(String mode, long now) throws Exception {
+        long[] fakeTime = {1_000_000_000L};
+        AnimalAwayProbe.clock = () -> fakeTime[0];
+        boolean nobudget = mode.equals("nobudget");
+        expect("budget 旗標與 argv 相符", AnimalAwayProbe.BUDGET_MS == (nobudget ? 0L : 20L));
+
+        DesignationZoneAnimal a = zone(100, 100, 10, 10);
+        DesignationZoneAnimal b = zone(110, 100, 10, 10);
+        DesignationZoneAnimal e = zone(1200, 1200, 10, 10);
+        Set<DesignationZoneAnimal> loadedZones = Collections.newSetFromMap(new IdentityHashMap<>());
+        loadedZones.add(a);
+        loadedZones.add(b);
+        loadedZones.add(e);
+        List<DesignationZoneAnimal> refreshed = new ArrayList<>();
+        Predicate<DesignationZoneAnimal> loaded = loadedZones::contains;
+        Predicate<DesignationZoneAnimal> refresh = z -> {
+            refreshed.add(z);
+            return true;
+        };
+
+        long stepNs = 8_000_000L;
+        if (nobudget) {
+            List<Fake> list = new ArrayList<>();
+            for (int i = 0; i < 5; i++) {
+                Fake f = animal(102 + i, 102, now - (3 + i) * HOUR);
+                f.stepNs = stepNs;
+                f.clockRef = fakeTime;
+                list.add(f);
+                AnimalAwayProbe.chunkCatchUp(f);
+            }
+            AnimalAwayProbe.zoneUpdate();
+            boolean allDone = list.stream().allMatch(f -> f.calls == 1 && !f.fromMeta);
+            expect("nobudget（-Dmdc.animalCatchUpBudgetMs=0）：5 筆（40 ms）一幀全部補完",
+                    allDone && AnimalAwayProbe.pendingForTest() == 0
+                            && AnimalAwayProbe.budgetCarriedForTest() == 0
+                            && AnimalAwayProbe.budgetFramesForTest() == 0);
+            return;
+        }
+
+        // 1. 預算 20 ms：排 5 筆（前 3 筆在相連區 A/B，後 2 筆在獨立區 E），每筆 8 ms → 第 1 幀補 3 筆，E 還沒 check()
+        List<Fake> batch = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            float x = i < 3 ? 102 + i : 1202 + i;
+            float y = i < 3 ? 102 : 1202;
+            Fake f = animal(x, y, now - (5 + i) * HOUR);
+            f.stepNs = stepNs;
+            f.clockRef = fakeTime;
+            batch.add(f);
+            AnimalAwayProbe.chunkCatchUp(f);
+        }
+        AnimalAwayProbe.drain(fakeTime[0], loaded, refresh, AnimalAwayProbe.BUDGET_NS);
+        expect("預算 20 ms 第 1 幀補前 3 筆、後 2 筆仍凍結在 PENDING、順序不變",
+                batch.get(0).calls == 1 && batch.get(1).calls == 1 && batch.get(2).calls == 1
+                        && batch.get(0).order < batch.get(1).order && batch.get(1).order < batch.get(2).order
+                        && batch.get(3).calls == 0 && batch.get(3).fromMeta
+                        && batch.get(4).calls == 0 && batch.get(4).fromMeta
+                        && AnimalAwayProbe.pendingForTest() == 2
+                        && AnimalAwayProbe.budgetCarriedForTest() == 2
+                        && AnimalAwayProbe.budgetFramesForTest() == 1
+                        && AnimalAwayProbe.backlogMaxForTest() == 2);
+        expect("check() 每幀每塊最多一次，只對這一幀真的補到的 A/B 跑、E 還沒跑",
+                refreshed.size() == 2 && refreshed.contains(a) && refreshed.contains(b) && !refreshed.contains(e));
+
+        // 2. 留下的第 4 筆被卸載（時鐘還原）；第 5 筆離開世界（當場補完）
+        AnimalAwayProbe.unloaded(batch.get(3));
+        expect("留下來的被卸載：時鐘還原成延後當下並移出佇列",
+                batch.get(3).unloadedCalls == 1 && batch.get(3).timeSinceLastUpdate == now - 8 * HOUR
+                        && AnimalAwayProbe.pendingForTest() == 1);
+        AnimalAwayProbe.leavingWorld(batch.get(4));
+        expect("留下來的離開世界：當場補完、解凍、移出佇列",
+                batch.get(4).calls == 1 && !batch.get(4).fromMeta && AnimalAwayProbe.pendingForTest() == 0);
+
+        // 3. inline 先用掉 15 ms（剩 5 ms）→ zoneUpdate 這一幀只補 1 筆（8 ms 超過剩餘 5 ms 後停止）
+        Fake inline15 = animal(900, 900, now - 4 * HOUR);
+        inline15.stepNs = 15_000_000L;
+        inline15.clockRef = fakeTime;
+        AnimalAwayProbe.chunkCatchUp(inline15);
+        List<Fake> q2 = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            Fake f = animal(102 + i, 103, now - (10 + i) * HOUR);
+            f.stepNs = stepNs;
+            f.clockRef = fakeTime;
+            q2.add(f);
+            AnimalAwayProbe.chunkCatchUp(f);
+        }
+        AnimalAwayProbe.zoneUpdate();
+        expect("先用掉 15 ms（剩 5 ms）：zoneUpdate 這一幀只補 1 筆、其餘 2 筆留在 PENDING、inlineNs 歸零",
+                q2.get(0).calls == 1 && q2.get(1).calls == 0 && q2.get(2).calls == 0
+                        && AnimalAwayProbe.pendingForTest() == 2 && AnimalAwayProbe.inlineNsForTest() == 0L
+                        && AnimalAwayProbe.inlineMaxNsForTest() >= 15_000_000L);
+
+        // 4. inline 用掉超過預算（25 ms → 剩餘預算 0 ms）：仍保證每幀至少補 1 筆
+        Fake inline25 = animal(910, 910, now - 4 * HOUR);
+        inline25.stepNs = 25_000_000L;
+        inline25.clockRef = fakeTime;
+        AnimalAwayProbe.chunkCatchUp(inline25);
+        AnimalAwayProbe.zoneUpdate();
+        expect("用掉超過預算（25 ms）：仍補恰好 1 筆，最後 1 筆留待下一幀",
+                q2.get(1).calls == 1 && q2.get(2).calls == 0 && AnimalAwayProbe.pendingForTest() == 1);
+        AnimalAwayProbe.zoneUpdate();
+        expect("下一幀補完最後 1 筆、順序正確",
+                q2.get(2).calls == 1 && q2.get(0).order < q2.get(1).order && q2.get(1).order < q2.get(2).order
+                        && AnimalAwayProbe.pendingForTest() == 0);
+
+        // 5. F2：同一塊區兩筆因預算拆成兩幀 → check() 計數是 1 不是 2；全部補完後再來一批 → 重新 check()
+        DesignationZoneAnimal f = zone(1500, 1500, 10, 10);
+        loadedZones.add(f);
+        Fake r1 = animal(1502, 1502, now - 5 * HOUR);
+        Fake r2 = animal(1503, 1502, now - 6 * HOUR);
+        r1.stepNs = 25_000_000L;
+        r2.stepNs = 25_000_000L;
+        r1.clockRef = fakeTime;
+        r2.clockRef = fakeTime;
+        AnimalAwayProbe.chunkCatchUp(r1);
+        AnimalAwayProbe.chunkCatchUp(r2);
+        refreshed.clear();
+        AnimalAwayProbe.drain(fakeTime[0], loaded, refresh, AnimalAwayProbe.BUDGET_NS);
+        long checkAfterFrame1 = refreshed.stream().filter(z -> z == f).count();
+        expect("F2 第 1 幀：預算中斷只補第 1 筆，區 f check() 恰 1 次",
+                r1.calls == 1 && r2.calls == 0 && AnimalAwayProbe.pendingForTest() == 1 && checkAfterFrame1 == 1);
+        AnimalAwayProbe.drain(fakeTime[0], loaded, refresh, AnimalAwayProbe.BUDGET_NS);
+        long checkAfterFrame2 = refreshed.stream().filter(z -> z == f).count();
+        expect("F2 第 2 幀：跨幀沿用同一集合，補完第 2 筆後區 f check() 計數仍是 1 不是 2",
+                r2.calls == 1 && AnimalAwayProbe.pendingForTest() == 0 && checkAfterFrame2 == 1);
+        Fake r3 = animal(1504, 1502, now - 7 * HOUR);
+        r3.stepNs = stepNs;
+        r3.clockRef = fakeTime;
+        AnimalAwayProbe.chunkCatchUp(r3);
+        AnimalAwayProbe.drain(fakeTime[0], loaded, refresh, AnimalAwayProbe.BUDGET_NS);
+        long checkAfterBatch2 = refreshed.stream().filter(z -> z == f).count();
+        expect("F2 全部補完後再來一批：會重新 check()（計數變 2）",
+                r3.calls == 1 && AnimalAwayProbe.pendingForTest() == 0 && checkAfterBatch2 == 2);
+
+        // 6. G1-1：同一塊區兩隻動物被預算拆成兩幀，第 1 幀 refresh 回 false（沒生效），第 2 幀回 true → 呼叫次數是 2 且第 2 隻看得到槽
+        DesignationZoneAnimal g1 = zone(1600, 1600, 10, 10);
+        loadedZones.add(g1);
+        Fake n1 = animal(1602, 1602, now - 5 * HOUR);
+        Fake n2 = animal(1603, 1602, now - 6 * HOUR);
+        n1.stepNs = 25_000_000L;
+        n2.stepNs = 25_000_000L;
+        n1.clockRef = fakeTime;
+        n2.clockRef = fakeTime;
+        AnimalAwayProbe.chunkCatchUp(n1);
+        AnimalAwayProbe.chunkCatchUp(n2);
+        boolean[] g1Effective = {false};
+        int[] g1Calls = {0};
+        Predicate<DesignationZoneAnimal> g1Refresh = z -> {
+            g1Calls[0]++;
+            if (!g1Effective[0]) {
+                return false;
+            }
+            z.troughs.add(rawTrough());
+            return true;
+        };
+        AnimalAwayProbe.drain(fakeTime[0], loaded, g1Refresh, AnimalAwayProbe.BUDGET_NS);
+        expect("G1-1 第 1 幀 refresh 回 false（沒生效）：只補第 1 隻且看不到槽，呼叫次數為 1",
+                n1.calls == 1 && !n1.sawTroughs && n2.calls == 0
+                        && AnimalAwayProbe.pendingForTest() == 1 && g1Calls[0] == 1);
+        g1Effective[0] = true;
+        AnimalAwayProbe.drain(fakeTime[0], loaded, g1Refresh, AnimalAwayProbe.BUDGET_NS);
+        expect("G1-1 第 2 幀 refresh 回 true：不沿用未生效標記、再呼一次且第 2 隻看得到槽（呼叫次數為 2）",
+                n2.calls == 1 && n2.sawTroughs && AnimalAwayProbe.pendingForTest() == 0 && g1Calls[0] == 2);
+
+        // 7. G1-2：第 1 幀 refresh 丟 RuntimeException → anomalies 加 1，第 2 幀會再呼叫一次
+        DesignationZoneAnimal g2 = zone(1700, 1700, 10, 10);
+        loadedZones.add(g2);
+        Fake e1 = animal(1702, 1702, now - 5 * HOUR);
+        Fake e2 = animal(1703, 1702, now - 6 * HOUR);
+        e1.stepNs = 25_000_000L;
+        e2.stepNs = 25_000_000L;
+        e1.clockRef = fakeTime;
+        e2.clockRef = fakeTime;
+        AnimalAwayProbe.chunkCatchUp(e1);
+        AnimalAwayProbe.chunkCatchUp(e2);
+        boolean[] g2Fail = {true};
+        int[] g2Calls = {0};
+        long anomaliesBeforeG2 = AnimalAwayProbe.anomaliesForTest();
+        Predicate<DesignationZoneAnimal> g2Refresh = z -> {
+            g2Calls[0]++;
+            if (g2Fail[0]) {
+                throw new RuntimeException("refresh boom");
+            }
+            z.troughs.add(rawTrough());
+            return true;
+        };
+        AnimalAwayProbe.drain(fakeTime[0], loaded, g2Refresh, AnimalAwayProbe.BUDGET_NS);
+        expect("G1-2 第 1 幀 refresh 丟 RuntimeException：anomalies 加 1、只補第 1 隻且呼叫次數為 1",
+                e1.calls == 1 && !e1.sawTroughs && e2.calls == 0 && AnimalAwayProbe.pendingForTest() == 1
+                        && g2Calls[0] == 1 && AnimalAwayProbe.anomaliesForTest() == anomaliesBeforeG2 + 1L);
+        g2Fail[0] = false;
+        AnimalAwayProbe.drain(fakeTime[0], loaded, g2Refresh, AnimalAwayProbe.BUDGET_NS);
+        expect("G1-2 第 2 幀再呼叫一次並成功重建：第 2 隻看得到槽、呼叫次數為 2、anomalies 未再增加",
+                e2.calls == 1 && e2.sawTroughs && AnimalAwayProbe.pendingForTest() == 0
+                        && g2Calls[0] == 2 && AnimalAwayProbe.anomaliesForTest() == anomaliesBeforeG2 + 1L);
+
+        // 8. G1 同幀去重：回 false 或丟例外在同一幀內每個區最多試一次
+        DesignationZoneAnimal g3 = zone(1800, 1800, 10, 10);
+        loadedZones.add(g3);
+        Fake s1 = animal(1802, 1802, now - 5 * HOUR);
+        Fake s2 = animal(1803, 1802, now - 6 * HOUR);
+        s1.stepNs = 1_000_000L;
+        s2.stepNs = 1_000_000L;
+        s1.clockRef = fakeTime;
+        s2.clockRef = fakeTime;
+        AnimalAwayProbe.chunkCatchUp(s1);
+        AnimalAwayProbe.chunkCatchUp(s2);
+        int[] g3Calls = {0};
+        AnimalAwayProbe.drain(fakeTime[0], loaded, z -> {
+            g3Calls[0]++;
+            return false;
+        }, AnimalAwayProbe.BUDGET_NS);
+        expect("G1 同幀去重（回 false）：同一幀內 2 隻共用區只呼叫 refresh 1 次",
+                s1.calls == 1 && s2.calls == 1 && AnimalAwayProbe.pendingForTest() == 0 && g3Calls[0] == 1);
+
+        Fake s3 = animal(1804, 1802, now - 5 * HOUR);
+        Fake s4 = animal(1805, 1802, now - 6 * HOUR);
+        s3.stepNs = 1_000_000L;
+        s4.stepNs = 1_000_000L;
+        s3.clockRef = fakeTime;
+        s4.clockRef = fakeTime;
+        AnimalAwayProbe.chunkCatchUp(s3);
+        AnimalAwayProbe.chunkCatchUp(s4);
+        int[] g3ErrCalls = {0};
+        long anomaliesBeforeG3 = AnimalAwayProbe.anomaliesForTest();
+        AnimalAwayProbe.drain(fakeTime[0], loaded, z -> {
+            g3ErrCalls[0]++;
+            throw new RuntimeException("same frame boom");
+        }, AnimalAwayProbe.BUDGET_NS);
+        expect("G1 同幀去重（丟例外）：同一幀內 2 隻共用區只呼叫 refresh 1 次、anomalies 只加 1",
+                s3.calls == 1 && s4.calls == 1 && AnimalAwayProbe.pendingForTest() == 0
+                        && g3ErrCalls[0] == 1 && AnimalAwayProbe.anomaliesForTest() == anomaliesBeforeG3 + 1L);
+    }
+
+    private static void crossHourNegativeCases(long now) throws Exception {
+        IntSupplier origHour = AnimalAwayProbe.gameHour;
+        int[] fakeHour = {5};
+        AnimalAwayProbe.gameHour = () -> fakeHour[0];
+        try {
+            // 替身對照：在小時 6 直接執行替身 updateStatsAway 時，lastHourCheck 被寫成 6（解凍後少補跨越的那一小時）。
+            Fake directAt6 = animal(102, 102, now - 4 * HOUR);
+            directAt6.ownerData = (AnimalData) raw(AnimalData.class);
+            directAt6.ownerData.parent = directAt6;
+            directAt6.ownerData.lastHourCheck = 2;
+            fakeHour[0] = 6;
+            directAt6.updateStatsAway(4);
+            expect("F3 替身對照：小時 6 直接執行替身 updateStatsAway 時 lastHourCheck == 6",
+                    directAt6.ownerData.lastHourCheck == 6);
+
+            // nodefer 替身對照：小時 5 入列當場補完，lastHourCheck 等於 5。
+            Fake immediate = animal(102, 102, now - 4 * HOUR);
+            immediate.ownerData = (AnimalData) raw(AnimalData.class);
+            immediate.ownerData.parent = immediate;
+            immediate.ownerData.lastHourCheck = 2;
+            fakeHour[0] = 5;
+            AnimalAwayProbe.chunkCatchUp(immediate);
+            expect("F3 nodefer 替身對照：入列當下補完時 lastHourCheck == 5",
+                    immediate.calls == 1 && immediate.ownerData.lastHourCheck == 5);
+        } finally {
+            AnimalAwayProbe.gameHour = origHour;
+        }
+    }
+
+    private static void crossHourCases(long now, Predicate<DesignationZoneAnimal> loaded,
+            Predicate<DesignationZoneAnimal> refresh) throws Exception {
+        IntSupplier origHour = AnimalAwayProbe.gameHour;
+        int[] fakeHour = {5};
+        AnimalAwayProbe.gameHour = () -> fakeHour[0];
+        try {
+            // 1. 替身對照：未經過 finish 還原時，在小時 6 補完會將 lastHourCheck 寫成 6
+            Fake vanillaLike = animal(102, 102, now - 3 * HOUR);
+            vanillaLike.ownerData = (AnimalData) raw(AnimalData.class);
+            vanillaLike.ownerData.parent = vanillaLike;
+            vanillaLike.ownerData.lastHourCheck = 2;
+            fakeHour[0] = 6;
+            vanillaLike.updateStatsAway(3);
+            expect("F3 替身對照：小時 6 直接呼叫替身補完 lastHourCheck == 6",
+                    vanillaLike.ownerData.lastHourCheck == 6);
+
+            // 2. 延後入列小時 5，補完時小時 6 → 補完後 lastHourCheck == 5
+            fakeHour[0] = 5;
+            Fake crossed = animal(102, 102, now - 4 * HOUR);
+            crossed.ownerData = (AnimalData) raw(AnimalData.class);
+            crossed.ownerData.parent = crossed;
+            crossed.ownerData.lastHourCheck = 2;
+            AnimalAwayProbe.chunkCatchUp(crossed);
+            fakeHour[0] = 6;
+            AnimalAwayProbe.drain(System.nanoTime(), loaded, refresh);
+            expect("F3 跨整點：入列小時 5、補完時小時 6 → lastHourCheck == 5",
+                    crossed.calls == 1 && crossed.ownerData.lastHourCheck == 5);
+
+            // 3. 入列小時 5，補完時小時仍為 5 → 不動它（等於 updateStatsAway 設的值）
+            fakeHour[0] = 5;
+            Fake sameHour = animal(102, 102, now - 4 * HOUR);
+            sameHour.ownerData = (AnimalData) raw(AnimalData.class);
+            sameHour.ownerData.parent = sameHour;
+            sameHour.ownerData.lastHourCheck = 2;
+            AnimalAwayProbe.chunkCatchUp(sameHour);
+            Fake sameOverride = animal(102, 102, now - 4 * HOUR);
+            sameOverride.ownerData = (AnimalData) raw(AnimalData.class);
+            sameOverride.ownerData.parent = sameOverride;
+            sameOverride.ownerData.lastHourCheck = 2;
+            sameOverride.hasOverrideLastHourCheck = true;
+            sameOverride.overrideLastHourCheck = 77;
+            AnimalAwayProbe.chunkCatchUp(sameOverride);
+            AnimalAwayProbe.drain(System.nanoTime(), loaded, refresh);
+            expect("F3 同整點：小時沒變時保留 updateStatsAway 所設值",
+                    sameHour.calls == 1 && sameHour.ownerData.lastHourCheck == 5
+                            && sameOverride.calls == 1 && sameOverride.ownerData.lastHourCheck == 77);
+
+            // 4. 動物在補算中死亡、或 run 丟例外時不動 lastHourCheck
+            fakeHour[0] = 5;
+            Fake diedInRun = animal(102, 102, now - 4 * HOUR);
+            diedInRun.ownerData = (AnimalData) raw(AnimalData.class);
+            diedInRun.ownerData.parent = diedInRun;
+            diedInRun.ownerData.lastHourCheck = 2;
+            diedInRun.killOnRun = true;
+            AnimalAwayProbe.chunkCatchUp(diedInRun);
+            Fake boomInRun = animal(102, 102, now - 4 * HOUR);
+            boomInRun.ownerData = (AnimalData) raw(AnimalData.class);
+            boomInRun.ownerData.parent = boomInRun;
+            boomInRun.ownerData.lastHourCheck = 1;
+            boomInRun.toThrow = new IllegalStateException("run boom");
+            AnimalAwayProbe.chunkCatchUp(boomInRun);
+            fakeHour[0] = 6;
+            AnimalAwayProbe.drain(System.nanoTime(), loaded, refresh);
+            expect("F3 死亡與 run 例外路徑不動 lastHourCheck",
+                    diedInRun.dead && diedInRun.ownerData.lastHourCheck == 6
+                            && boomInRun.ownerData.lastHourCheck == 1);
+
+            // 5. restoreCrossedHour 取資料失敗只計 anomalies，不外拋、已解凍、不計 deferFailures
+            long anomaliesBefore = AnimalAwayProbe.anomaliesForTest();
+            long deferFailBefore = AnimalAwayProbe.deferFailuresForTest();
+            fakeHour[0] = 5;
+            Fake badData = animal(102, 102, now - 4 * HOUR);
+            badData.ownerData = (AnimalData) raw(AnimalData.class);
+            badData.ownerData.parent = badData;
+            badData.throwGetDataAfterRun = true;
+            AnimalAwayProbe.chunkCatchUp(badData);
+            fakeHour[0] = 6;
+            boolean escaped = false;
+            try {
+                AnimalAwayProbe.drain(System.nanoTime(), loaded, refresh);
+            } catch (RuntimeException e) {
+                escaped = true;
+            }
+            expect("F3 取資料失敗：計 anomalies、不外拋、解凍、不計 deferFailures",
+                    !escaped && badData.calls == 1 && !badData.fromMeta
+                            && AnimalAwayProbe.anomaliesForTest() == anomaliesBefore + 1L
+                            && AnimalAwayProbe.deferFailuresForTest() == deferFailBefore);
+        } finally {
+            AnimalAwayProbe.gameHour = origHour;
+        }
     }
 
     /** 槽進世界：真 checkZone 以槽所在格找畜牧區。原 checkOverlayAfterAnimalEat 對替身會丟例外，只看登記結果。 */
@@ -291,6 +655,12 @@ public final class AnimalCatchUpDeferTest {
         boolean wild, dead, sawTroughs;
         RuntimeException toThrow;
         AnimalData ownerData;
+        long stepNs;
+        long[] clockRef;
+        boolean hasOverrideLastHourCheck;
+        int overrideLastHourCheck;
+        boolean killOnRun;
+        boolean throwGetDataAfterRun;
 
         /** 僅供編譯；實例一律由 serialization 分配器產生，不跑 IsoAnimal 建構子。 */
         Fake() {
@@ -306,7 +676,17 @@ public final class AnimalCatchUpDeferTest {
             if (toThrow != null) {
                 throw toThrow;   // 在原版清 fromMeta 之前失敗：解凍要靠 finish
             }
+            if (clockRef != null && stepNs > 0L) {
+                clockRef[0] += stepNs;
+            }
             fromMeta = false;   // 原版第一步
+            if (ownerData != null) {
+                ownerData.lastHourCheck = hasOverrideLastHourCheck
+                        ? overrideLastHourCheck : AnimalAwayProbe.gameHour.getAsInt();
+            }
+            if (killOnRun) {
+                dead = true;
+            }
             DesignationZoneAnimal z = DesignationZoneAnimal.getZoneF(fx, fy, 0);
             sawTroughs = z != null && !z.troughs.isEmpty();
             timeSinceLastUpdate += hours * HOUR;
@@ -314,6 +694,9 @@ public final class AnimalCatchUpDeferTest {
 
         @Override
         public AnimalData getData() {
+            if (throwGetDataAfterRun && calls > 0) {
+                throw new IllegalStateException("data boom");
+            }
             return ownerData;
         }
 

@@ -6393,6 +6393,88 @@ console（`kept`／`logged`、`anomaly` 合計每 10 秒最多 20 行，超過�
 
 ---
 
+<a id="2dz"></a>
+## 2dz. 動物同步寫入端沒拿鎖導致主迴圈 ConcurrentModificationException（W119，預設 on）
+
+**症狀**（正式服 2026-12-05 至 12-06）：`AnimalSynchronizationManager.update()` 在走訪 `sendToClients` 時偶爾拋出 `ConcurrentModificationException`（每場 0–3 次），中斷該幀 `IngameState.updateInternal` 其餘更新。
+
+**根因**（javap 對 42.22.2 jar）：
+- 全 `AnimalSynchronizationManager` 只有三個地方存取靜態 `HashSet sendToClients`：`update()` 在 `synchronized (sendToClients)` 內做 `removeAll`、`receivedToSend.addAll(sendToClients)` 與 `clear()`，而 `setSendToClients(Short)`（offset 4 `HashSet.add`）與 `setSendToClients(HashSet)`（offset 4 `HashSet.addAll`）兩者皆未加鎖。
+- 背景載入執行緒在 `IsoAnimal.load` 經 `setHealth`（伺服器上血量 `<= 0` 時觸發 `sendExtraUpdateToClients`）或其他背景路徑呼叫 `setSendToClients` 時，與主執行緒 `update()` 內的 `addAll` 同時讀寫同一份 `HashSet`。
+
+**手術**：helper `zombie/mdc/AnimalSyncLock`（`PatchConfig.java` 併入既有的 `animalSync` ClassPatch）。
+- `setSendToClients(Ljava/lang/Short;)V` offset 4 的 `HashSet.add` 同形改道 `AnimalSyncLock.add`（1 hit）；`setSendToClients(Ljava/util/HashSet;)V` offset 4 的 `HashSet.addAll` 同形改道 `AnimalSyncLock.addAll`（1 hit）。
+- `on` 模式在 `synchronized (set)` 內執行原版寫入並計數；若 `GameServer.mainThread != null` 且目前執行緒非主執行緒，累加 `offThread` 並記下前 4 個不重複的執行緒名稱。只有 `GameServer.mainThread != null` 且在主執行緒上每 4096 次檢查確定要印心跳時，才在同一把鎖內一次複製 `!announced`（作為本次是否帶「首次生效」前綴的快照布林）、計數與最多 4 個執行緒名稱快照，同時設 `announced = true` 與 `lastBeatNs = now`，出鎖後才依快照布林組字串輸出（避免背景執行緒先寫入導致首次心跳缺標記）；鎖內不呼叫任何外部程式、沒有第二把鎖，也不在一般路徑取時間。
+
+**為什麼安全**：兩個 setter 與 `update()` 拿同一個 `sendToClients` 物件當鎖、寫入後立即放鎖且不重入第二把鎖，與原版 `update()` 既有的鎖定策略完全一致；`off` 或原版集合語意（包含 `addAll(null)` 的 `NullPointerException`）照原樣外拋。
+
+**旗標與心跳**：`-Dmdc.animalSyncLock`（預設 on，`0|off` 回原版、需重啟）。每 5 分鐘一行 `[MinidoracatJavaPatch][AnimalSyncLock] calls=… offThread=… threads=[…]`；正式服 log 不再出現該 CME 且 `offThread > 0` 即證實攔截到背景寫入。
+
+**守門與驗證**：
+- `SmokeCheck` 鎖定原版 `update()` 與兩個 `setSendToClients` 的 methodText SHA-256（含負對照），驗證手術後各恰 1 個 `AnimalSyncLock` 呼叫且無殘留未保護寫入、`add`/`addAll` 只含 `synchronized` 的 null handler、`maybeBeat` 出鎖後不讀取共用陣列或計數，以及 `maybeBeat` 的 `DebugLog.log` 只接 `RuntimeException | LinkageError`。
+- `AnimalSyncLockTest`（`on`、`off`、`vanilla`）：從乾淨狀態依序執行 `GameServer.mainThread == null` → 背景執行緒（`TestWorker-Early`）→ 主執行緒，擷取真實 `DebugLog` 輸出驗證前兩步不印心跳（且 `mainThread == null` 不計 `offThread`）、第三步恰印一行且帶「首次生效」標記、`calls=3 offThread=1` 與該執行緒名；T1 持 `sendToClients` 鎖時 T2 呼叫兩個多載，on 確認 T2 進入 `BLOCKED` 且集合尚未寫入、放鎖後才完成並記 `offThread` 與執行緒名；off 與 vanilla 則直接寫入（負對照）；無競爭路徑微基準依機器負載變動，兩次本機重跑 on 約 12–13 ns／次與約 26 ns／次（off／原版約 4–5 ns／次）。
+
+---
+
+<a id="2ea"></a>
+## 2ea. 離線補算重複重算相連畜牧區導致主執行緒長幀（W118-2，預設 on）
+
+**症狀**（正式服 2026-11-30 至 12-06）：動物離線補算造成的 ≥1 秒長幀每天約 7 次、最長 10.5 秒（14 天 watchdog 7 次場中凍結有 6 次堆疊停在 `AnimalAwayProbe.drain → … → AnimalData.hourGrow → DesignationZoneAnimal.getFullZoneSize → getAllDZones → getZone`）。
+
+**根因**（javap 對 42.22.2 jar）：
+- `AnimalData.hourGrow`、`dropFeather`、`checkPoop` 每補算一小時便呼叫 `DesignationZoneAnimal.getFullZoneSize()`，後者於 offset 5 呼叫 `getAllDZones(null, this, null)` 對相連畜牧區外框每一格呼叫 `getZone` 線性掃描全部畜牧區（正式服約 666 塊時，整段補算平均約 50 µs／動物小時，非單一 getter 量測）；`getHutchsConnected()` 亦於 offset 11 做相同呼叫。
+- `getAllDZones` 僅讀取起點 zone 與 `designationAnimalZoneList` 內每個元素的物件身分與 `(x, y, z, w, h)`、且傳回的清單只被讀取不修改，是輸入清單與座標的純函數。
+
+**手術**：helper `zombie/mdc/ZoneNetMemo`（`PatchConfig.java` 併入既有的 `zoneAnimal` ClassPatch）。
+- `DesignationZoneAnimal.getFullZoneSize()I`（offset 5）與 `getHutchsConnected()Ljava/util/ArrayList;`（offset 11）內的 `getAllDZones` 同形改道 `ZoneNetMemo.allDZones`（各 1 hit）。
+- 在有 `try/finally` 的 `AnimalAwayProbe.delegate` 與 `liveHourGrow`（包住 `data.hourGrow`）開關補算範圍（支援巢狀 `depth`）。範圍外、非主執行緒、`GameServer.mainThread == null`、`list != null || from != null || zone == null` 或停用時一律直接呼叫原版。
+- 最外層範圍第一次查詢時驗證並重拍清單指紋（元素身分與 `x,y,z,w,h`），不符則清空 `IdentityHashMap` 記憶並遞增 `invalidations`；同一範圍內每次查詢在命中快取前先做 O(1) 的清單長度檢查（`designationAnimalZoneList.size() != snapLen`），長度變了就重新拍照並走 miss 路徑（不重跑完整指紋），其餘情況信任記憶；離開最外層範圍時若有用過記憶再驗一次指紋，不符則記 `exitMismatch` 並本次啟動永久停用。`on` 模式每 256 次命中抽一次重算原版並逐項 identity 比對，不符即記 `mismatch`、停用並回原版結果；`observe` 模式每次皆回原版並計數比對。
+
+**旗標與心跳**：`-Dmdc.zoneNetMemo`（預設 `1|on`，`2|observe`，`0|off`）。每 5 分鐘一行 `[MinidoracatJavaPatch][ZoneNetMemo] mode=… scopes=… calls=… hits=… misses=… invalidations=… samples=… mismatch=… exitMismatch=… disabled=… outside=…`。
+
+**守門與驗證**：
+- `SmokeCheck` 鎖定 `getAllDZones`、`getZone(III)`、`getFullZoneSize`、`getHutchsConnected` 四個原版本體 SHA（配負對照），驗證手術後兩個方法各恰 1 個 helper 呼叫與其餘方法不變、`AnimalAwayProbe` 兩處 `begin/end` 存在、日誌 handler 只接 `RuntimeException | LinkageError`。
+- `ZoneNetMemoTest`（`on`、`observe`、`off`）：隨機佈局（相鄰／重疊／不同層）與 jar 原版逐元素相同；範圍間新增、移除、原地改 `w/h`、改 `x/y`、只調換兩塊同座標不同雞舍區順序（`invalidations` 恰加 1，且抓到只拿掉逐位置身分比對的 mutant）後仍相同，拿掉指紋比對的 mutant 亦被差分抓到；範圍內新增區域於 `end` 之前再查同起點當次即與原版相同、範圍內同長度改清單離開即停用；測試鉤子弄壞記憶於 `on` 抽樣抓到並停用；非主執行緒／`mainThread==null`／範圍外走原版；巢狀例外後 `depth` 歸零；連續 1000 次查詢 `on` 只呼原版 5 次（1 miss＋4 抽樣），`observe`/`off` 1000 次；666 塊指紋比對微基準隨機器負載變動，兩次本機重跑約 1.0–1.2 µs 與約 2.4 µs／次。
+
+---
+
+<a id="2eb"></a>
+## 2eb. 離線補算排空未設預算造成單幀集中凍結（W118，預設 on）
+
+**症狀**：即使畜牧區面積查詢已記憶化，大批動物同時載入或同幀執行 `doMeta`（包含 `findFemaleToInseminate` 複製整區動物集合與畜牧區外 chunk 路徑）仍可能把數百毫秒至數秒工作集中在同一幀。
+
+**做法**：不新增 bytecode 手術，直接擴充 `zombie/mdc/AnimalAwayProbe`。
+- 新增 `-Dmdc.animalCatchUpBudgetMs`（預設 `20` ms；`0` 表示不設上限即 kill switch）與可替換時鐘 `clock`、`gameHour`。
+- `observe()` 最後未延後的 `run(...)`（`zone` 路徑與畜牧區外 `chunk` 路徑）計時並累加至 `inlineNs`；`zoneUpdate()` 的 `finally` 取出 `inlineNs` 歸零並更新 `inlineMaxNs`，以 `max(0, BUDGET_NS - inline)` 當作本幀 `drain` 的預算。
+- `drain` 第二階段改成逐筆做：該筆先對相連區裡還沒在 `DRAIN_REFRESHED`（靜態 identity set）且本幀尚未試過（`triedThisFrame`）的區執行 `refresh`（預設先讀 `isFullyStreamed()` 再呼叫 `check()`）再呼叫 `finish`。只有回傳 `true`（呼叫前 `isFullyStreamed()` 為真）且未丟例外的區才會放進 `DRAIN_REFRESHED` 跨幀沿用；回傳 `false`（未完整串流、原版 `check()` 直接返回）或丟例外的區只在同一幀內去重（每次 `drain` 最多試一次，例外照舊計 `anomalies`），下一幀仍可重跑。某次 `drain` 因預算中斷時保留 `DRAIN_REFRESHED` 供下一幀沿用，未因預算中斷結束或待補佇列清空時立即清空，避免尚未載入的區跨批被跳過；每筆開始前若本幀已補過至少 1 筆且耗時達預算便記帳後 `break`，確保每幀至少補 1 筆，未補到的條目留在 `PENDING`/`ORDER` 維持 `fromMeta` 凍結並沿用 W56 全部接手點（卸載還原時鐘、離開世界當場補完、直接呼叫取消延後、zone 路徑略過）。既有三參數 `drain` 保留給全排空路徑與既有測試。
+- `Deferred` 另外記入列當下的遊戲小時（來自可注入的 `gameHour`）；`finish` 於 `run` 正常返回且動物存活時，若目前遊戲小時與入列時不同，將 `animal.getData().lastHourCheck` 設回入列小時，讓解凍後第一次活體更新補上等待期間跨過的那一次每小時更新（動物死亡或 `run` 拋例外不動；取資料失敗只計 `anomalies` 不外拋）。
+
+**心跳與驗證**：`[AnimalAwayProbe]` 心跳行新增 `budgetMs budgetCarried budgetFrames backlogMax drainMsMax inlineMsMax`。`SmokeCheck` 釘住 `IsoAnimal.updateStatsAway` 寫 `AnimalData.lastHourCheck`（`PUTFIELD`）與 `AnimalData.update` 讀它（`GETFIELD`）並呼叫 `GameTime.getHour` 的原版前提（變紅代表 TIS 改了整點判定，要重估 `restoreCrossedHour`）。`AnimalCatchUpDeferTest` 新增 `budget`（預設 20 ms，假時鐘每筆推進 8 ms：第 1 幀補 3 筆、未補到的獨立區不跑 `check()`、卸載與離開世界接手正確、inline 15 ms 剩 5 ms 補 1 筆、inline 超預算仍補 1 筆且順序不變；同區兩筆拆兩幀後 `check()` 計數為 1、全部補完再來一批重新 `check()`；第 1 幀未生效回 `false` 第 2 幀再呼一次、第 1 幀丟 `RuntimeException` 計 `anomalies` 第 2 幀再呼一次、同幀回 `false` 與丟例外各只試一次）、`nobudget`（`-Dmdc.animalCatchUpBudgetMs=0` 一幀全補完），以及跨整點測試（入列小時 5、補完時小時 6 還原 `lastHourCheck=5`；同整點不動；死亡／`run` 例外不動；取資料異常計 `anomalies` 不外拋，並含替身與 `nodefer` 對照）。
+
+---
+
+<a id="2ec"></a>
+## 2ec. 屍體物品 20 KB 暫存緩衝溢位導致無法拾起（W120，預設 on）
+
+**症狀**（正式服 2026-12-05 單日兩場共 4 次）：`InventoryItem.storeInByteData` 偶爾拋出 `BufferOverflowException`，導致伺服器重建 `ISGrabCorpseAction` 失敗、玩家無法拾起塞滿帶 ModData 物品的屍體（屍體留在原地，無資料損失）。
+
+**根因**（javap 對 42.22.2 jar）：
+- `InventoryItem.<clinit>`（offset 16–22）以 `sipush 20000; ByteBuffer.allocate; putstatic tempBuffer` 配置固定 20,000 bytes 的靜態暫存緩衝。
+- `storeInByteData(IsoObject)` 內 `try` 只接 `IOException`（offset 7–15），未處理 `BufferOverflowException`；`Patcher` 的 `constChange` 對 `SIPUSH` 受限於 32,767 上限，無法直接調高。
+- **適用邊界**：這刀只修伺服器端重建 `ISGrabCorpseAction` 時的緩衝溢位；沒裝 client 修補的玩家端在 `ISGrabCorpseAction:new` 自己呼叫 `getItem()` 時仍可能先在本機 20 KB 溢位、動作送不出去；超過 64 KB（65,536 bytes）的屍體仍照原版溢位失敗。
+
+**手術**：helper `zombie/mdc/CorpseItemBuffer`（`PatchConfig.java` 新增伺服器端 `zombie/inventory/InventoryItem` ClassPatch）。
+- `<clinit> ()V` offset 22 的 `PUTSTATIC tempBuffer` 以 `FieldPutWrap` 包裝成先呼叫 `CorpseItemBuffer.tempBuffer(ByteBuffer)`（1 hit），`on` 回傳 `ByteBuffer.allocate(65536)`（64 KB，超過 65,536 bytes 仍照原版拋出 `BufferOverflowException`）；**`CorpseItemBuffer` 靜態初始化僅讀 `System.getProperty`，不觸及 `DebugLog` 或任何遊戲類別**。
+- `storeInByteData (Lzombie/iso/IsoObject;)V` offset 174 唯一 `RETURN` 前以 `TailCall` 呼叫 `CorpseItemBuffer.afterStore(InventoryItem)`（1 hit）：`byteData.limit() > 20006` 時遞增 `over20k`、更新 `maxBytes` 並印出 `[MinidoracatJavaPatch][CorpseItemBuffer] bytes=… type=… over20k=… maxBytes=…`（不印玩家）。
+
+**為什麼安全**（下游整包上限與限制）：
+- 專用伺服器角色存檔 `ServerPlayerDB.NetworkCharacterData` 的緩衝從 32 KB 每次加 32 KB，到 1,048,576 bytes 仍溢位才 `break` 並把 `buffer` 留 null 寫成 NULL；容器整包網路同步使用 `UdpConnection.bb`（1,000,000 bytes）；車輛存檔 `VehiclesDB2` 上限為 2 MiB。這些整包上限超過時的行為都是原版的、這刀沒改；角色存檔超過 1,048,576 bytes 會寫成空值是原版缺陷，這刀不修。
+- 「約 15 具」只是空容器、只裝重 20 的屍體（`CorpseMale`／`CorpseFemale`）、每具接近 64 KB 時接近 1,000,000 bytes 的估算，不是安全界線（人形骨骸重 7、動物屍體用動物實重，容器與車輛快照也含其他資料）。正式服 2026-12-07 的角色存檔 2,672 筆，最大約 458 KB、平均約 19 KB。
+
+**旗標與驗證**：`-Dmdc.corpseItemBuffer`（預設 on，`0|off` 回原版 20,000 bytes，需重啟）。`SmokeCheck` 鎖定原版 `<clinit>` 指令序列與 `storeInByteData` 本體 SHA（配負對照），驗證手術後兩處改動、其餘方法不變、`CorpseItemBuffer.<clinit>` 不引用 `zombie/*` 與日誌 handler 型別鎖。`CorpseItemBufferTest`（`on`、`off`、`vanilla`）以覆寫 `save` 寫入 N bytes 的 `IsoObject` 測真 `storeInByteData`：原版與 off 在 20,000 通過、20,001 確定性拋出 `BufferOverflowException`；on 在 20,000（`over20k=0`）、20,001（`byteData` 逐位元等於 `WVER`＋int `251`＋去掉前 2 bytes 的資料，`over20k=1`）與 65,536（`maxBytes=65542`）皆通過，65,537 仍照原版拋 `BufferOverflowException`。實機 E2E（專用伺服器＋一個客戶端，2026-12-07，64 KB 版）：關掉修補時伺服器丟 `BufferOverflowException`，屍體連同身上物品消失；修補後 30 件（32.9 KB）與 50 件（54.7 KB）的屍體抬起、放進車廂、過伺服器重啟、取出、放下，逐件相同；70 件（超過 64 KB）照原版溢位。
+
+---
+
 <a id="3"></a>
 ## 3. 部署後驗證清單
 

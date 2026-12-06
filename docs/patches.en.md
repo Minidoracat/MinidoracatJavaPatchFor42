@@ -7214,6 +7214,88 @@ A `kept` line is not necessarily malicious: a client sending stale clothing stat
 
 ---
 
+<a id="2dz"></a>
+## 2dz. Unlocked writes to the animal sync set cause `ConcurrentModificationException` on the main loop (W119, default on)
+
+**Symptom** (production server, 2026-12-05 to 12-06): `AnimalSynchronizationManager.update()` occasionally threw `ConcurrentModificationException` while iterating `sendToClients` (0–3 times per session), skipping the rest of `IngameState.updateInternal` for that frame.
+
+**Root cause** (javap against the 42.22.2 jar):
+- Across `AnimalSynchronizationManager`, the static `HashSet sendToClients` has only three access sites: `update()` holds `synchronized (sendToClients)` while running `removeAll`, `receivedToSend.addAll(sendToClients)` and `clear()`, whereas both `setSendToClients(Short)` (offset 4 `HashSet.add`) and `setSendToClients(HashSet)` (offset 4 `HashSet.addAll`) write without synchronizing.
+- When a background loader thread reaches `setSendToClients` (e.g. via `IsoAnimal.load` → `setHealth` with health `<= 0` → `sendExtraUpdateToClients`), it mutates `sendToClients` concurrently with `update()`'s `addAll`.
+
+**Surgery**: helper `zombie/mdc/AnimalSyncLock` (merged into the existing `animalSync` ClassPatch in `PatchConfig.java`).
+- Redirects `HashSet.add` at offset 4 in `setSendToClients(Ljava/lang/Short;)V` (1 hit) and `HashSet.addAll` at offset 4 in `setSendToClients(Ljava/util/HashSet;)V` (1 hit) to `AnimalSyncLock.add` / `addAll`.
+- When enabled, executes the vanilla `HashSet` call inside `synchronized (set)`, increments `calls`, and if `GameServer.mainThread != null` and the caller is off the main thread, increments `offThread` and records up to 4 distinct thread names. Only when `GameServer.mainThread != null` and the main thread decides on a 4,096-call boundary to emit the 5-minute heartbeat does it snapshot `!announced` (as the first-activation flag), the counters and up to 4 recorded thread names inside that same lock while setting `announced = true` and `lastBeatNs = now`, then formats and logs after releasing the lock (so off-thread writes before the first main-thread call do not suppress the first-activation prefix); no external calls or second locks are taken inside the lock, and no clock is read on the ordinary hot path.
+
+**Why it is safe**: both setters synchronize on the exact same `sendToClients` instance that `update()` already locks, release it immediately without nesting, and preserve vanilla return values and exceptions (including `NullPointerException` on `addAll(null)`).
+
+**Kill switch and heartbeat**: `-Dmdc.animalSyncLock` (default on; `0|off` restores vanilla, restart required). Logs `[MinidoracatJavaPatch][AnimalSyncLock] calls=… offThread=… threads=[…]` every 5 minutes; production acceptance requires zero occurrences of this CME and `offThread > 0`.
+
+**Guards and verification**:
+- `SmokeCheck` pins the methodText SHA-256 of vanilla `update()` and both `setSendToClients` overloads (with negative controls), verifies exact helper replacement with zero remaining raw `HashSet.add`/`addAll` calls, checks that `add`/`addAll` only contain the `synchronized` null handler, verifies `maybeBeat` never reads shared counters or the thread array outside the lock, and locks `maybeBeat`'s `DebugLog.log` try-catch to `RuntimeException | LinkageError`.
+- `AnimalSyncLockTest` (`on`, `off`, `vanilla`): starting from a clean state, runs `GameServer.mainThread == null` → off-thread (`TestWorker-Early`) → main thread while capturing real `DebugLog` output, verifying the first two steps emit no heartbeat (and `mainThread == null` does not count `offThread`) while the third step emits exactly one line with the first-activation marker, `calls=3`, `offThread=1` and that thread name; while T1 holds `synchronized (sendToClients)`, T2 calls both overloads (under `on`, T2 reaches `BLOCKED` without writing until T1 releases the lock and `offThread`/`threads` record T2; under `off` and `vanilla`, T2 writes while T1 holds the lock as negative control). Uncontended microbenchmark numbers vary with machine load: two local runs measured ~12–13 ns/op and ~26 ns/op with `on` (~4–5 ns/op with `off`/vanilla).
+
+---
+
+<a id="2ea"></a>
+## 2ea. Recomputing connected livestock zones during offline catch-up stalls the main thread (W118-2, default on)
+
+**Symptom** (production server, 2026-11-30 to 12-06): offline animal catch-up caused ~7 main-thread stalls ≥1 s per day, up to 10.5 s (6 of 7 watchdog freeze snapshots in 14 days stopped inside `AnimalAwayProbe.drain → … → AnimalData.hourGrow → DesignationZoneAnimal.getFullZoneSize → getAllDZones → getZone`).
+
+**Root cause** (javap against the 42.22.2 jar):
+- Each simulated hour in `AnimalData.hourGrow`, `dropFeather` and `checkPoop` calls `DesignationZoneAnimal.getFullZoneSize()`, which at offset 5 calls `getAllDZones(null, this, null)` and scans the entire `designationAnimalZoneList` via `getZone` for every perimeter tile (~50 µs average across the full per-animal-hour catch-up at ~666 zones, not a single-getter benchmark); `getHutchsConnected()` makes the same call at offset 11.
+- `getAllDZones` only reads the starting zone and each element's identity and `(x, y, z, w, h)` in `designationAnimalZoneList`, and callers only read the returned list, making it a pure function of those inputs.
+
+**Surgery**: helper `zombie/mdc/ZoneNetMemo` (merged into the existing `zoneAnimal` ClassPatch in `PatchConfig.java`).
+- Redirects `getAllDZones` inside `DesignationZoneAnimal.getFullZoneSize()I` (offset 5, 1 hit) and `getHutchsConnected()Ljava/util/ArrayList;` (offset 11, 1 hit) to `ZoneNetMemo.allDZones`.
+- Opens memoization scopes with `try/finally` around `AnimalAwayProbe.delegate` and `liveHourGrow` (wrapping `data.hourGrow`), supporting nested `depth`. Calls outside a scope, off the main thread, when `GameServer.mainThread == null`, with non-null `list`/`from` or null `zone`, or when disabled pass straight through to vanilla.
+- On the first lookup of an outermost scope, checks the zone-list fingerprint (element identity plus `x, y, z, w, h`), clearing the `IdentityHashMap` cache and incrementing `invalidations` on change. Before hitting the cache on subsequent lookups in the same scope, runs an O(1) list-length check (`designationAnimalZoneList.size() != snapLen`) and resnapshots into the miss path on change (without re-running the full fingerprint otherwise). If a scope used the memo, exits re-check the fingerprint and disable the memo for the run (`exitMismatch`) on in-scope changes. Under `on`, 1 in 256 hits re-computes vanilla and compares element-by-element by identity, disabling for the run (`mismatch`) and returning vanilla on discrepancy; `observe` always returns vanilla and counts comparisons.
+
+**Kill switch and heartbeat**: `-Dmdc.zoneNetMemo` (default `1|on`, `2|observe`, `0|off`). Logs `[MinidoracatJavaPatch][ZoneNetMemo] mode=… scopes=… calls=… hits=… misses=… invalidations=… samples=… mismatch=… exitMismatch=… disabled=… outside=…` every 5 minutes.
+
+**Guards and verification**:
+- `SmokeCheck` pins vanilla SHAs for `getAllDZones`, `getZone(III)`, `getFullZoneSize` and `getHutchsConnected` (with negative controls), verifies exact replacements and unchanged remaining methods, confirms `begin`/`end` in `AnimalAwayProbe`, and enforces the `RuntimeException | LinkageError` log handler lock.
+- `ZoneNetMemoTest` (`on`, `observe`, `off`): randomized adjacent/overlapping/multi-level layouts match vanilla element-by-element; between-scope add, remove, resize (`w/h`), move (`x/y`), and pure reorder of two equal-bounds zones with different hutches (`invalidations` increments by 1 and catches the mutant with only per-slot identity checking stripped) also catch the fingerprint-stripped mutant in `on`; in-scope addition queried again before `end` returns vanilla immediately via O(1) length invalidation, while same-length in-scope mutation triggers `exitMismatch` and disables; a corrupted cache entry is caught on sample and disables; off-thread/`mainThread==null`/out-of-scope calls bypass; nested exceptions reset `depth` to 0; 1,000 consecutive queries invoke vanilla 5 times in `on` (1 miss + 4 samples) vs 1,000 in `observe`/`off`; 666-zone fingerprint microbenchmark varies with machine load, measuring ~1.0–1.2 µs and ~2.4 µs per check across two local runs.
+
+---
+
+<a id="2eb"></a>
+## 2eb. Unbounded per-frame drain of offline animal catch-up causes concentrated stalls (W118, default on)
+
+**Symptom**: even with connected-zone memoization, large simultaneous animal loads or inline `doMeta` catch-ups (including `findFemaleToInseminate`'s zone set copy and out-of-pen chunk catch-ups) in one frame can still accumulate into multi-hundred-millisecond or multi-second frames.
+
+**Fix**: extends `zombie/mdc/AnimalAwayProbe` with no new bytecode sites.
+- Adds `-Dmdc.animalCatchUpBudgetMs` (default `20` ms; `0` = unlimited kill switch) and injectable `clock` / `gameHour` sources.
+- Times the non-deferred `run(...)` at the end of `observe()` into `inlineNs`; `zoneUpdate()`'s `finally` consumes and resets `inlineNs`, updates `inlineMaxNs`, and passes `max(0, BUDGET_NS - inline)` as the budget to 4-argument `drain`.
+- `drain` phase 2 processes due entries one by one: running `refresh` (by default reading `isFullyStreamed()` before calling `check()`) on connected zones not yet in the static identity set `DRAIN_REFRESHED` and not yet tried in this frame (`triedThisFrame`) before calling `finish`. Only zones that return `true` (`isFullyStreamed()` was true before `check()`) without throwing are added to `DRAIN_REFRESHED` across frames; zones returning `false` (vanilla `check()` returned early as a no-op) or throwing are only deduplicated within the same frame (tried at most once per `drain`, exceptions still counting `anomalies`) and can run again on the next frame. `DRAIN_REFRESHED` stays populated across frames when `drain` stops for budget (`budgetCarried`) and is cleared when `drain` finishes without hitting budget or when the pending queue empties, so unloaded zones can still `check()` later. Before each entry, if at least 1 entry has already been processed this frame and elapsed time meets the budget, records `budgetCarried`/`budgetFrames`/`backlogMax` and breaks, guaranteeing at least 1 catch-up per frame while leaving remaining entries frozen under W56 handoff points (unload clock restore, immediate catch-up on leaving world, direct call takeover, zone-path skip). The 3-argument `drain` remains unlimited for existing callers and tests.
+- `Deferred` also records the game hour at enqueue (`gameHour`). After `run(...)` returns normally for a live animal, if the current game hour differs from the enqueued hour, `finish` sets `animal.getData().lastHourCheck` back to the enqueued hour so the first live `AnimalData.update()` after thawing applies the crossed hourly tick (skipped if dead or if `run` throws; data lookup errors count `anomalies` without throwing).
+
+**Heartbeat and verification**: `[AnimalAwayProbe]` heartbeat adds `budgetMs budgetCarried budgetFrames backlogMax drainMsMax inlineMsMax`. `SmokeCheck` pins the vanilla premise that `IsoAnimal.updateStatsAway` writes `AnimalData.lastHourCheck` (`PUTFIELD`) and `AnimalData.update` reads it (`GETFIELD`) and calls `GameTime.getHour` (turning red means TIS changed the hourly check and `restoreCrossedHour` must be re-evaluated). `AnimalCatchUpDeferTest` adds `budget` (20 ms budget with fake clock advancing 8 ms per catch-up: catches up 3 of 5 in frame 1, skips `check()` on unreached zones, handles unload and leaving-world handoffs on carried entries, drains 1 after 15 ms inline, drains exactly 1 when inline exceeds budget, preserves order; two entries in one zone split across two frames call `check()` once instead of twice, and a later batch re-runs `check()`; frame 1 returning `false` re-runs on frame 2, frame 1 throwing `RuntimeException` increments `anomalies` and re-runs on frame 2, and same-frame `false`/throwing calls try once per frame), `nobudget` (`-Dmdc.animalCatchUpBudgetMs=0` drains all 5 in one frame), and cross-hour checks (enqueue hour 5, drain hour 6 restores `lastHourCheck == 5`; same hour leaves it untouched; dead/`run`-exception paths leave it untouched; `getData()` failure increments `anomalies` without throwing, with stand-in and `nodefer` controls).
+
+---
+
+<a id="2ec"></a>
+## 2ec. 20 KB `InventoryItem.tempBuffer` overflow blocks picking up loaded corpses (W120, default on)
+
+**Symptom** (production server, 4 occurrences across two sessions on 2026-12-05): `InventoryItem.storeInByteData` threw `BufferOverflowException`, causing server-side `ISGrabCorpseAction` creation to fail and leaving corpses packed with ModData-heavy items unpickupable on the ground (no data loss).
+
+**Root cause** (javap against the 42.22.2 jar):
+- `InventoryItem.<clinit>` (offsets 16–22) allocates a fixed 20,000-byte static `tempBuffer` (`sipush 20000; ByteBuffer.allocate; putstatic tempBuffer`).
+- `storeInByteData(IsoObject)` catches only `IOException` (offsets 7–15) without handling `BufferOverflowException`; `Patcher`'s `constChange` cannot exceed 32,767 on `SIPUSH`.
+- **Scope**: this patch only fixes the buffer overflow when the server reconstructs `ISGrabCorpseAction`. Unpatched clients calling `getItem()` inside `ISGrabCorpseAction:new` can still overflow their own 20 KB `tempBuffer` locally before sending the action, and corpses larger than 64 KB (65,536 bytes) still fail as in vanilla.
+
+**Surgery**: helper `zombie/mdc/CorpseItemBuffer` (new server-side `zombie/inventory/InventoryItem` ClassPatch in `PatchConfig.java`).
+- Wraps `PUTSTATIC tempBuffer` at offset 22 of `<clinit>()V` with `FieldPutWrap` calling `CorpseItemBuffer.tempBuffer(ByteBuffer)` (1 hit), allocating 65,536 bytes (64 KB; anything larger still throws `BufferOverflowException` as vanilla). **`CorpseItemBuffer`'s static initializer only reads `System.getProperty` and never touches `DebugLog` or any game class**.
+- Inserts a `TailCall` before the unique `RETURN` at offset 174 of `storeInByteData(Lzombie/iso/IsoObject;)V` calling `CorpseItemBuffer.afterStore(InventoryItem)` (1 hit), which counts `over20k`/`maxBytes` and logs `[MinidoracatJavaPatch][CorpseItemBuffer] bytes=… type=… over20k=… maxBytes=…` (without player names) whenever `byteData.limit() > 20006`.
+
+**Why it is safe** (downstream whole-message limits and scope):
+- Dedicated-server player saves (`ServerPlayerDB.NetworkCharacterData`) start at 32 KB and grow by 32 KB until breaking at 1,048,576 bytes, leaving `buffer` null and writing NULL to the database; whole-container network sync uses `UdpConnection.bb` (1,000,000 bytes); vehicle saves (`VehiclesDB2`) are capped at 2 MiB. Whole-message overflow behaviour above these limits is unchanged vanilla, and player saves exceeding 1,048,576 bytes writing NULL is a vanilla defect not fixed by this patch.
+- "About 15 corpses" is only an estimate for an empty container holding nothing but weight-20 corpses (`CorpseMale`/`CorpseFemale`) near 64 KB each, not a safety boundary (human skeletons weigh 7, animal corpses use animal weight, and container/vehicle snapshots also carry other items and parts). Across 2,672 player saves on our production server on 2026-12-07, the maximum was ~458 KB and the average ~19 KB.
+
+**Kill switch and verification**: `-Dmdc.corpseItemBuffer` (default on; `0|off` restores 20,000 bytes, restart required). `SmokeCheck` verifies the vanilla `<clinit>` allocation sequence, locks `storeInByteData`'s SHA (with negative control), confirms both patches and unchanged remaining methods, enforces no `zombie/*` references in `CorpseItemBuffer.<clinit>`, and locks the log handler types. `CorpseItemBufferTest` (`on`, `off`, `vanilla`) exercises real `storeInByteData` with a custom `IsoObject` writing N bytes: `vanilla` and `off` pass at 20,000 and throw `BufferOverflowException` at 20,001; `on` passes at 20,000 (`over20k=0`), 20,001 (bit-identical `WVER` + int `251` + payload skipping first 2 bytes, `over20k=1`) and 65,536 (`over20k=2`, `maxBytes=65542`), and still throws `BufferOverflowException` at 65,537. Live E2E (dedicated server + one client, 2026-12-07, 64 KB build): with the patch off the server threw `BufferOverflowException` and the corpse plus its items vanished; with the patch on, corpses holding 30 items (32.9 KB) and 50 items (54.7 KB) survived pick-up, placing into a vehicle trunk, server restart, taking out and dropping item-for-item, while 70 items (over 64 KB) overflowed as in vanilla.
+
+---
+
 <a id="3"></a>
 ## 3. Post-deployment verification checklist
 

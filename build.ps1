@@ -202,6 +202,9 @@ $helperEntries = @(
     'zombie/network/packets/vehicle/MdcUnseatedVehicleWatch$Origin.class',
     'zombie/network/packets/vehicle/MdcUnseatedVehicleWatch$Request.class',
     'zombie/mdc/SurfaceOffsetGuard.class',
+    'zombie/mdc/AnimalSyncLock.class',
+    'zombie/mdc/ZoneNetMemo.class',
+    'zombie/mdc/CorpseItemBuffer.class',
     'zombie/mdc/PatchInfo.class'
 )
 $manifestLines = foreach ($entry in $helperEntries) {
@@ -532,6 +535,10 @@ java "-Dmdc.troughZoneRegister=0" -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.
 Assert-Ok "AnimalCatchUpDeferTest（troughZoneRegister=0，槽進世界照原版不登記）"
 java "-Dmdc.animalCatchUpDeferMs=0" -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.AnimalCatchUpDeferTest deferms0
 Assert-Ok "AnimalCatchUpDeferTest（animalCatchUpDeferMs=0，正式入口 zoneUpdate 排空）"
+java "-Dmdc.animalCatchUpDeferMs=0" -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.AnimalCatchUpDeferTest budget
+Assert-Ok "AnimalCatchUpDeferTest（W118 每幀預算 20 ms，假時鐘）"
+java "-Dmdc.animalCatchUpDeferMs=0" "-Dmdc.animalCatchUpBudgetMs=0" -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.AnimalCatchUpDeferTest nobudget
+Assert-Ok "AnimalCatchUpDeferTest（W118 animalCatchUpBudgetMs=0，不設上限負對照）"
 # W32／W49／W56 chunk 路徑整合：反射呼叫真 AnimalManagerMain.fromWorker（手術版在 dist\java；vanilla 的 classpath 不放 dist\java，跑測試 jar 的原版）。
 java -Xverify:all -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.AnimalFromWorkerTest on
 Assert-Ok "AnimalFromWorkerTest（on，出貨組態：整批登記、自身時鐘恰補一次、畜牧區內延後到排空）"
@@ -1209,6 +1216,33 @@ if ($sogDigests['on'].Count -ne 1 -or $sogDigests['on'][0] -ne $sogDigests['off'
     throw "W116 surface-digest on／off／vanilla 不一致：$($sogDigests['on']) / $($sogDigests['off']) / $($sogDigests['vanilla'])"
 }
 Write-Host "  W116 on／off／vanilla surface-digest 相同"
+
+Write-Host "[9zzx/10] 動物同步 sendToClients 寫入加鎖（W119）：兩個 setSendToClients 多載在 on 下對 sendToClients 加鎖、背景執行緒進入 BLOCKED 直到放鎖後才加入並記 offThread 與 threads；off 與 vanilla 持鎖時即寫入（負對照）；addAll(null) 原樣拋 NPE；印無競爭鎖微基準..."
+$aslCp = "$R\work\out;$R\dist\java;$TJ"
+java -Xverify:all -cp $aslCp zombie.mdc.AnimalSyncLockTest on
+Assert-Ok "AnimalSyncLockTest（on，出貨組態）"
+java -Xverify:all "-Dmdc.animalSyncLock=off" -cp $aslCp zombie.mdc.AnimalSyncLockTest off
+Assert-Ok "AnimalSyncLockTest（off，kill switch）"
+java -Xverify:all -cp "$R\work\out;$TJ" zombie.mdc.AnimalSyncLockTest vanilla
+Assert-Ok "AnimalSyncLockTest（vanilla，jar 原版負對照）"
+
+Write-Host "[9zzy/10] 離線補算範圍內的相連畜牧區記憶化（W118-2）：隨機佈局（相鄰／重疊／不同層）與 jar 原版逐元素相同；範圍間新增／移除／改 w/h／改 x/y／調換順序後仍相同且 invalidations 遞增、拿掉指紋比對的 mutant 被差分抓到；範圍內改清單離開時停用並回原版；測試鉤子弄壞記憶抽樣抓到並停用；非主執行緒／mainThread==null／範圍外走原版；巢狀與例外後 depth 歸零；連續 1000 次 on 只算 5 次原版（observe／off＝1000 次）；印 666 塊指紋微基準..."
+$znmCp = "$R\work\out;$ASM_CP;$R\dist\java;$TJ"
+java -Xverify:all -cp $znmCp zombie.mdc.ZoneNetMemoTest "$TJ" "$R\dist\java" on
+Assert-Ok "ZoneNetMemoTest（on，出貨組態）"
+java -Xverify:all "-Dmdc.zoneNetMemo=observe" -cp $znmCp zombie.mdc.ZoneNetMemoTest "$TJ" "$R\dist\java" observe
+Assert-Ok "ZoneNetMemoTest（observe，只比對照原版）"
+java -Xverify:all "-Dmdc.zoneNetMemo=0" -cp $znmCp zombie.mdc.ZoneNetMemoTest "$TJ" "$R\dist\java" off
+Assert-Ok "ZoneNetMemoTest（off，kill switch 回原版）"
+
+Write-Host "[9zzz/10] 屍體物品暫存緩衝擴大至 64 KB（W120）：真 InventoryItem.storeInByteData 與覆寫 save 的 IsoObject 子類，vanilla 與 off 下 20,000 通過、20,001 拋 BufferOverflowException（確定性負對照）；on 下 tempBuffer=65536、20,000 過且 over20k=0、20,001 過且 byteData 逐位元等於 WVER+251+內容且 over20k=1、65,536 過且 over20k=2、65,537 仍拋 BufferOverflowException..."
+$cibCp = "$R\work\out;$R\dist\java;$TJ"
+java -Xverify:all -cp $cibCp zombie.mdc.CorpseItemBufferTest on
+Assert-Ok "CorpseItemBufferTest（on，出貨組態）"
+java -Xverify:all "-Dmdc.corpseItemBuffer=off" -cp $cibCp zombie.mdc.CorpseItemBufferTest off
+Assert-Ok "CorpseItemBufferTest（off，kill switch）"
+java -Xverify:all -cp "$R\work\out;$TJ" zombie.mdc.CorpseItemBufferTest vanilla
+Assert-Ok "CorpseItemBufferTest（vanilla，jar 原版負對照）"
 
 Write-Host "[10/10] entity removal 尺度 benchmark（時間只報告，不設機器相依閾值）..."
 java -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.FastIdentityArrayRemovalBenchmark
