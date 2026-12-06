@@ -18,6 +18,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -991,16 +992,63 @@ public final class PatchInstallerTest {
         eq(LauncherJson.parse(new byte[] {(byte) 0xFF, (byte) 0xFE}).problem != null, true, "rejects invalid UTF-8");
     }
 
-    static void linuxProcessRule() {
+    /** otherInstall：null＝不該被問（被問就失敗），否則回傳它。 */
+    static boolean linuxRule(String exe, String cmdline, Path r, Path real, Boolean other) {
+        return LinuxPlatform.isGameProcess(exe, cmdline, r, real, () -> {
+            if (other == null) throw new AssertionError("otherInstall asked: " + exe + " | " + cmdline);
+            return other;
+        });
+    }
+
+    static void linuxProcessRule() throws IOException {
         Path r = Path.of("/home/player/.local/share/Steam/steamapps/common/ProjectZomboid/projectzomboid");
-        eq(LinuxPlatform.isGameProcess(r + "/ProjectZomboid64", "", r), true, "native launcher");
-        eq(LinuxPlatform.isGameProcess(r + "/jre64/bin/java", "", r), true, "game JRE");
-        eq(LinuxPlatform.isGameProcess("/other/Steam/ProjectZomboid/projectzomboid/ProjectZomboid64", "", r), true, "other PZ launcher");
-        eq(LinuxPlatform.isGameProcess("/usr/bin/java", "java -cp x zombie.network.GameServer", r), true, "server cmdline");
-        eq(LinuxPlatform.isGameProcess("/usr/bin/java", "java zombie.gameStates.MainScreenState", r), true, "client cmdline");
-        eq(LinuxPlatform.isGameProcess("/usr/bin/java", "java -version", r), false, "system java");
-        eq(LinuxPlatform.isGameProcess(r + "2/jre64/bin/java", "", r), false, "sibling dir prefix");
-        eq(LinuxPlatform.isGameProcess("", "", r), false, "unknown");
+        String serverCmd = "java -cp x zombie.network.GameServer";
+        String otherLauncher = "/other/Steam/ProjectZomboid/projectzomboid/ProjectZomboid64";
+        eq(linuxRule(r + "/ProjectZomboid64", "", r, r, null), true, "native launcher");
+        eq(linuxRule(r + "/jre64/bin/java", "", r, r, null), true, "game JRE");
+        eq(linuxRule(r + "/jre64/bin/java", "jre64/bin/java -cp projectzomboid.jar zombie/network/GameServer", r, r, null), true, "bundled start-server.sh");
+        eq(linuxRule("/real/pz/jre64/bin/java", "", r, Path.of("/real/pz"), null), true, "game JRE under the real path");
+        eq(linuxRule(otherLauncher, "", r, r, true), false, "launcher of another install");
+        eq(linuxRule(otherLauncher, "", r, r, false), true, "PZ launcher whose install is unknown");
+        eq(linuxRule("/usr/bin/java", serverCmd, r, r, true), false, "server cmdline from another install");
+        eq(linuxRule("/usr/bin/java", serverCmd, r, r, false), true, "server cmdline");
+        eq(linuxRule("/usr/bin/java", "java zombie.gameStates.MainScreenState", r, r, false), true, "client cmdline");
+        eq(linuxRule("", "bash zombie.network.GameServer", r, r, false), true, "cmdline without a readable executable");
+        eq(linuxRule("/usr/bin/java", "java -version", r, r, null), false, "system java");
+        eq(linuxRule(r + "2/jre64/bin/java", "", r, r, null), false, "sibling dir prefix");
+        eq(linuxRule("/other/pz/jre64/bin/java", "java zombie/network/GameServer", r, r, null), false, "slash main class outside the game folder");
+        eq(linuxRule("", "", r, r, null), false, "unknown");
+
+        eq(LinuxPlatform.otherUser(Optional.of("root"), Optional.of("player")), true, "process of another user");
+        eq(LinuxPlatform.otherUser(Optional.of("player"), Optional.of("player")), false, "own process");
+        eq(LinuxPlatform.otherUser(Optional.empty(), Optional.of("player")), false, "owner unknown");
+        eq(LinuxPlatform.otherUser(Optional.of("root"), Optional.empty()), false, "own user unknown");
+
+        // 工作目錄是另一份安裝（客戶端，或專用伺服器的 java/）才算別份；這份遊戲那顆（含 hardlink）、沒有 jar、讀不到都不算
+        Path base = work.resolve("other-install");
+        Path ours = Files.createDirectories(base.resolve("ours"));
+        Path ourJar = ours.resolve("projectzomboid.jar");
+        Files.write(ourJar, new byte[] {1});
+        Path client = Files.createDirectories(base.resolve("client"));
+        Files.write(client.resolve("projectzomboid.jar"), new byte[] {1});
+        Path server = base.resolve("server");
+        Files.createDirectories(server.resolve("java"));
+        Files.write(server.resolve("java/projectzomboid.jar"), new byte[] {1});
+        Path empty = Files.createDirectories(base.resolve("empty"));
+        eq(LinuxPlatform.otherInstall(client, ourJar), true, "another client install");
+        eq(LinuxPlatform.otherInstall(server, ourJar), true, "another dedicated server");
+        eq(LinuxPlatform.otherInstall(ours, ourJar), false, "this install");
+        eq(LinuxPlatform.otherInstall(empty, ourJar), false, "folder without a jar");
+        eq(LinuxPlatform.otherInstall(base.resolve("missing"), ourJar), false, "folder that cannot be read");
+        eq(LinuxPlatform.otherInstall(client, base.resolve("missing.jar")), false, "own jar missing");
+        Path hardlink = Files.createDirectories(base.resolve("hardlink"));
+        try {
+            Files.deleteIfExists(hardlink.resolve("projectzomboid.jar"));
+            Files.createLink(hardlink.resolve("projectzomboid.jar"), ourJar);
+            eq(LinuxPlatform.otherInstall(hardlink, ourJar), false, "hard link of this install's jar");
+        } catch (UnsupportedOperationException | IOException e) {
+            System.out.println("SKIP hard link case (linux process rule): " + e);
+        }
     }
 
     static void linuxResolve(Layout linux, Layout mac) throws Exception {
@@ -1103,8 +1151,8 @@ public final class PatchInstallerTest {
             Files.move(realJar, jarLink);
             Path rootLink = work.resolve("steam-link");
             Files.createSymbolicLink(rootLink, root);
-            Platform viaLink = LinuxPlatform.resolve(rootLink.toString(), false);
-            eq(viaLink.isGameProcess(root.toRealPath().resolve("jre64/bin/java").toString(), "java -jar other.jar"), true, "process under the real path of a linked game folder");
+            LinuxPlatform viaLink = LinuxPlatform.resolve(rootLink.toString(), false);
+            eq(linuxRule(root.toRealPath().resolve("jre64/bin/java").toString(), "java -jar other.jar", viaLink.gameRoot(), viaLink.realRoot, null), true, "process under the real path of a linked game folder");
             Files.delete(rootLink);
         } catch (UnsupportedOperationException | IOException e) {
             System.out.println("SKIP symlink case (linux jar/root): " + e);

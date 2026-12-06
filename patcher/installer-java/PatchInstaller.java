@@ -552,8 +552,8 @@ public final class PatchInstaller {
             for (ProcessHandle h : (Iterable<ProcessHandle>) all::iterator) {
                 if (skip.contains(h.pid())) continue;
                 ProcessHandle.Info i = h.info();
-                // 讀不到資訊的多半是別的使用者（root）的行程；遊戲以目前使用者執行，讀得到
-                if (platform.isGameProcess(i.command().orElse(""), i.commandLine().orElse(""))) hits.add(i.command().orElse("?") + " (PID " + h.pid() + ")");
+                // 哪些行程算遊戲由平台決定；執行檔讀不到時顯示命令列
+                if (platform.isGameProcess(h.pid(), i)) hits.add(i.command().or(i::commandLine).orElse("?") + " (PID " + h.pid() + ")");
             }
         } catch (RuntimeException e) {
             throw new Fail(RUNNING, L("無法列舉系統行程，無法確認遊戲已關閉：", "Cannot list processes, so cannot confirm the game is closed: ") + e.getMessage());

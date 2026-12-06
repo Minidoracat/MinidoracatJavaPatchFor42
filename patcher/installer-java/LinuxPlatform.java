@@ -3,6 +3,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
+import java.util.function.BooleanSupplier;
 
 /**
  * Linux 原生 Steam 客戶端實作（…/ProjectZomboid/projectzomboid）。
@@ -27,7 +29,9 @@ final class LinuxPlatform implements Platform {
             "MOD 多的伺服器可能不夠用：不夠時遊戲會變卡，嚴重時閃退（console 出現 OutOfMemoryError）。",
             "On a server with many mods that may not be enough: the game gets laggy, and in bad cases closes (OutOfMemoryError in the console).");
 
-    private final Path root, realRoot, jsonPath;
+    private final Path root, jsonPath;
+    final Path realRoot;
+    private final Optional<String> me = ProcessHandle.current().info().user();
 
     LinuxPlatform(Path root) {
         this.root = root;
@@ -149,20 +153,54 @@ final class LinuxPlatform implements Platform {
     }
 
     @Override
-    public boolean isGameProcess(String exe, String cmdline) {
-        return isGameProcess(exe, cmdline, root) || !realRoot.equals(root) && isGameProcess(exe, "", realRoot);
+    public boolean isGameProcess(long pid, ProcessHandle.Info i) {
+        // 遊戲以目前使用者執行（安裝器拒絕 root）；別的使用者的行程不管
+        if (otherUser(i.user(), me)) return false;
+        return isGameProcess(i.command().orElse(""), i.commandLine().orElse(""), root, realRoot,
+                () -> otherInstall(Path.of("/proc/" + pid + "/cwd"), root.resolve("projectzomboid.jar")));
     }
 
-    /** 遊戲（或用遊戲 JRE 跑的另一個管理器）：執行檔在遊戲資料夾底下、檔名是 ProjectZomboid64，或命令列帶遊戲主類別。 */
-    static boolean isGameProcess(String exe, String cmdline, Path root) {
-        if (!exe.isEmpty()) {
-            String e = exe.replace('\\', '/');
-            String r = root.toString().replace('\\', '/');
-            String prefix = r.endsWith("/") ? r : r + "/";
-            if (e.startsWith(prefix)) return true;
-            if (e.equals("ProjectZomboid64") || e.endsWith("/ProjectZomboid64")) return true;
+    /** 兩邊都查得到而且不同才算別人的；查不到照自己的處理。 */
+    static boolean otherUser(Optional<String> owner, Optional<String> me) {
+        return owner.isPresent() && me.isPresent() && !owner.equals(me);
+    }
+
+    /**
+     * 遊戲（或用遊戲 JRE 跑的另一個管理器）：執行檔在這份遊戲底下一律算；檔名是 ProjectZomboid64 或命令列帶遊戲主類別、
+     * 執行檔在別處的，是另一份安裝才不算（otherInstall 只在這時才問）。
+     */
+    static boolean isGameProcess(String exe, String cmdline, Path root, Path realRoot, BooleanSupplier otherInstall) {
+        String e = exe.replace('\\', '/');
+        if (under(e, root) || under(e, realRoot)) return true;
+        boolean looksLikePz = e.equals("ProjectZomboid64") || e.endsWith("/ProjectZomboid64")
+                || cmdline.contains("zombie.gameStates.MainScreenState") || cmdline.contains("zombie.network.GameServer");
+        return looksLikePz && !otherInstall.getAsBoolean();
+    }
+
+    private static boolean under(String exe, Path dir) {
+        String d = dir.toString().replace('\\', '/');
+        return exe.startsWith(d.endsWith("/") ? d : d + "/");
+    }
+
+    /**
+     * cwd 傳 /proc/&lt;pid&gt;/cwd：核心直接走到行程實際的資料夾（別的 mount namespace 也是），比的是檔案本身、不是路徑字串。
+     * 那裡有客戶端版面或專用伺服器版面（java/）的 projectzomboid.jar、而且都不是這份遊戲的那一顆，才是另一份安裝；
+     * 沒有 jar、讀不到、同一顆（含 hardlink）都不是。
+     */
+    static boolean otherInstall(Path cwd, Path ourJar) {
+        if (!Files.isRegularFile(ourJar)) return false;
+        boolean found = false;
+        try {
+            for (String rel : List.of("projectzomboid.jar", "java/projectzomboid.jar")) {
+                Path jar = cwd.resolve(rel);
+                if (!Files.isRegularFile(jar)) continue;
+                if (Files.isSameFile(jar, ourJar)) return false;
+                found = true;
+            }
+        } catch (IOException e) {
+            return false;
         }
-        return cmdline.contains("zombie.gameStates.MainScreenState") || cmdline.contains("zombie.network.GameServer");
+        return found;
     }
 
     @Override

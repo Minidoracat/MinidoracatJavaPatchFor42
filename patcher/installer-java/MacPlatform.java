@@ -101,8 +101,8 @@ final class MacPlatform implements Platform {
     }
 
     @Override
-    public boolean isGameProcess(String exe, String cmdline) {
-        return isGameProcess(exe, cmdline, app);
+    public boolean isGameProcess(long pid, ProcessHandle.Info info) {
+        return isGameProcess(info.command().orElse(""), info.commandLine().orElse(""), app);
     }
 
     /** 遊戲（或用遊戲 JRE 跑的另一個管理器）：執行檔在這個 app 的 MacOS／PlugIns 底下，或是別份 PZ 的啟動器，或命令列帶遊戲主類別。 */

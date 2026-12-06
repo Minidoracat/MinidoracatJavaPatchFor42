@@ -262,6 +262,11 @@ Assert-Ok "AgentLoadCheck（別的 agent 先載入 $preloadClass：不啟用、�
 # 排在後面的另一個 agent 對全部已換上的 class 做一次真的 retransform：每一個都要再拿到同一份修補
 java -Xverify:all $agentJar "-javaagent:$preloadDir\preload-agent.jar" "-Dmdc.check.retransform=1" -cp "$R\work\agentcheck;$R\work\projectzomboid.jar" AgentLoadCheck "$R\dist\manifest.txt" armed
 Assert-Ok "AgentLoadCheck（別的 agent retransform 全部已換上的 class：修補仍在）"
+# 同一個 agent 給兩次（client 的 json 一條、Steam 啟動選項又一條）：照第一條 armed，第二條只印 IGNORED
+$twice = (java -Xverify:all $agentJar $agentJar "-Dmdc.check.twice=1" -cp "$R\work\agentcheck;$R\work\projectzomboid.jar" AgentLoadCheck "$R\dist\manifest.txt" armed | Out-String)
+Assert-Ok "AgentLoadCheck（同一個 agent 給兩次：照第一條 armed）"
+Write-Host $twice
+if ($twice -notmatch '\[mdc-agent\] IGNORED:') { throw "同一個 agent 給兩次：應印 [mdc-agent] IGNORED" }
 # classpath 的資料夾裡有會蓋掉修補的 loose class（舊版 loose-class 安裝的殘留）：不啟用。
 # 資料夾排在 jar 後面：檢查只看檔案在不在，簽章 package 的 loose 檔真的被載入會 SecurityException
 $looseOwn = "$R\work\agentcheck\loose-own"

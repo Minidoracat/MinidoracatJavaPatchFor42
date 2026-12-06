@@ -23,6 +23,8 @@ import java.util.Set;
  *   <li>{@code -Dmdc.check.preload=1}（另帶排在後面的 PreloadAgent，不帶 class 名稱）：在本工具載入任何遊戲 class 之前，
  *       本包 premain 載入的遊戲 class 只能是錨點、helper 與 helper 的直接父型別，而且它們的父型別與介面都不是遊戲 class
  *       （排在後面的 agent，例如 PZ_Optimization，看到它要換的 class 已被載入就以原版執行）。</li>
+ *   <li>{@code -Dmdc.check.twice=1}（同一個 agent 帶兩條 {@code -javaagent}）：照第一條 armed；第二條只印 IGNORED（建置腳本
+ *       比對輸出）。官方的 agent 數不是 1，跳過 IntegrityReport。</li>
  * </ul>
  *
  * <p>用法：{@code java -Xverify:all -javaagent:<agent jar>[=modules=...] -cp <本工具>;<jar> AgentLoadCheck <manifest> armed|disarmed|restored|off}
@@ -182,7 +184,7 @@ public final class AgentLoadCheck {
             System.out.println("retransform " + patchedClasses.size() + " 個已換上的 class：觀測到每一個這次換上的都是修補版（SHA 相符）");
         }
 
-        if (expect.equals("armed") && !retransform && !preload) {   // retransform／preload 情境多帶一個測試 agent，agents 不是 1
+        if (expect.equals("armed") && !retransform && !preload && System.getProperty("mdc.check.twice") == null) {   // retransform／preload／twice 情境多帶一個 agent，agents 不是 1
             // 官方 IntegrityReport（只讀不改）：照 collectInBackground 的順序 locateJar → new → 讀結果
             Class<?> ir = Class.forName("zombie.core.IntegrityReport", false, app);
             Method locate = ir.getDeclaredMethod("locateJar");

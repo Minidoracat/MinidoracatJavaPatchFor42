@@ -50,6 +50,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * 同樣 {@code NOT APPLIED}；排在之後的是在修補版上再改，本 agent 看不到、不會印任何訊息。所以沒有 {@code NOT APPLIED}
  * 不代表沒有別的 agent 動過這些 class。本 agent 排在最前面時 premain 也最先跑，別的 agent 來不及在檢查之前載入要換的 class。
  *
+ * <p>同一個 agent 在啟動參數裡出現兩次（client 的 {@code ProjectZomboid64.json} 一條、Steam 啟動選項又一條）：只有第一條
+ * 算數，之後的 premain 印 {@code IGNORED} 就返回。JVM 以 system class loader 依名稱載入 Premain-Class，兩條就算指不同的
+ * jar 也都進這個 class；再跑一次 arm 會撞重複定義、把第一次的狀態寫成 disarmed，第一次的 transformer 卻還在。
+ *
  * <p>kill switch：{@code -Dmdc.agent=off|0}（下次開服生效）。
  *
  * <p>client 包的 agent jar 有多個模組（index 有 {@code module} 行；同一個 class 在三個 client-fixes 變體各有一份），
@@ -74,6 +78,13 @@ public final class MdcAgent {
     }
 
     public static void premain(String args, Instrumentation inst) {
+        if (!"not loaded".equals(state)) {
+            // JVM 在同一條執行緒依序呼叫每條 agent 選項的 premain；第一次的每條 return 路徑都已設好 state
+            say("IGNORED: this agent is in the JVM options more than once; the first one counts (" + state + ", modules="
+                    + selectedModules + ") and this one" + (args == null ? "" : " (" + args + ")")
+                    + " does nothing -- remove the duplicate -javaagent or -agentpath (on a client, look in the Steam launch options)");
+            return;
+        }
         try {
             arm(args, inst);
         } catch (Throwable t) {

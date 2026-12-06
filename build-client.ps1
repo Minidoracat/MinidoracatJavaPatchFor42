@@ -320,6 +320,10 @@ Invoke-AgentLoadCheck 'core,client-fixes-standard' @('core', 'client-fixes-stand
 # 參數錯：缺依賴（只選變體不選 core）、同一組選兩個變體——一律不啟用
 Invoke-AgentLoadCheck 'client-fixes-standard' @('core', 'client-fixes-standard') 'disarmed'
 Invoke-AgentLoadCheck 'core,client-fixes-standard,client-fixes-lowmem' @('core', 'client-fixes-standard') 'disarmed'
+# 同一個 agent 給兩次（client 的 json 一條、Steam 啟動選項又一條）：照第一條 armed，第二條只印 IGNORED（第二條故意選另一個變體）
+$twice = (Invoke-AgentLoadCheck 'core,client-fixes-standard' @('core', 'client-fixes-standard') 'armed' -JvmArgs @("-javaagent:$agentJar=modules=core,client-fixes-lowmem", '-Dmdc.check.twice=1') | Out-String)
+Write-Host $twice
+if ($twice -notmatch '\[mdc-agent\] IGNORED:' -or $twice -notmatch '(?m)modules=core,client-fixes-standard\s*$') { throw '同一個 agent 給兩次：應印 [mdc-agent] IGNORED，狀態照第一條' }
 
 # agent 載入器。遊戲啟動器（ProjectZomboid64.exe）自己載入 jvm.dll，不經 java.exe：JVM 為 -javaagent 載入 instrument.dll 時
 # 找不到同資料夾的 java.dll／jli.dll，JVM 起不來。上面的 AgentLoadCheck 都經 java.exe，測不到這件事；這裡用 launcher-probe
@@ -1148,9 +1152,10 @@ your computer, the installer asks whether to raise it: 8 GB on a PC with 32 GB o
 6 GB with 16 GB or more, 4 GB with 12 GB or more (the same values as the macOS version;
 only 8 GB was tested in the real game, on macOS). It is the game's own setting: removing the
 patches keeps it, and a Steam update or "Verify integrity of game files" puts 3 GB back
-(installing again asks again). Unlike on Windows, an -Xmx in the game's Steam launch options
-does not change the limit on Linux (the game treats it as an unknown game option); only
-ProjectZomboid64.json counts.
+(installing again asks again). In the game's Steam launch options, everything before a
+"--" goes to Java, so an -Xmx there (for example: -Xmx8g --) wins over ProjectZomboid64.json
+and over item 5 of the installer's menu. Without the "--", the game takes -Xmx as a game
+option it does not know and ignores it.
 To change the limit later (recommended value, your own value in MB, or back to the
 default 3 GB), run the installer and choose 5 in the main menu. It works with or
 without the patches installed and takes effect the next time the game starts.
@@ -1219,7 +1224,14 @@ Boundaries
   switched themselves off) are printed before the game opens console.txt, so look for them in
   the launcher's log, Zomboid/projectzomboid.sh.log. Zomboid/console.txt shows
   [MinidoracatPatches] ... compatible=true and one installed= line per module.
-- Never remove patches while the game is running; the installer refuses (code 4).
+- This package's -javaagent belongs in ProjectZomboid64.json only (the installer puts it
+  there). If the game's Steam launch options also have it (before "--", from an older manual
+  setup), remove it there. From 0.3.10 the second one is ignored and the launcher's log
+  says [mdc-agent] IGNORED; with 0.3.9 and older the main menu then showed CHECK FAILED
+  although the patches were active.
+- Never remove patches while the game is running; the installer refuses (code 4). Other
+  users' processes and a Project Zomboid running from another folder (a second copy, a
+  dedicated server) do not count.
 - Nothing is uploaded. Profiler captures stay in Zomboid/Lua/MinidoracatDevProfiler/captures/.
 "@
 $instructionsLinuxZh = @"
@@ -1273,7 +1285,8 @@ $fixListZh
 不夠時遊戲會變卡，嚴重時閃退（console 出現 OutOfMemoryError）。目前上限低於這台電腦的建議值時，安裝器會問要不要調高：
 記憶體 32 GB 以上建議 8 GB、16 GB 以上建議 6 GB、12 GB 以上建議 4 GB（和 macOS 版相同；只有 8 GB 實測過，而且是在 macOS 版）。
 這是遊戲本身的設定：移除修補時不會改回；Steam 更新或「驗證遊戲檔案的完整性」會回到 3 GB，到時再安裝一次會再問。
-和 Windows 不同，Linux 版在 Steam 啟動選項寫 -Xmx 不會改到上限（遊戲把它當成不認得的遊戲參數），只有 ProjectZomboid64.json 算數。
+Steam 啟動選項裡，「--」前面的參數會交給 Java：在那裡寫 -Xmx（例如 -Xmx8g --）會蓋過 ProjectZomboid64.json 和安裝器選單 5 設的值；
+沒寫「--」時，遊戲把 -Xmx 當成不認得的遊戲參數忽略。
 之後要改上限（建議值、自己輸入 MB 數，或恢復預設 3 GB），執行安裝器、在主選單選 5；有沒有裝修補都能改，下次開遊戲生效。
 
 【遊戲更新】
@@ -1320,7 +1333,9 @@ $modulesZh
   不換（印 [mdc-agent] NOT APPLIED）；別的 agent 在本包之後才改的，本包偵測不到。
 - [mdc-agent] ARMED＝修補已啟用；[mdc-agent] DISARMED（附原因）＝修補自己停用、照原版跑。這兩行在遊戲開 console.txt 之前就印出，
   要看啟動器的記錄 Zomboid/projectzomboid.sh.log。Zomboid/console.txt 會有 [MinidoracatPatches] … compatible=true，以及每個模組一行 installed=。
-- 遊戲執行中不得移除修補，安裝器會拒絕（代碼 4）。
+- 本包的 -javaagent 只要 ProjectZomboid64.json 那一條（安裝器會寫）。Steam 啟動選項裡如果也有（以前手動設定時寫在「--」前面的），請從那裡拿掉。
+  0.3.10 起第二條會被忽略，啟動器的記錄印 [mdc-agent] IGNORED；0.3.9 以前主選單會顯示 CHECK FAILED，但修補其實有生效。
+- 遊戲執行中不得移除修補，安裝器會拒絕（代碼 4）。別的使用者的行程、從另一個 Project Zomboid 資料夾執行的（另一份遊戲、專用伺服器）不算。
 
 資料僅保存本機：Zomboid/Lua/MinidoracatDevProfiler/captures/。
 本包不含自動 log 上傳、正式服監控或玩家回報收集。

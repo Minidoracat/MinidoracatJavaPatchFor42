@@ -34,7 +34,7 @@ interface Platform {
 
     void checkInstallGate(LaunchConfig config, boolean zh, String restoreHint) throws IOException;
 
-    boolean isGameProcess(String exe, String cmdline);
+    boolean isGameProcess(long pid, ProcessHandle.Info info);
 
     PatchInstaller.Fail writeFail(IOException e, boolean zh);
 
