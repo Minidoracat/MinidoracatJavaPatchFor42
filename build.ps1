@@ -163,9 +163,15 @@ $helperEntries = @(
     'zombie/mdc/TrailerAnimalDefer$Entry.class',
     'zombie/core/MdcBuildActionGuard.class',
     'zombie/mdc/SpriteUpdateGuard.class',
+    'zombie/mdc/SpriteUpdateGuard$Ctx.class',
     'zombie/mdc/ZombieReuseOwner.class',
     'zombie/network/packets/MdcLightSettingsGuard.class',
     'zombie/network/packets/MdcItemModDataGuard.class',
+    'zombie/network/packets/MdcItemStatsGuard.class',
+    'zombie/network/packets/MdcReadPagesGuard.class',
+    'zombie/network/packets/MdcClothingStateGuard.class',
+    'zombie/network/packets/MdcObjectModDataGuard.class',
+    'zombie/network/packets/MdcObjectModDataGuard$Rules.class',
     'zombie/network/packets/MdcWornItemGuard.class',
     'zombie/core/MdcTransactionExtraGuard.class',
     'zombie/mdc/PlayerLosFilter.class',
@@ -195,6 +201,7 @@ $helperEntries = @(
     'zombie/network/packets/vehicle/MdcUnseatedVehicleWatch$Episode.class',
     'zombie/network/packets/vehicle/MdcUnseatedVehicleWatch$Origin.class',
     'zombie/network/packets/vehicle/MdcUnseatedVehicleWatch$Request.class',
+    'zombie/mdc/SurfaceOffsetGuard.class',
     'zombie/mdc/PatchInfo.class'
 )
 $manifestLines = foreach ($entry in $helperEntries) {
@@ -806,7 +813,7 @@ Assert-Ok "IsoObjectAddDeferTest（off，原版負對照）"
 java -Xverify:all "-Dmdc.isoObjectRemoveDefer=0" "-Dmdc.isoObjectGate=0" -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.IsoObjectAddDeferTest on-removeoff
 Assert-Ok "IsoObjectAddDeferTest（on，W75 與 W73 off 時照常）"
 
-Write-Host "[9zs/10] 建造請求類別白名單（W76）與距離（W77）：真 BuildAction.parse＋真 wire，原版建造類別（含二層 derive）、雙門原點、8 格邊界、樓層差 1、管理員遠距照常建造；非建造全域、ISBuildingObject 本身、metatable 循環、不存在的 Type、9 格、樓層差 2、NaN 不呼叫建構子並記 log，原版 processServer 回 Reject；拒絕行帶建造物（wire 還原的 ObjectInfo）與 sprite（清洗、64 字截斷）；兩個開關各自 off 為原版負對照..."
+Write-Host "[9zs/10] 建造請求類別白名單（W76）與距離（W77）：真 BuildAction.parse＋真 wire，原版建造類別（含二層 derive）、雙門原點、8 格邊界、樓層差 1（含玩家 z 帶小數）、管理員遠距照常建造；ISBuildIsoEntity 多格物件原點超過 8 格但最近占用格在 8 格內（11／14 格、四面、照 getFace 轉向、擋路空格、邊界）照常建造；非建造全域、ISBuildingObject 本身、metatable 循環、不存在的 Type、9 格、樓層差 2、封包 z 帶負小數（取整或向零截斷那層超過 1.5）、NaN、最近占用格 8.5 格（含小數原點取整）、占用格在另一軸、不擋路空格、nSprite 不是 1–4 的 Double、子類或舊式建造帶同參數、取 face 或逐格例外（記 anomalies、不 fail-open、footprint=error）不呼叫建構子並記 log（footprint=），原版 processServer 回 Reject；拒絕行帶建造物（wire 還原的 ObjectInfo）與 sprite（清洗、64 字截斷）；兩個開關各自 off 為原版負對照..."
 java -Xverify:all -cp "$R\work\out;$R\dist\java;$TJ" zombie.core.MdcBuildActionGuardTest both
 Assert-Ok "MdcBuildActionGuardTest（兩個開關都開，出貨組態）"
 java -Xverify:all "-Dmdc.buildTypeCheck=off" -cp "$R\work\out;$R\dist\java;$TJ" zombie.core.MdcBuildActionGuardTest type-off
@@ -814,11 +821,17 @@ Assert-Ok "MdcBuildActionGuardTest（buildTypeCheck=off，W76 原版負對照）
 java -Xverify:all "-Dmdc.buildRangeCheck=off" -cp "$R\work\out;$R\dist\java;$TJ" zombie.core.MdcBuildActionGuardTest range-off
 Assert-Ok "MdcBuildActionGuardTest（buildRangeCheck=off，W77 原版負對照）"
 
-Write-Host "[9zt/10] UpdateItemSprite 距離（W79）：真 receiveUpdateItemSprite＋真 wire，玩家身旁、20 格邊界、樓層差 1、同機多人任一位在範圍內照原版取格子；21 格、遠處、樓層差 2、都不在範圍內、連線沒有玩家不取格子並記 log；off 原版負對照..."
+Write-Host "[9zt/10] UpdateItemSprite 伺服器端驗證（W79）：真 receiveUpdateItemSprite＋真 wire。距離：玩家身旁、20 格邊界、樓層差 1、同機多人任一位在範圍內照原版取格子；21 格、遠處、樓層差 2、都不在範圍內、連線沒有玩家不取格子並記 log。內容（原版 addBrokenTiles／addFenceTiles 餵小表）：圍籬表內轉換（含轉角拆分後的下一包、smashFence 設回第 0 階）放行並轉發一次、轉發內容是伺服器的結果，任意換圖、跨圍籬、沒有主圖、id 查不到、空名、數量不符、判斷出錯拒絕且不轉發，多出的附加圖剔除；封包不在緩衝區開頭、標頭讀不完時不留讀取器；observe 只記、checkoff 只剩距離、off 原版負對照；logthrow：日誌拋例外時判定照做、Error 照常外拋..."
 java -Xverify:all -cp "$R\work\out;$R\dist\java;$TJ" zombie.network.SpriteUpdateGuardTest on
 Assert-Ok "SpriteUpdateGuardTest（on，出貨組態）"
+java -Xverify:all "-Dmdc.spriteUpdateCheck=observe" -cp "$R\work\out;$R\dist\java;$TJ" zombie.network.SpriteUpdateGuardTest observe
+Assert-Ok "SpriteUpdateGuardTest（spriteUpdateCheck=observe）"
+java -Xverify:all "-Dmdc.spriteUpdateCheck=off" -cp "$R\work\out;$R\dist\java;$TJ" zombie.network.SpriteUpdateGuardTest checkoff
+Assert-Ok "SpriteUpdateGuardTest（spriteUpdateCheck=off，只剩距離）"
 java -Xverify:all "-Dmdc.spriteUpdateRange=off" -cp "$R\work\out;$R\dist\java;$TJ" zombie.network.SpriteUpdateGuardTest off
-Assert-Ok "SpriteUpdateGuardTest（off，原版負對照）"
+Assert-Ok "SpriteUpdateGuardTest（spriteUpdateRange=off，原版負對照）"
+java -Xverify:all -cp "$R\work\out;$R\dist\java;$TJ" zombie.network.SpriteUpdateGuardTest logthrow
+Assert-Ok "SpriteUpdateGuardTest（logthrow on，日誌拋例外時判定照做、Error 照常外拋）"
 
 Write-Host "[9zu/10] 回收的殭屍物件清掉上一輪的網路擁有者（W80）：真 reuseZombie＋helper 對照 jar 內原版（resetForReuse 換同形替身），帶擁有者進池 on 清成 null、原版與 off 照舊，原方法在清之前呼叫、例外原樣上拋、已在池裡照原版早退，心跳帶抑噪 #5 計數..."
 # on＝出貨組態；off＝不清擁有者（原版負對照，計數照常）。測試自驗 argv 與實際開關相符。
@@ -1114,6 +1127,88 @@ java -Xverify:all "-Dmdc.fluidDrySkip=off" -cp $dsCp zombie.entity.MdcFluidDrySk
 Assert-Ok "MdcFluidDrySkipTest（off，kill switch）"
 java -Xverify:all "-Dmdc.fluidDrySkip=on" -cp $dsCp zombie.entity.MdcFluidDrySkipTest logthrow
 Assert-Ok "MdcFluidDrySkipTest（logthrow，日誌拋例外不外拋、Error 外拋）"
+
+Write-Host "[9zzs/10] 物品數值同步驗證（W112）：真 processServer／parse 改道；自己身上的物品耐久、電量、液體只收變差（電池回寫的 usedDelta 經原版換算恰好是要留的值、液體變少只調量不換成分）、修理次數一律留伺服器的，別的容器一律留伺服器的值，食物欄位（名稱照原版）、溫度、潮濕留伺服器的、轉發不帶食物段，SyncItemFields 轉發的 uses 是伺服器的，EditItem 照原版；差 1 只計數；W102 同包照擋；observe 只記、off 與 jar 原版照收（負對照）、W102 關掉時這刀照擋；logthrow：日誌拋例外時保護照做、Error 照常外拋..."
+$isgCp = "$R\work\out;$R\dist\java;$TJ"
+java -Xverify:all -cp $isgCp zombie.network.packets.ItemStatsGuardTest on
+Assert-Ok "ItemStatsGuardTest（on，出貨組態）"
+java -Xverify:all "-Dmdc.itemStatsGuard=observe" -cp $isgCp zombie.network.packets.ItemStatsGuardTest observe
+Assert-Ok "ItemStatsGuardTest（observe，只記不改）"
+java -Xverify:all "-Dmdc.itemStatsGuard=off" -cp $isgCp zombie.network.packets.ItemStatsGuardTest off
+Assert-Ok "ItemStatsGuardTest（off，kill switch；W102 照擋）"
+java -Xverify:all "-Dmdc.itemModDataGuard=off" -cp $isgCp zombie.network.packets.ItemStatsGuardTest w102off
+Assert-Ok "ItemStatsGuardTest（w102off，W102 關掉時這刀照擋）"
+java -Xverify:all -cp "$R\work\out;$TJ" zombie.network.packets.ItemStatsGuardTest vanilla
+Assert-Ok "ItemStatsGuardTest（vanilla，jar 原版負對照）"
+java -Xverify:all -cp $isgCp zombie.network.packets.ItemStatsGuardTest logthrow
+Assert-Ok "ItemStatsGuardTest（logthrow on，日誌拋例外時保護照做、Error 照常外拋）"
+
+Write-Host "[9zzt/10] 物件資料同步驗證（W113）：三個封包真的 parse 與 processServer；enforce 下保留鍵被改、少帶、多帶、巢狀一層、父鍵不見或不是表、清空路徑、資料不完整時伺服器那張表的保留鍵都是原值、其他鍵照封包，內容相同不記且放回原表物件，metatable 共用的父表不動；別人的玩家整包不套用、自己的玩家與動物只守保留鍵；判斷失敗與比對失敗整包不套用；沒套用的包不轉發；有管理選單權限的連線照原版、其他身分照守；三種 log 額度；observe（含不帶旗標的預設）只記不改；off 與 jar 原版整份照收（負對照）；追加保留鍵、寫錯的條目略過；logthrow：日誌拋例外時保護照做..."
+$omCp = "$R\work\out;$R\dist\java;$TJ"
+java -Xverify:all "-Dmdc.objectModDataGuard=enforce" -cp $omCp zombie.network.packets.ObjectModDataGuardTest enforce
+Assert-Ok "ObjectModDataGuardTest（enforce）"
+java -Xverify:all "-Dmdc.objectModDataGuard=observe" -cp $omCp zombie.network.packets.ObjectModDataGuardTest observe
+Assert-Ok "ObjectModDataGuardTest（observe）"
+java -Xverify:all -cp $omCp zombie.network.packets.ObjectModDataGuardTest observe
+Assert-Ok "ObjectModDataGuardTest（不帶旗標＝observe，出貨組態）"
+java -Xverify:all "-Dmdc.objectModDataGuard=off" -cp $omCp zombie.network.packets.ObjectModDataGuardTest off
+Assert-Ok "ObjectModDataGuardTest（off，kill switch）"
+java -Xverify:all -cp "$R\work\out;$TJ" zombie.network.packets.ObjectModDataGuardTest vanilla
+Assert-Ok "ObjectModDataGuardTest（vanilla，jar 原版負對照）"
+java -Xverify:all "-Dmdc.objectModDataGuard=enforce" "-Dmdc.objectModDataExtraKeys=Alpha, nest.Beta*, whole.*, *, nest., .foo, a.b.c" -cp $omCp zombie.network.packets.ObjectModDataGuardTest extra
+Assert-Ok "ObjectModDataGuardTest（extra，追加保留鍵與寫錯的條目）"
+java -Xverify:all "-Dmdc.objectModDataGuard=enforce" -cp $omCp zombie.network.packets.ObjectModDataGuardTest logthrow
+Assert-Ok "ObjectModDataGuardTest（logthrow enforce，日誌拋例外時保護照做）"
+
+Write-Host "[9zzu/10] 書本已讀頁數同步驗證（W114）：真 processServer 與 setAlreadyReadPagesForCharacter 改道；送出者身上的書物品頁數只收不高於伺服器的值、別的容器一律留伺服器的；角色紀錄只收送出者自己的玩家且不高於伺服器紀錄的值（封包原值判）、別的角色不寫、沒有紀錄的不新增高值；負數留伺服器的；差 1 與只有角色被拒只計數；EditItem 照原版、被拒一包後不殘留；W102、W112 同包照生效；helper 例外時角色不寫、物品留伺服器的；observe 只記、off 與 jar 原版照收（負對照）、W112 或 W102 關掉時這刀照擋；logthrow：日誌拋例外時保護照做、Error 照常外拋..."
+$rpCp = "$R\work\out;$R\dist\java;$TJ"
+java -Xverify:all -cp $rpCp zombie.network.packets.ReadPagesGuardTest on
+Assert-Ok "ReadPagesGuardTest（on，出貨組態）"
+java -Xverify:all "-Dmdc.readPagesGuard=observe" -cp $rpCp zombie.network.packets.ReadPagesGuardTest observe
+Assert-Ok "ReadPagesGuardTest（observe，只記不改）"
+java -Xverify:all "-Dmdc.readPagesGuard=off" -cp $rpCp zombie.network.packets.ReadPagesGuardTest off
+Assert-Ok "ReadPagesGuardTest（off，kill switch）"
+java -Xverify:all "-Dmdc.itemStatsGuard=off" -cp $rpCp zombie.network.packets.ReadPagesGuardTest w112off
+Assert-Ok "ReadPagesGuardTest（w112off，W112 關掉時這刀照擋）"
+java -Xverify:all "-Dmdc.itemModDataGuard=off" -cp $rpCp zombie.network.packets.ReadPagesGuardTest w102off
+Assert-Ok "ReadPagesGuardTest（w102off，W102 關掉時這刀照擋）"
+java -Xverify:all -cp "$R\work\out;$TJ" zombie.network.packets.ReadPagesGuardTest vanilla
+Assert-Ok "ReadPagesGuardTest（vanilla，jar 原版負對照）"
+java -Xverify:all -cp $rpCp zombie.network.packets.ReadPagesGuardTest logthrow
+Assert-Ok "ReadPagesGuardTest（logthrow on，日誌拋例外時保護照做、Error 照常外拋）"
+
+Write-Host "[9zzv/10] 衣物狀態同步驗證（W115）：SyncClothing／SyncVisuals 走真實 ByteBufferWriter／Reader、parse 與 processServer，SyncItemFields 直接設欄位後跑 processServer 再以 write 與 readItemVisual／readPatches 解回驗轉發內容並從序列化位元組驗轉發總量；封包一致不變不記且補丁物件是同一個；補丁與補丁外觀一律留伺服器值（超出範圍的補丁參數不拋例外、少帶、p.patches==null 與沒帶外觀段仍留）；送出者身上破洞只收無補丁部位的新增（少 1 只計 quiet、少 2 印行）、血髒只收增加（SyncVisuals 連續 +1/255 單步重算總量、SyncItemFields 不動總量、降 ≤ 0.05 只計 quiet、差 1/255 不記）、SyncVisuals 尾端耐久一律留伺服器值、背包等非 Clothing 穿戴物照原版；地上轉發容器（含轉發計數）帶伺服器補丁／外觀拷貝／總血髒、伺服器衣物沒外觀時照轉發但不附外觀、同一個封包物件重用時不殘留不轉發標記、不轉發容器（玩家身上與木箱）維持容器與伺服器值且 p.patches==null；SyncVisuals 數量不符（isConsistent==false 不進 processServer）與讀第二件截斷時 Clothing 零寫入（配原版對照）、不殘留；EditItem 照原版、同連線第二個玩家與查不到連線當作不豁免、跨連線記 anomaly；helper 例外留伺服器值、清 p.patches／p.itemVisual 且例外那一包不轉發；W102、W112、W114 與鞋子耐久降低同包生效；observe（含 cond= 與交回原版前先寫 logged 行）、長備註截斷「…」、off 與 jar 原版照收（負對照）；限流與 suppressed／quiet 計數；logthrow：日誌拋例外時保護照做、Error 照常外拋..."
+$csgCp = "$R\work\out;$R\dist\java;$TJ"
+java -Xverify:all -cp $csgCp zombie.network.packets.ClothingStateGuardTest on
+Assert-Ok "ClothingStateGuardTest（on，出貨組態）"
+java -Xverify:all "-Dmdc.clothingStateGuard=observe" -cp $csgCp zombie.network.packets.ClothingStateGuardTest observe
+Assert-Ok "ClothingStateGuardTest（observe，只記不改）"
+java -Xverify:all "-Dmdc.clothingStateGuard=off" -cp $csgCp zombie.network.packets.ClothingStateGuardTest off
+Assert-Ok "ClothingStateGuardTest（off，kill switch）"
+java -Xverify:all "-Dmdc.itemStatsGuard=off" -cp $csgCp zombie.network.packets.ClothingStateGuardTest w112off
+Assert-Ok "ClothingStateGuardTest（w112off，W112 關掉時這刀照擋）"
+java -Xverify:all "-Dmdc.itemModDataGuard=off" -cp $csgCp zombie.network.packets.ClothingStateGuardTest w102off
+Assert-Ok "ClothingStateGuardTest（w102off，W102 關掉時這刀照擋）"
+java -Xverify:all -cp "$R\work\out;$TJ" zombie.network.packets.ClothingStateGuardTest vanilla
+Assert-Ok "ClothingStateGuardTest（vanilla，jar 原版負對照）"
+java -Xverify:all -cp $csgCp zombie.network.packets.ClothingStateGuardTest logthrow
+Assert-Ok "ClothingStateGuardTest（logthrow on，日誌拋例外時保護照做、Error 照常外拋）"
+
+Write-Host "[9zzw/10] 同一格超過 8 種檯面高度驗證（W116）：真 fixPlacedItemRenderOffsets；1 種、8 種、0 物件、只有地上物品、extendedPlacement、高度不是由低到高與參考實作逐位相同；9 種與 13 種 on 不丟例外且結果等於陣列無上限的參考實作、越界次數照實計，緩衝長大後再跑 8 種不誤報；console 的 W116 行內容正確，前 20 次逐筆、之後每 100 次一行；連續 25 次走限頻分支；隨機 2000 格逐位比對；兩條執行緒交錯 on 各用各的緩衝；off（kill switch）與 jar 原版丟 Index 8 越界、物品高度不動、共用陣列被另一格蓋掉、不記 W116 行（負對照）；日誌串流丟 RuntimeException 時照常跑完、丟 OutOfMemoryError 時照常外拋（logthrow）；三種模式 8 種以內的 surface-digest 相同..."
+$sogDigests = @{}
+foreach ($run in @(@('on', @(), "$R\work\out;$R\dist\java;$TJ"), @('off', @('-Dmdc.surfaceOffsetGuard=off'), "$R\work\out;$R\dist\java;$TJ"), @('vanilla', @(), "$R\work\out;$TJ"), @('logthrow', @(), "$R\work\out;$R\dist\java;$TJ"))) {
+    $jvmArgs = @($run[1])
+    # 原版負對照比對越界訊息；不關 fast throw 的話 C2 編譯後丟沒有訊息的預配例外
+    $runOutput = java -Xverify:all -XX:-OmitStackTraceInFastThrow @jvmArgs -cp $run[2] zombie.mdc.SurfaceOffsetGuardTest $run[0]
+    $code = $LASTEXITCODE
+    $runOutput | ForEach-Object { Write-Host $_ }
+    if ($code -ne 0) { throw "SurfaceOffsetGuardTest $($run[0]) 失敗 (exit=$code)" }
+    $sogDigests[$run[0]] = @($runOutput | Where-Object { $_ -like 'surface-digest=*' })
+}
+if ($sogDigests['on'].Count -ne 1 -or $sogDigests['on'][0] -ne $sogDigests['off'][0] -or $sogDigests['on'][0] -ne $sogDigests['vanilla'][0]) {
+    throw "W116 surface-digest on／off／vanilla 不一致：$($sogDigests['on']) / $($sogDigests['off']) / $($sogDigests['vanilla'])"
+}
+Write-Host "  W116 on／off／vanilla surface-digest 相同"
 
 Write-Host "[10/10] entity removal 尺度 benchmark（時間只報告，不設機器相依閾值）..."
 java -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.FastIdentityArrayRemovalBenchmark

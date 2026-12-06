@@ -402,7 +402,7 @@ delegate fatal 均不進 sink/sink nonfatal 不改結果/sink fatal precedence),
 (本次連續超標已持續毫秒數)才是持續停擺的證據;patchedStallSamples>0＝4GB
 天花板也被地板追上(重開遊戲歸零,並回饋根治版優先度)。
 
-**與 server 部署完全隔離**：`build-client.ps1` 輸出 `work/out-client-modular`、`dist-client-modular/pkg` 與 `output/MinidoracatClientPatches-42.22.2-0.3.9.zip`（42.21.0 時為 `-42.21.0-0.2.11`），不寫入 server manifest。**0.3.0 起改用 Java agent 載入**（42.22 起官方 jar 簽章，見文件開頭）：包裡是一個 `MinidoracatClientPatches.jar`（`AgentJarBuilder --modules` 建置，每個模組一組手術後的 class 與 helper）和一個 agent 載入器 `mdc-agent-loader.dll`，安裝器把兩個檔放進 `.mdc-patches/`，並在 `ProjectZomboid64.json` 頂層 `vmArgs` 最前面加一條 `-agentpath:.mdc-patches/mdc-agent-loader.dll=.mdc-patches/MinidoracatClientPatches.jar=modules=<模組>`；官方 jar 與 classpath 都不動。相對路徑可用，因為原版 json 的 `-Djava.library.path=win64/;.` 本身就以遊戲資料夾為工作目錄。不能直接寫 `-javaagent`：遊戲啟動器 `ProjectZomboid64.exe` 自己載入 `jvm.dll`，JVM 為 `-javaagent` 載入 `jre64\bin\instrument.dll` 時找不到同資料夾的 `java.dll`／`jli.dll`，遊戲起不來（`Could not find agent library instrument on the library path, with error: Can't find dependent libraries`，9950X3D 實機與本機重現）；經 `java.exe` 啟動沒有這個問題，所以 `AgentLoadCheck` 測不到。載入器（`patcher/agent-loader/mdc-agent-loader.c`，只連 `kernel32`）先以完整路徑載入那兩個 DLL，再把 `Agent_OnLoad` 原樣轉給 `instrument.dll`；`build-client.ps1` 用 `launcher-probe` 照啟動器的方式建 JVM（不經 `java.exe`、`PATH` 只留 Windows 自己的資料夾），釘住「`-javaagent` 起不來（原版前提）、經載入器則 `ARMED`」，另釘兩件事：agent jar 不存在時由 `instrument.dll` 報錯、JVM 不啟動；啟動參數少了 `=<agent jar>` 時載入器印 `DISARMED`、照原版開（JVM 這時交來的參數是 NULL，`instrument.dll` 不檢查就讀）。Linux 沒有這個問題（`libinstrument.so` 的 RPATH 是 `$ORIGIN`，正式服以同樣方式建 JVM 實測載入得了），伺服器照用 `-javaagent`。已知限制：`-agentpath:` 寫的是相對路徑，Windows 照 DLL 搜尋順序找它（先找 `ProjectZomboid64.exe` 所在的遊戲資料夾）；遊戲資料夾裡的載入器不見時，會繼續到 `System32`、`Windows`、工作目錄與 `PATH` 各資料夾底下找同一個相對路徑（實測）。要利用這點得先能寫入那些資料夾；維持相對路徑是因為搬動遊戲資料夾後不必重裝。`Install-Patches.bat` 選裝 `core`、`profiler`、`client-fixes-standard`／`client-fixes-lowmem`／`client-fixes-compat`（後三者互斥），驗 jar／agent jar／載入器的 SHA 後才寫入；`Uninstall-Patches.bat` 可只卸載所選模組（改寫那一條參數），全部卸載時拿掉參數與那兩個檔。json 只改自己那一條：只替換頂層 `vmArgs` 陣列的文字範圍、寫完重新解析驗證，其他字元、BOM 與換行原樣保留，卸載後逐位元組回到安裝前（唯一例外是玩家同意調高的 `-Xmx`，見下面「Windows 記憶體上限」）；重複的自家參數收成一條（直接以 `-javaagent:` 指向本包 jar 的寫法也算），其他 Java agent 不動、只列出來。交易先寫後刪，中斷可依 state 備份復原，不會留下 json 指向已刪除檔案的狀態：agent jar 或載入器不在時 JVM 直接起不來（jar 不在是 `Error opening zip file or JAR manifest missing`，遊戲 JRE Zulu 25 實測）。Steam 更新或驗證會把 json 換回原版，此時 status 回報「已安裝但沒有啟用」；遊戲更新換了 jar 時 agent 比對 SHA 不符就 DISARMED、照原版執行，所以 0.3.0 起不必搶在更新前卸載。`ProjectZomboid64.bat`／`ShowConsole.bat` 直接呼叫 `jre64\bin\java.exe`、不讀 json，用它們啟動時修補不會載入。從 0.2.x（state `schemaVersion` 1、loose class）升級時，同一筆交易刪掉舊的 loose class（逐檔 SHA 相符才刪，否則 exit 8），42.22 起留著它們本身就會 `SecurityException`；0.2.x 安裝只能整組卸載。舊版 TexPipeline v3.0 包（42.20.3／42.20.4 兩版建置，`deploy-client/legacy-packages.json`）只看整組檔案指紋、不看目前的 jar：殘留時安裝會在同一筆交易移除，卸載會整組移除（0.2.4 起）；認不出的殘檔仍拒碰，須先用舊包 `uninstall.bat`。不可在 JVM 執行中安裝或卸載。所有二進位產物只供合法持有遊戲者本機驗證，不入庫、不散布。
+**與 server 部署完全隔離**：`build-client.ps1` 輸出 `work/out-client-modular`、`dist-client-modular/pkg` 與 `output/MinidoracatClientPatches-42.22.2-0.3.10.zip`（42.21.0 時為 `-42.21.0-0.2.11`），不寫入 server manifest。**0.3.0 起改用 Java agent 載入**（42.22 起官方 jar 簽章，見文件開頭）：包裡是一個 `MinidoracatClientPatches.jar`（`AgentJarBuilder --modules` 建置，每個模組一組手術後的 class 與 helper）和一個 agent 載入器 `mdc-agent-loader.dll`，安裝器把兩個檔放進 `.mdc-patches/`，並在 `ProjectZomboid64.json` 頂層 `vmArgs` 最前面加一條 `-agentpath:.mdc-patches/mdc-agent-loader.dll=.mdc-patches/MinidoracatClientPatches.jar=modules=<模組>`；官方 jar 與 classpath 都不動。相對路徑可用，因為原版 json 的 `-Djava.library.path=win64/;.` 本身就以遊戲資料夾為工作目錄。不能直接寫 `-javaagent`：遊戲啟動器 `ProjectZomboid64.exe` 自己載入 `jvm.dll`，JVM 為 `-javaagent` 載入 `jre64\bin\instrument.dll` 時找不到同資料夾的 `java.dll`／`jli.dll`，遊戲起不來（`Could not find agent library instrument on the library path, with error: Can't find dependent libraries`，9950X3D 實機與本機重現）；經 `java.exe` 啟動沒有這個問題，所以 `AgentLoadCheck` 測不到。載入器（`patcher/agent-loader/mdc-agent-loader.c`，只連 `kernel32`）先以完整路徑載入那兩個 DLL，再把 `Agent_OnLoad` 原樣轉給 `instrument.dll`；`build-client.ps1` 用 `launcher-probe` 照啟動器的方式建 JVM（不經 `java.exe`、`PATH` 只留 Windows 自己的資料夾），釘住「`-javaagent` 起不來（原版前提）、經載入器則 `ARMED`」，另釘兩件事：agent jar 不存在時由 `instrument.dll` 報錯、JVM 不啟動；啟動參數少了 `=<agent jar>` 時載入器印 `DISARMED`、照原版開（JVM 這時交來的參數是 NULL，`instrument.dll` 不檢查就讀）。Linux 沒有這個問題（`libinstrument.so` 的 RPATH 是 `$ORIGIN`，正式服以同樣方式建 JVM 實測載入得了），伺服器照用 `-javaagent`。已知限制：`-agentpath:` 寫的是相對路徑，Windows 照 DLL 搜尋順序找它（先找 `ProjectZomboid64.exe` 所在的遊戲資料夾）；遊戲資料夾裡的載入器不見時，會繼續到 `System32`、`Windows`、工作目錄與 `PATH` 各資料夾底下找同一個相對路徑（實測）。要利用這點得先能寫入那些資料夾；維持相對路徑是因為搬動遊戲資料夾後不必重裝。`Install-Patches.bat` 選裝 `core`、`profiler`、`client-fixes-standard`／`client-fixes-lowmem`／`client-fixes-compat`（後三者互斥），驗 jar／agent jar／載入器的 SHA 後才寫入；`Uninstall-Patches.bat` 可只卸載所選模組（改寫那一條參數），全部卸載時拿掉參數與那兩個檔。json 只改自己那一條：只替換頂層 `vmArgs` 陣列的文字範圍、寫完重新解析驗證，其他字元、BOM 與換行原樣保留，卸載後逐位元組回到安裝前（唯一例外是玩家同意調高的 `-Xmx`，見下面「Windows 記憶體上限」）；重複的自家參數收成一條（直接以 `-javaagent:` 指向本包 jar 的寫法也算），其他 Java agent 不動、只列出來。交易先寫後刪，中斷可依 state 備份復原，不會留下 json 指向已刪除檔案的狀態：agent jar 或載入器不在時 JVM 直接起不來（jar 不在是 `Error opening zip file or JAR manifest missing`，遊戲 JRE Zulu 25 實測）。Steam 更新或驗證會把 json 換回原版，此時 status 回報「已安裝但沒有啟用」；遊戲更新換了 jar 時 agent 比對 SHA 不符就 DISARMED、照原版執行，所以 0.3.0 起不必搶在更新前卸載。`ProjectZomboid64.bat`／`ShowConsole.bat` 直接呼叫 `jre64\bin\java.exe`、不讀 json，用它們啟動時修補不會載入。從 0.2.x（state `schemaVersion` 1、loose class）升級時，同一筆交易刪掉舊的 loose class（逐檔 SHA 相符才刪，否則 exit 8），42.22 起留著它們本身就會 `SecurityException`；0.2.x 安裝只能整組卸載。舊版 TexPipeline v3.0 包（42.20.3／42.20.4 兩版建置，`deploy-client/legacy-packages.json`）只看整組檔案指紋、不看目前的 jar：殘留時安裝會在同一筆交易移除，卸載會整組移除（0.2.4 起）；認不出的殘檔仍拒碰，須先用舊包 `uninstall.bat`。不可在 JVM 執行中安裝或卸載。所有二進位產物只供合法持有遊戲者本機驗證，不入庫、不散布。
 
 **Windows 記憶體上限（0.3.4 起）**：原版 `ProjectZomboid64.json` 和 Mac 的 `Info.plist` 一樣是 `-Xmx3072m` 加 ZGC，Windows 安裝器照 Mac 的規則與同一張建議值表（32 GB 以上 8192 MB、16 GB 以上 6144、12 GB 以上 4096，`Get-RecommendedMb` 與 `PatchInstaller.recommendedMb` 要一起改）。啟動器把參數排成「頂層 `vmArgs`、命令列、`windows` 區段」，JVM 取最後一條 `-Xmx`／`-XX:MaxHeapSize`（實測命令列的 `-Xmx8g` 蓋過 json 的 `-Xmx32072m`），所以整份 json（含 `windows` 區段）剛好一條、在頂層、格式是 `-Xmx<1–7 位數>[mM]` 或 `-Xmx<1–5 位數>[gG]` 才認得；認不得時互動不問、照常安裝。互動安裝在衝突與變造檢查之後、「已是目標狀態」判斷之前，目前值低於建議值才問（Enter 或 `Y` 調高），選單與 `-Action install` 都走這裡；新值在同一筆寫入裡換掉那一個元素（`New-LauncherBytes` 第三個參數），驗證照舊比對「只有 `vmArgs` 變成預期值」。`-MemoryMb N`（至少 3072，否則 code 2）不詢問直接套用；找不到可改的 `-Xmx`，或有 `-Xms`／`-XX:InitialHeapSize`／`-XX:MinHeapSize` 不是「認得的 `-Xms` 且不大於目標」時 code 7、什麼都不寫（實測 `-Xms4096m -Xmx3072m` JVM 起不來）。移除時不改回，完成訊息說明怎麼回到 3072；status 顯示目前上限。Windows 的依據是 2026-10-08 連正式服 MOD 組的觀測（回收後低點 2.55–2.9 GB，上限 12 GB 時高點 5.0–6.2 GB），不是閃退實例，所以詢問文案寫「可能不夠用」；Windows 實機只驗到 json 的值生效（console `max: 8192 Mb`），三檔建議值只有 8192 在 macOS 版進過遊戲。已知限制：Steam 啟動選項裡自己寫的 `-Xmx` 會蓋過 json（文件註記，不偵測）。安裝器測試 71–80 涵蓋三種記憶體大小的詢問、已裝後只改記憶體、不該問的情況、六種認不得的寫法、`-MemoryMb`、英文介面、BOM／CRLF 與其他 agent 下卸載只差 `-Xmx`、選單路徑、沒有安裝紀錄時的移除說明；測試用環境變數 `MDC_PATCHES_TEST_RAM_GB` 固定實體記憶體大小。
 
@@ -418,7 +418,7 @@ delegate fatal 均不進 sink/sink nonfatal 不改結果/sink fatal precedence),
 
 **Linux 一行指令（client 包 0.3.9 起）**：Linux 原生 Steam 客戶端的啟動器讀遊戲資料夾（`…/ProjectZomboid/projectzomboid`）的 `ProjectZomboid64.json`，`-javaagent` 直接可用（PR #2 的手動安裝步驟以 0.3.8 在 x86-64 Linux 實測）。同一次建置另出 `MinidoracatClientPatches-<遊戲>-<包>-Linux.tar.gz`（精簡安裝的發行版不一定有 `unzip`）與 `install-linux.sh`，後者由 `deploy-client/linux/install-online.sh` 填入版本、檔名與 SHA-256 產生（沒有 `curl` 才用 `wget`，沒有 `sha256sum` 才用 `shasum -a 256`）。包裡的啟動腳本 `deploy-client/linux/Install-Patches.sh` 依序從 `PZ_DIR`、各 Steam 根（含 Flatpak、Snap）與它們 `libraryfolders.vdf` 列的資料庫找遊戲，找不到再請玩家貼路徑；只找到 Windows（Proton）版、以 root 執行、遊戲自帶的 `jre64/bin/java` 跑不動時都拒絕，否則用那個 JRE 帶 `--game-dir` 跑和 Mac 包同一顆 `mdc-installer.jar`。安裝器由參數決定平台（`--app` 是 Mac、`--game-dir` 是 Linux，不看 `os.name`）。`LauncherJson` 只插入或移除自家那一條、玩家同意時改 `-Xmx`，其他位元組原樣保留，寫回前重新解析驗證；巢狀區段的 `vmArgs` 只讀不改。Linux 的安裝前提看 json 的 `classpath`（`projectzomboid.jar` 前面只允許 `.`），不看遊戲資料夾裡有沒有其他 jar。行程檢查（0.3.10 起）不管別的使用者的行程：執行檔在遊戲資料夾底下的一律算；檔名是 `ProjectZomboid64` 或命令列帶遊戲主類別、但執行檔在別處的，再看它的工作目錄（直接走 `/proc/<pid>/cwd`，比的是檔案本身，不是路徑字串）：那裡有 `projectzomboid.jar`（專用伺服器是 `java/projectzomboid.jar`）而且不是這份遊戲的那一顆，就當成另一份安裝略過；讀不到、沒有 jar 或同一顆照擋。0.3.9 不分使用者與資料夾，另外跑專用伺服器或第二份遊戲時會被擋（PR #2 回報）。啟動器把命令列 `--` 之前的參數接在 json 的 `vmArgs` 後面交給 JVM、其餘交給遊戲：Steam 啟動選項的 `-Xmx… --` 會蓋過 json（JVM 取最後一條），同一個 agent 也可能因此被指定兩次（見文件開頭的「同一個 agent 給兩次」）。
 
-**和其他替換遊戲 class 的 MOD 並存（client 包 0.2.10 起；0.3.0 改為 agent）**：PZ_Optimization（Workshop 3805285544）也替換 `AnimationPlayer`、`ImageData`、`TextureID`、`TextureIDAssetManager`、`WorldStreamer`、`IsoChunk`、`RoomDef`、`FBORenderCutaways`（2026-10-29 本機訂閱的版本另換 `FBORenderCell`），同一個 class 只能載入一份。第三個互斥變體 `client-fixes-compat`（`PatchConfig.clientCompat()`，Patcher／LoadCheck／SmokeCheck 的 mode 是 `client-compat`）只含 BaseVehicle、VehiclePacket、VirtualVehicle 三個 class 的手術（W54、W61–W63、W65、W108；自建房間 XL 樹已在 42.22.2 退役，見 [§2bl](#2bl)），ClassPatch 直接取自 `client(false)`，手術與完整版逐位相同；貼圖、串流、W55、W57、W84 不在內，W68 要鎖住全部呼叫點，所以 IsoBuilding、DataRoot、MetaGridPacket 也不裝。agent 只換從官方 jar 載入的 class：遊戲資料夾裡別人的 class 家族檔案（`X.class` 或 `X$*.class`）蓋掉本包要修補的 class 時，那個 class 的手術不會生效，安裝器以 code 7 拒絕；完整版衝突、相容版不衝突時，互動選單建議相容版，code 7 訊息也指向它，並要求玩家不要只刪列出的檔案。[issue #1](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/1) 的玩家只刪了外層 class，留下的 PZ_Optimization `AnimationPlayer$L_*` 把暫存欄位改成每個實例一份，原版與本包的 `AnimationPlayer` 仍用 `getstatic` 讀，第一次更新角色動畫就丟 `IncompatibleClassChangeError`，主執行緒結束、遊戲直接關閉。其他落在官方 jar package 裡的外來 loose class 只警告：42.22 起它們本身就會 `SecurityException`（Zulu 25 實測）。`ProjectZomboid64.json` 的 classpath 只准 `.` 排在 `projectzomboid.jar` 前面：PZ_Optimization 的 AOT 快取（預設開）把 classpath 換成 `pzopt/aot/pzopt.jar` 並把 loose class 打包進去，安裝會拒絕並說明怎麼關；卸載只要 `vmArgs` 可編輯就照常拿掉自己那一條。`MdcPatchRuntime` 只認 state `schemaVersion` 2：agent jar 路徑與 SHA、helper 所在的 jar、已安裝模組集合要和 `MdcAgent.status()` 回報的 `modules=` 相同，任一不符就 `compatible=false`。
+**和其他替換遊戲 class 的 MOD 並存（client 包 0.2.10 起；0.3.0 改為 agent）**：PZ_Optimization（Workshop 3805285544）也替換 `AnimationPlayer`、`ImageData`、`TextureID`、`TextureIDAssetManager`、`WorldStreamer`、`IsoChunk`、`RoomDef`、`FBORenderCutaways`（2026-10-29 本機訂閱的版本另換 `FBORenderCell`；2026-12-06 讀 GitHub 上的 42.22.2 版另有 `IsoGridSquare`），同一個 class 只能載入一份。第三個互斥變體 `client-fixes-compat`（`PatchConfig.clientCompat()`，Patcher／LoadCheck／SmokeCheck 的 mode 是 `client-compat`）只含 BaseVehicle、VehiclePacket、VirtualVehicle、SymbolsRenderData、WorldMapBaseSymbol 五個 class 的手術（W54、W61–W63、W65、W108、W117；自建房間 XL 樹已在 42.22.2 退役，見 [§2bl](#2bl)），ClassPatch 直接取自 `client(false)`，手術與完整版逐位相同；貼圖、串流、W55、W57、W84、W100、W101、W116 不在內，W68 要鎖住全部呼叫點，所以 IsoBuilding、DataRoot、MetaGridPacket 也不裝。agent 只換從官方 jar 載入的 class：遊戲資料夾裡別人的 class 家族檔案（`X.class` 或 `X$*.class`）蓋掉本包要修補的 class 時，那個 class 的手術不會生效，安裝器以 code 7 拒絕；完整版衝突、相容版不衝突時，互動選單建議相容版，code 7 訊息也指向它，並要求玩家不要只刪列出的檔案。[issue #1](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/1) 的玩家只刪了外層 class，留下的 PZ_Optimization `AnimationPlayer$L_*` 把暫存欄位改成每個實例一份，原版與本包的 `AnimationPlayer` 仍用 `getstatic` 讀，第一次更新角色動畫就丟 `IncompatibleClassChangeError`，主執行緒結束、遊戲直接關閉。其他落在官方 jar package 裡的外來 loose class 只警告：42.22 起它們本身就會 `SecurityException`（Zulu 25 實測）。`ProjectZomboid64.json` 的 classpath 只准 `.` 排在 `projectzomboid.jar` 前面：PZ_Optimization 的 AOT 快取（預設開）把 classpath 換成 `pzopt/aot/pzopt.jar` 並把 loose class 打包進去，安裝會拒絕並說明怎麼關；卸載只要 `vmArgs` 可編輯就照常拿掉自己那一條。`MdcPatchRuntime` 只認 state `schemaVersion` 2：agent jar 路徑與 SHA、helper 所在的 jar、已安裝模組集合要和 `MdcAgent.status()` 回報的 `modules=` 相同，任一不符就 `compatible=false`。
 
 **PZ_Optimization 的 agent 形態（client 包 0.3.8 起）**：42.22 起 PZ_Optimization 改成 Java agent（`-javaagent:pzopt/agent/pzopt-agent.jar`，換掉 `pzopt/overrides/` 底下的 class，不再放 loose class），它的安裝器同樣把自己排在 `vmArgs` 最前面，兩邊都得支援兩種順序。安裝器（Windows `Get-PzoptOverlaps`、Mac `pzoptOverrides()`）在 `pzopt/agent/pzopt-agent.jar` 存在時，把 `pzopt/overrides/` 裡外層名稱落在要裝的模組 `patchedClasses` 的 class 當成衝突（code 7，選單與 quick 改推相容版，profiler 也會撞到 `LuaCaller`）；agent jar 不在（卸載殘留）就不算；status 對已裝的模組做同一個比對，重疊就警告。不看 `-Dpzopt.*`：那是記憶體標記，舊形態也有。在 Java 載入層實測（遊戲 JRE、PZ_Optimization revision 3d39148846、42.22.2 jar）：相容版兩種順序兩邊都啟用；標準版排第一時本包 ARMED，但 PZ_Optimization 也換的 10 個 class 都印 `NOT APPLIED`（`mismatched=10`，其中 `FBORenderCell`、`FBORenderCutaways` 在它的 premain 就載入），W68 只剩半套（`IsoChunk.getRoom` 不經 `MetaGridLock`），所以安裝器擋這個組合；PZ_Optimization 排第一時本包 `DISARMED`（`FBORenderCutaways` 已被載入）。0.3.7 不論變體，排在前面都讓 PZ_Optimization 整個以原版執行，見上面「和別的 Java agent 並存」。
 
@@ -2388,7 +2388,7 @@ null（`nullTint` 路徑才有 `describeItem(visual)`）。補一刀 ctor 頭部
 
 **(b)／W20-2 退役（42.22.2 原版已修）**：`SyncClothingPacket$ItemDescription.<init>(WornItem)` 改成只呼叫一次 `getItem().getVisual()` 存進 slot 2，`ifnull` 時 `baseTexture`／`textureChoice` 給 -1，不是 null 才讀 `getBaseTexture`／`getTextureChoice`／`getTint`；之後 `tint` 仍是 null 就補 `ImmutableColor.white`——與本刀 enforce 相同。本節「撤刀訊號」預告的守衛已補上（形狀不同：IFNONNULL 從 2 變成 1 個 IFNULL＋1 個 IFNONNULL，所以是人工判定）。刪除 `ItemDescription.<init>` 的 `getTint` 改道與頭部 `onItemDescription`、`SyncClothingPacket.set` 頭部 `onClothingSet`（它只為 (b) 的 log 記玩家），兩個 class 不再出貨；`ClothingSyncGuard` 只留 (c)，`-Dmdc.clothingTintGuard` 失效（正式服 JVM json 裡的 `=1` 留著無害）。SmokeCheck 改釘退役依據：ctor `getVisual`=1、IFNULL=1、`getTint`=1、`ImmutableColor.white` 讀取 1，且兩個 class 不出貨。復活：`git checkout 3f79700 -- patcher/src/PatchConfig.java patcher/src/SmokeCheck.java build.ps1 patcher/game/zombie/mdc/ClothingSyncGuard.java patcher/tests/clothing-sync-guard`（前三檔只取 W20 段）。
 
-**(c) 重新錨定**：42.22 的封包玩家欄位由 `PlayerID playerId` 改成 `ConnectionPlayer player`，`parse` 在 `isConsistent` 之後只呼叫一次 `ConnectionPlayer.getPlayer()` 存進 slot 3，後段 `getPrimaryHandItem`／`getInventory` 改讀 `aload_3`（原本 3 處 `PlayerID.getPlayer()` → 1 處）。改道目標換成 `ConnectionPlayer.getPlayer()`、`parsePlayer` 參數型別跟著換，`expectedHits` 4 → 2（getPlayer 1＋error 1）；mismatch 的 `DebugType.error(Object)` callsite、`getItemVisuals` 與整包 return 語境不變。`ClothingSyncGuardTest` 改成 observe／off 兩組態（parseCounts、parsePlayer 委派與捕獲、mismatch 分佈）。
+**(c) 重新錨定**：42.22 的封包玩家欄位由 `PlayerID playerId` 改成 `ConnectionPlayer player`，`parse` 在 `isConsistent` 之後只呼叫一次 `ConnectionPlayer.getPlayer()` 存進 slot 3，後段 `getPrimaryHandItem`／`getInventory` 改讀 `aload_3`（原本 3 處 `PlayerID.getPlayer()` → 1 處）。改道目標換成 `ConnectionPlayer.getPlayer()`、`parsePlayer` 參數型別跟著換，`expectedHits` 4 → 2（getPlayer 1＋error 1）；mismatch 的 `DebugType.error(Object)` callsite、`getItemVisuals` 與整包 return 語境不變。`ClothingSyncGuardTest` 改成 observe／off 兩組態（parseCounts、parsePlayer 委派與捕獲、mismatch 分佈）。W115（[2dw](#2dw)）起同一個 `SyncVisualsPacket` ClassPatch 在 `parse` 新增 `IsoPlayer.getItemVisuals` 改道並在 `processServer` 頭部加 `visualsApply`（`expectedHits` 2 → 3、總命中 4）。
 
 ---
 
@@ -4258,7 +4258,7 @@ console 記一行（不受 `-Dmdc.zoneSyncLog` 影響，同樣每分鐘最多 30
 <a id="2cd"></a>
 ## 2cd. 房間表被兩條執行緒同時寫（W68，client，預設 on；client 包 0.2.9）
 
-**症狀**（2026-10-19 玩家回報，裝著 client 包 0.2.8；同一個缺陷在 42.20.4 已回報 TIS [101035](https://theindiestone.com/forums/topic/101035/)，至今沒有回覆）：附近有人蓋或拆東西、自己這邊正在載入地圖時，被斷線送回主選單。玩家的 client log（42.21.0 `4a0e9546ec`）只有一條例外：`NullPointerException: Cannot read field "def" because "isoRoom" is null at WorldRegionToMetaGrid.recalculateBuildingAndRoomIDs(WorldRegionToMetaGrid.java:468)`，往上是 `removeFromMetaGrid` ← `removeUserDefinedBuildingsFromCell` ← `WorldRegionToMetaGrid.clientProcessBuildings` ← `DataRoot.clientProcessBuildings` ← `IsoRegions.update` ← `IngameState.updateInternal`。42.20.4 的回報是同一個方法的 `ArrayIndexOutOfBoundsException: Index 924 out of bounds for length 924`（經 `addToMetaGrid`）。那位玩家的 log 有 `[StaleRoomGuard] active=true`，W57 這次沒有介入，修補包的 class 也不在堆疊上。
+**症狀**（2026-10-19 玩家回報，裝著 client 包 0.2.8；同一個缺陷在 42.20.4 已回報 TIS [101035](https://theindiestone.com/forums/topic/101035-42204-mp-client-kicked-to-main-menu-isometacellisorooms-hashmap-raced-between-main-loop-and-world-streamer-thread-aioobe-in-recalculatebuildingandroomids/)，至今沒有回覆）：附近有人蓋或拆東西、自己這邊正在載入地圖時，被斷線送回主選單。玩家的 client log（42.21.0 `4a0e9546ec`）只有一條例外：`NullPointerException: Cannot read field "def" because "isoRoom" is null at WorldRegionToMetaGrid.recalculateBuildingAndRoomIDs(WorldRegionToMetaGrid.java:468)`，往上是 `removeFromMetaGrid` ← `removeUserDefinedBuildingsFromCell` ← `WorldRegionToMetaGrid.clientProcessBuildings` ← `DataRoot.clientProcessBuildings` ← `IsoRegions.update` ← `IngameState.updateInternal`。42.20.4 的回報是同一個方法的 `ArrayIndexOutOfBoundsException: Index 924 out of bounds for length 924`（經 `addToMetaGrid`）。那位玩家的 log 有 `[StaleRoomGuard] active=true`，W57 這次沒有介入，修補包的 class 也不在堆疊上。
 
 **根因**（javap 對 42.21.0 jar `e1a69eb7`；LineNumberTable：line 468＝`recalculateBuildingAndRoomIDs` offset 257–263，正把 `new ArrayList<>(isoRooms.values())` 複製出來的 IsoRoom 逐一以 `isoRoom.def.id` 放回）：
 - `IsoMetaCell.isoRooms`、`isoBuildings` 是一般 `HashMap`。World Streamer 執行緒反序列化 chunk 時，`IsoGridSquare.setRoomID` 經 `IsoChunk.getRoom` 呼叫 `IsoMetaGrid.getRoomByID`，查不到就建新的 IsoRoom、IsoBuilding 並 `put` 進兩張表。整條路徑沒有鎖。
@@ -4681,7 +4681,7 @@ console（前 20 次延後與之後每 1000 次各一行附來源；首次生效
 
 **檢查**：
 - **W76 類別**：請求指名的全域類別表，沿 metatable 鏈（最多 16 層）必須找得到全域 `ISBuildingObject`；`ISBuildingObject` 本身、找不到的全域、鏈上有循環的都拒絕。不寫死名單：原版所有建造類別（舊式 `ISWoodenWall` 等與 B42 的 `ISBuildIsoEntity`）都是 `ISBuildingObject:derive(...)`，原版唯一的二層 derive `ISAnimalPickMateCursor` 也通過；MOD 的建造類別只要也 derive 就能過。
-- **W77 距離**：建造位置與 owner 的位置每軸差 ≤ 8 格、樓層差 ≤ 1.5；座標不是有限數一律拒絕。原版游標的 z 就是玩家所在樓層，`tryBuild` 先走到旁邊才送出；合法最遠是 4 格寬雙門、雙柵欄門的原點格（約 5.1 格），8 格是加上伺服器端位置落後的餘量，1.5 是爬梯時玩家 z 是小數。role 有 `UseBuildCheat` 的管理員不限（作弊建造跳過走路；管理面板的建造作弊鈕只改客戶端旗標，所以看伺服器端的 role，不看 `isBuildCheat()`）。
+- **W77 距離**：建造原點與 owner 的位置每軸差 ≤ 8 格、樓層差 ≤ 1.5；封包的 z 帶小數時，引擎查格、建新格可能動到的兩層都要在內：查格用取整的那層（`getGridSquare`），那格不存在時在向零截斷的那層建新格（`createNewGridSquare` 收整數，Kahlua 轉換向零截斷），負的小數兩者差一層。原版游標送的 z 本來就是整數，兩層相同。座標不是有限數也拒絕（段尾的管理員豁免除外）。原版游標的 z 就是玩家所在樓層，`tryBuild` 先走到旁邊才送出；單格與舊式建造合法最遠是 4 格寬雙門、雙柵欄門的原點格（約 5.1 格），8 格是加上伺服器端位置落後的餘量，1.5 是爬梯時玩家 z 是小數。原點不過時，B42 建造選單的多格物件（原版 `ISBuildIsoEntity` 本體）改看伺服器會建的那一面：物件會占用的格子（有 sprite 或擋路的格，和原版 `getOccupiedTiles` 同一個判準）有任一格在玩家每軸 8 格內就放行，因為原版 `walkTo` 是走到任一占用格旁邊（挨著約 2.1 格）。占用格照引擎實際建的格算：原點先取整（`getGridSquare` 的做法）再加格位，所以封包帶小數原點也多拿不到距離。哪一面照原版 `getFace`：從請求帶的 `nSprite`（1–4）開始，那一面沒有就轉下一面。樓層只比原點。只量原點的情況：舊式建造、`ISBuildIsoEntity` 的子類（建構參數順序不可知）、`nSprite` 不是恰為 1–4 的數字、建造物沒有任何一面、那一面只有一格（單格物件照舊）；算占用格時拋例外也只量原點並計 anomalies，不會因此放行。所以原點最遠可到 8＋（長度−1）格（原版最長 4 格，MOD 的 14 格大門約 21 格），但物件最近的一格離玩家每軸仍 ≤ 8。role 有 `UseBuildCheat` 的管理員不限（作弊建造跳過走路；管理面板的建造作弊鈕只改客戶端旗標，所以看伺服器端的 role，不看 `isBuildCheat()`）。
 
 **合法來源調查**：正式服 2026-10-25 的 MOD 清單裡，本機有副本的 MOD 都沒有自己送建造請求或另做不經 `ISBuildingObject` 的建造類別；Neat_Building、TheShortcut 走原版 `ISBuildIsoEntity`，AreaTasks 要求玩家站在該格，SMB_steps 梯子站位距離小於 1、z 是小數。
 
@@ -4691,12 +4691,14 @@ console（第一次建造請求一行首次生效；拒絕時每 10 秒最多 20
 
 ```text
 [MinidoracatJavaPatch][BuildActionGuard] 首次生效 typeCheck=on rangeCheck=on maxRange=8.0 maxDz=1.5（…）.
-[MinidoracatJavaPatch][BuildActionGuard] refused reason=<type|range> type=<請求的類別名> object=<建造物名|?> sprite=<sprite 名> owner=<onlineID>:<名稱> at=<x>,<y>,<z> target=<x>,<y>,<z> typeRefused=<n> rangeRefused=<n> suppressed=<n> anomalies=<n>.
+[MinidoracatJavaPatch][BuildActionGuard] refused reason=<type|range> type=<請求的類別名> object=<建造物名|?> sprite=<sprite 名> owner=<onlineID>:<名稱> at=<x>,<y>,<z> target=<x>,<y>,<z> footprint=<面>:<寬>x<高>x<層>|-|error typeRefused=<n> rangeRefused=<n> footprintOk=<n> suppressed=<n> anomalies=<n>.
 ```
 
 `object=` 是建構參數裡第一個建造物定義（B42 建造選單的實體）的名字，由伺服器以請求帶的名字查腳本表還原，舊式建造沒有、印 `?`；`sprite=` 是請求帶的 sprite 名。兩欄都把控制字元、空白（含不換行空白）、Unicode 格式字元（雙向顯示控制、零寬字元）、落單的代理碼元與欄位分隔符換成 `_`，只保留前 64 字（以 Unicode 碼點計），超過的截掉並接 `...`。
 
-**驗收**：上線後正常建造（舊式木牆、B42 建造選單、多格家具、雙門、樓梯、梯子上）照常完成、沒有 `refused` 行；有 `refused` 行時以 `type=`、`object=`、`sprite=`、`at=`、`target=` 判斷是誤擋還是異常請求。
+`footprint=` 是伺服器會建的那一面與大小（例：`n:11x1x1`；單格物件印 `n:1x1x1`，但照舊只量原點）；`-` 表示只量原點（舊式建造、子類、建造物在伺服器腳本表查不到、`nSprite` 不是 1–4、沒有任何一面），`error` 表示取那一面或逐格讀的時候拋例外。`footprintOk=` 是原點超過 8 格、靠占用格放行的累計次數。
+
+**驗收**：上線後正常建造（舊式木牆、B42 建造選單、多格家具、雙門、樓梯、梯子上，以及從 MOD 的長條大門遠端那頭建造）照常完成、沒有 `refused` 行；有 `refused` 行時以 `type=`、`object=`、`sprite=`、`at=`、`target=`、`footprint=` 判斷是誤擋還是異常請求。
 
 **kill switch**：`-Dmdc.buildTypeCheck=0|off`（W76）、`-Dmdc.buildRangeCheck=0|off`（W77），各自獨立，需重啟。
 
@@ -4704,12 +4706,18 @@ console（第一次建造請求一行首次生效；拒絕時每 10 秒最多 20
 
 **守門與驗證**：
 - SmokeCheck：上游指紋——`parse` 恰 1 個 `protectedCall` 且在 `getFunctionObject` 之後、之後 `getFirst()==null` 時 `item=null`，x/y/z/`objectType` 欄位存在，`isValid` 的全 jar 呼叫點數仍為 0；手術後頭部 `aload_0; beginParse`、唯一 `protectedCall` 同形改道，其餘指令與 frames 不變，`BuildAction` 其餘方法不變；helper 委派原呼叫恰 2 處、catch 只有 `RuntimeException`。
-- `MdcBuildActionGuardTest`（`build.ps1` [9zs/10]，both、type-off、range-off 三個 JVM，自驗 argv 與實際開關相符）：走 dist 內手術後的真 `BuildAction.parse`＋真 wire（Action 標頭、座標、sprite、`PZNetKahluaTableImpl.save` 的類別與參數表），Lua 環境換成最小替身（`LuaManager.env` 放原版 derive 形狀的類別表，`LuaManager.caller` 計次）。照常建造：原版類別相鄰格、二層 derive、雙門原點格、每軸差恰 8 格、樓層差 1、`UseBuildCheat` 管理員遠距；拒絕（不呼叫建構子、`item=null`、計數與 log）：非建造類別、`ISBuildingObject` 本身、metatable 循環、找不到的類別、單軸 9 格（兩軸各一）、遠處、樓層差 2、NaN；拒絕後跑原版 `processServer`，恰送 1 包 Reject 給送封包的人；off 組態照原版呼叫建構子。
+- W77 占用格另以 SHA 鎖住原版本體（各配負對照）：`BuildAction.parse`／`write`（參數順序）、`SpriteConfigManager$ObjectInfo.getFace(I)`、`SpriteConfigManager.GetFaceIdForString`（face 索引）、`SpriteConfigManager$FaceInfo.getTileInfo` 與建構子（格陣列）。Lua 端 `ISBuildIsoEntity:new` 的參數順序、`getFace`、`getOccupiedTiles` 不在 jar 裡，遊戲更新時另外對。
+- `MdcBuildActionGuardTest`（`build.ps1` [9zs/10]，both、type-off、range-off 三個 JVM，自驗 argv 與實際開關相符）：走 dist 內手術後的真 `BuildAction.parse`＋真 wire（Action 標頭、座標、sprite、`PZNetKahluaTableImpl.save` 的類別與參數表），Lua 環境換成最小替身（`LuaManager.env` 放原版 derive 形狀的類別表，`LuaManager.caller` 計次）。照常建造：原版類別相鄰格、二層 derive、雙門原點、每軸差恰 8 格、樓層差 1、封包 z 1.9（兩種取法都是 1 層）、玩家 z −2.5 建在 −1 層（差恰 1.5，玩家 z 不取整）、玩家 z −2.5 送 z −2.25（兩種取法的 −3、−2 層都差 0.5）、`UseBuildCheat` 管理員遠距；拒絕（不呼叫建構子、`item=null`、計數與 log）：非建造類別、`ISBuildingObject` 本身、metatable 循環、找不到的類別、單軸 9 格（兩軸各一）、遠處、樓層差 2、封包 z −1.49（取整的 −2 層差 2）、玩家 z −2.5 送 z −0.9（取整的 −1 層差 1.5，但向零截斷的 0 層差 2.5）、x 是 NaN、z 是 NaN；拒絕後跑原版 `processServer`，恰送 1 包 Reject 給送封包的人；off 組態照原版呼叫建構子。
 - 同一個測試另驗拒絕行的兩個新欄位：帶 `ObjectInfo` 的遠距請求印出 `object=<名字>`（37 字不截）；sprite 帶換行、欄位分隔符、雙向顯示控制字元、不換行空白、補充平面格式字元且超過 64 字時，清洗後保留前 64 字再接 `...`，log 沒有多出一行。`MdcTimedActionProbeTest` 另驗截斷不拆開代理對、落單的代理碼元換成一個 `_`。
+- 同一個測試另驗占用格（夾具照原版載入腳本的順序呼叫 `CreateFace`、`CreateTile`／`CreateEmpty`、`ensureTileInfos`，請求帶 `ISBuildIsoEntity:new` 形狀的參數）。照常建造：11 格大門朝北、原點 x 差 10.5；14 格原點差 13.5；朝西、原點 y 差 10.5；只有南、東兩面的物件朝南（`nSprite=4`，往 x 排）與朝東（`nSprite=3`，往 y 排）各一；玩家站在格線上時最遠一格恰 8 格；`nSprite=1` 但只有北面時轉到北；最後一格是擋路的空格。原點在 8 格內與管理員豁免不算占用格放行。拒絕：最近一格 8.5 格；原點帶小數 82.5（取整到 82 後最近一格 8.5）；`nSprite=3` 轉到西面；朝南、朝東各把原點放在另一軸（每格都差 10.5）；x 在範圍內但每格 y 都差 10.5；原點在玩家 +x 側；近端 5 格有 sprite、其餘是不擋路的空格；樓層差 2；`nSprite` 為 5、1.5、整數型別或缺少；子類與舊式類別帶同樣參數；沒有任何一面；單格物件原點帶小數、x 差 8.3（取整後 7.5 也不放寬）；`faces` 拋例外與逐格時拋例外（anomalies 恰 +2）；NaN。另驗 `footprint=` 的三種值（`error` 含取那一面與逐格兩種）、南面與東面的名字，以及 `footprintOk=`。
 
 **退場**：官方在伺服器端驗證建造類別與位置時撤刀。
 
 **2026-11-10 42.22.2 對版**：`BuildAction.parse` 只有兩處 `playerId`→`player`（`ConnectionPlayer`）的欄位讀取改型別，唯一 `protectedCall` 仍在 javap offset 221、之後 `getFirst()==null` 時 `item=null`，`isValid` 全 jar 仍沒有呼叫者，保留（命中 2/2）。伺服器只從送出的連線解析玩家，W77 比的 owner 位置一定是送封包的人自己。`BuildActionPacket` 新增 `shouldInstantiate()=true`（每包新建物件），`beginParse` 綁定照舊。`MdcBuildActionGuardTest` 的 wire 改送 index 0、parse 時帶擁有該玩家的連線；both／type-off／range-off 綠。
+
+**2026-12-03 改量最近占用格**：正式服 11-26～12-03 的 133 行 `refused reason=range` 全是同一個 MOD 的 11 格、14 格大門。玩家照原版 `walkTo` 走到大門另一頭的格子旁邊建造，原點單軸 8.3–12.5 格而被擋。改成原點不過時看最近占用格（見上方「W77 距離」）；單格建造、舊式建造與樓層判定不變。SmokeCheck 加上述 SHA 鎖，`MdcBuildActionGuardTest` 加占用格案例；both／type-off／range-off 綠。審查修正：占用格的位置改用取整後的原點（原本用封包的小數原點，最遠一格可多算不到 1 格）、只看水平多格的面、逐格時拋例外也印 `footprint=error`，補南、東兩面與 y 軸的案例；SmokeCheck 的 SHA 鎖遇到整個 class 不見時記紅項，不再中斷。實機 E2E（同一個 MOD 的滑門，玩家離原點 x 差 8.5）：修正前的 agent 伺服器印 `refused reason=range`、建造失敗；修正後的建置照常建好，沒有拒絕行。
+
+**2026-12-03 樓層看引擎可能動到的兩層**：原本比的是封包帶的 z，但引擎不是照這個值取格：查格用取整的那層，那格不存在時在向零截斷的那層建新格。所以站在 0 層送 z=−1.49 會通過、建在 −2 層。改成兩種取法的樓層都要在 1.5 層內（只比取整的那層不夠：站在 −3 層送 −1.4，取整的 −2 層在內，那格不存在時卻會在 −1 層建新格）。原版游標送的 z 本來就是整數（`IsoCell` 以 `fastfloor` 取攝影機角色的 z），合法建造不受影響；本機有副本的 MOD 都沒有自己送建造請求。
 
 ---
 
@@ -4747,37 +4755,48 @@ console（與 owner 檢查共用 TimedActionProbe 的時間窗；首次生效與
 ---
 
 <a id="2cn"></a>
-## 2cn. 物件外觀更新的距離驗證（W79，server，預設 on）
+## 2cn. 物件外觀更新的伺服器端驗證（W79，server，預設 on）
 
-強化伺服器端的 `UpdateItemSprite` 驗證：送封包的連線上必須有玩家在該物件附近，否則不改、不轉發。缺口細節不在公開文件描述。
+強化伺服器端的 `UpdateItemSprite` 驗證：送封包的連線上必須有玩家在該物件附近；範圍內的請求，主圖只接受不變或原版圍籬受損表裡的轉換，不符合就整包不改、不轉發；附加圖只能變少，多出來的伺服器不加，其餘照常套用並轉發。缺口細節不在公開文件描述。
 
-**合法來源**：只有客戶端 `IsoObject.transmitUpdatedSprite()` 的客戶端分支會送。呼叫者是 `ISMoveablesAction` 的 scrap／repair（玩家身旁）與 `BentFences.smashFence`／`BrokenFences.destroyFence`（駕駛撞圍籬，車旁、沿圍籬幾格；殭屍弄壞圍籬時，載入那一塊的每個客戶端也各送一份）；其他搬運、拆解的 sprite 更新在伺服器 `complete()` 裡進行。正式服 MOD 沒有在客戶端送這個封包。
+**合法來源**（2026-12-05 普查，42.22.2）：jar 內會送這個封包的 Java 呼叫點只有圍籬：`BrokenFences.updateSprite`（殭屍翻倒或撞壞矮圍籬、車撞）與 `BentFences` 的 `smashFence`、`swapTiles`、`splitCorner`、`resetFence`（彎曲、扶正、倒塌）。圍籬損壞由客戶端計算，載入那一塊的每個客戶端都會送一份，伺服器自己不算。原版 Lua 的搬運、旋轉、拆成廢料、修理在 MP 都在伺服器的 `complete()` 執行，客戶端不送（這一段之前寫成「scrap／repair 由客戶端送」，是錯的）。正式服 MOD 只有清掃車在客戶端送：主圖不變、附加圖（路面髒污）少一個。
 
-**檢查**：每軸差 ≤ 20 格、樓層差 ≤ 1.5；封包不帶玩家，同機多人時任一位在範圍內就放行。20 格是撞圍籬時駕駛離撞擊點、`smashFence` 沿圍籬改幾格、長拖車與伺服器位置落後的餘量（估計值，沒有實機量）。安全屋沒有加：本服的安全屋權限在家族 Safehouse MOD（Lua），原版 `SafeHouse` 以名字判斷，合法撞圍籬也可能發生在別人的安全屋旁。
+**檢查**：
+- 距離：每軸差 ≤ 20 格、樓層差 ≤ 1.5；封包不帶玩家，同機多人時任一位在範圍內就放行。20 格是撞圍籬時駕駛離撞擊點、`smashFence` 沿圍籬改幾格、長拖車與伺服器位置落後的餘量（估計值，沒有實機量）。安全屋沒有加：本服的安全屋權限在家族 Safehouse MOD（Lua），原版 `SafeHouse` 以名字判斷，合法撞圍籬也可能發生在別人的安全屋旁。
+- 主圖（2026-12-05 起）：封包的 sprite id 要查得到已登記的圖（查不到就拒絕，不看名字），而且和伺服器上那個物件的舊圖相同（同一張或同名），或是原版表裡同一道圍籬的下一個狀態：`BrokenFences` 同一筆的 self／left／right，以及同一筆的損壞圖設回可彎圍籬第 0 階的完好圖（`smashFence`）；`BentFences` 同一道圍籬的任一階段；兩個轉角屬性都有的轉角圖換成依那道圍籬方向留下的那一半（照原版 `Entry.isNorth()`：南北向 `CornerNorthWall`、東西向 `CornerWestWall`），以及拆完之後那一半換成同一道的圖（`splitCorner` 之後同一個物件的下一包）。表在伺服器啟動時由原版 Lua 載入，helper 用反射讀（`BrokenFences.allMap`、`Tile.self/left/right`、`BentFences.fenceMap`、`Entry.stages`、`Entry.dir`）。其他新圖（包括伺服器物件沒有主圖、名字是空字串）都拒絕。
+- 附加圖：封包裡伺服器物件沒有的附加圖（逐張比對、重複的算兩張），在讀取器裡改寫成 −1，原版查不到 sprite 就跳過；不整包拒絕，因為兩端的附加圖可能各自算出不同（推測，沒量）。附加圖數量宣告的筆數超過封包內容時拒絕。
+- 物件索引越界或負值照原版（原版本來就什麼都不做）。單一封包判斷出錯就拒絕那一包；讀不到圍籬表時內容檢查整個停用、只剩距離，首次生效行寫 `reflect=missing:…`。
 
-**手術**：`GameServer.receiveUpdateItemSprite` 頭部 `SpriteUpdateGuard.begin(connection)`（HeadCall slot 1），唯一 `IsoCell.getGridSquare(III)`（javap offset 47，之後存起來、`ifnull` 跳到 return）1:1 改道 `SpriteUpdateGuard.getGridSquare`（在既有 GameServer ClassPatch 上，命中 2）。不通過時回 null，原版什麼都不做。
+**手術**：`GameServer.receiveUpdateItemSprite` 頭部 `SpriteUpdateGuard.begin(bb, connection)`（HeadCall slot 0、1），唯一 `IsoCell.getGridSquare(III)`（javap offset 47，6 個欄位讀完、附加圖數量之前，之後存起來、`ifnull` 跳到 return）1:1 改道 `SpriteUpdateGuard.getGridSquare`（在既有 GameServer ClassPatch 上，命中 2）。`begin` 記下送封包的連線，標頭完整時再記下讀取器與封包開頭位置；改道點用絕對位置讀回 sprite id、名稱、物件索引與附加圖，不移動讀取位置。不通過時回 null，原版什麼都不做。
 
 console（拒絕時每 10 秒最多 20 行）：
 
 ```text
-[MinidoracatJavaPatch][SpriteUpdateGuard] refused target=<x>,<y>,<z> connectionPlayers=<…> at=<各玩家位置> maxRange=20.0 refused=<n> suppressed=<n> anomalies=<n>.
+[MinidoracatJavaPatch][SpriteUpdateGuard] 首次生效 range=on maxRange=20.0 maxDz=1.5 check=on|observe|off reflect=ok.
+[MinidoracatJavaPatch][SpriteUpdateGuard] refused target=<x>,<y>,<z> connectionPlayers=<…> at=<各玩家位置> maxRange=20.0 refused=<n> suppressed=<n> anomalies=<n> contentRefused=<n>.
+[MinidoracatJavaPatch][SpriteUpdateGuard] refused reason=sprite|malformed|error target=<x>,<y>,<z> index=<i> old=<舊圖> new=<新圖> attached=<n> connectionPlayers=<…> at=<…> refused=<n> observed=<n> suppressed=<n> anomalies=<n> contentRefused=<n>.
+[MinidoracatJavaPatch][SpriteUpdateGuard] dropped-attached target=<x>,<y>,<z> index=<i> sprite=<圖> dropped=<剔除>/<封包附加圖數> connectionPlayers=<…> attachedDropped=<n> suppressed=<n>.
 ```
 
-**驗收**：上線後拆物件、修理、開車撞圍籬照常；出現 `refused` 行時看 `at=` 與 `target=` 的距離，正常操作被擋就放寬門檻。
+observe 模式把內容那兩行的 `refused`、`dropped-attached` 換成 `would-refuse`、`would-drop-attached`，只記不擋、不改寫。
+
+**驗收**：上線後拆物件、修理、旋轉家具、開車撞圍籬、殭屍弄壞圍籬照常；出現 `refused` 行時看 `at=` 與 `target=` 的距離，正常操作被擋就放寬門檻。`reason=sprite` 不以「0 行」為準：圍籬的損壞由客戶端計算，下面兩種在原版圍籬照常運作時也會出現（讀碼與模擬推得，測試機實測 0 行）——(1) 圍籬倒塌時客戶端只在自己那邊加碎片物件，之後同一格的物件索引和伺服器錯開，`new=` 是圍籬的圖、`old=` 是同一格的別的物件（原版會把圍籬的圖套到那個物件上）；(2) 載入那一塊的幾個客戶端各送一份，晚到的舊狀態被擋，例如 `old=` 已倒的圖、`new=` 半損的圖，伺服器最後的圖和原版相同。所以 `new=` 是圍籬的圖（BrokenFences／BentFences 表裡的圖，名稱多半是 `fencing_` 開頭）的行可以不管，`new=` 不是圍籬的圖時逐條看是不是原版沒列到的合法轉換。距離拒絕成批出現時，內容拒絕的行可能被記錄上限擠掉：看兩種 `refused` 行尾的 `contentRefused=`（內容檢查擋下的總數）。`attachedDropped` 只計通過其他檢查的封包裡、伺服器物件沒有的附加圖（on 剔除，observe 只計）：前面就被拒絕的封包不會算到這裡，記錄行也有上限，所以沒有 `dropped-attached` 行不代表沒有人送多出來的附加圖。
 
 **2026-11-13 殭屍弄壞圍籬**：正式服的 `refused` 行多半是同一幀三格一組、送出者離目標每軸 25–76 格，實機（雙客戶端，9 輪）確認來源是殭屍弄壞圍籬：損壞由客戶端計算，載入那一塊的每個客戶端都會送，遠處那幾份被擋。圍籬 20 格內有玩家時伺服器採用他那份；沒有時伺服器與其他人維持原圖，送出者本機那道壞掉的圍籬要等他重新載入那一塊才變回原圖。服主裁定維持 20 格，不為圍籬另外放行。
 
-**kill switch**：`-Dmdc.spriteUpdateRange=0|off`，需重啟。
+**kill switch**：`-Dmdc.spriteUpdateRange=0|off` 整刀回原版；`-Dmdc.spriteUpdateCheck=on|observe|off` 只管主圖與附加圖（observe 只記，off 只剩距離），預設 on。都需重啟。
 
-**部署**：manifest 新增 `zombie/mdc/SpriteUpdateGuard.class`，`zombie/network/GameServer.class` 換新（連同 W76、W77：156 → 159 個 class）。
+**部署**：manifest 新增 `zombie/mdc/SpriteUpdateGuard.class`，`zombie/network/GameServer.class` 換新（連同 W76、W77：156 → 159 個 class）。2026-12-05 內容檢查再加 `zombie/mdc/SpriteUpdateGuard$Ctx.class`（每條執行緒一份重用的封包上下文）。
 
 **守門與驗證**：
-- SmokeCheck：上游指紋——`receiveUpdateItemSprite` 恰 1 個 `getGridSquare(III)`，存起來後 null 就跳過，方法內沒有讀 `UdpConnection.players`；手術後頭部 `aload_1; begin`、唯一 `getGridSquare` 同形改道，其餘指令與 frames 不變；helper 恰一次呼叫原版。
-- `SpriteUpdateGuardTest`（`build.ps1` [9zt/10]，on、off 兩個 JVM，自驗 argv）：走 dist 內手術後的真 `receiveUpdateItemSprite`＋真 wire，真 `IsoCell` 的伺服器分支轉給記錄呼叫的 `ServerMap` 子類。照原版取格子：玩家身旁、每軸恰 20 格、樓層差 1、同機多人任一位在範圍內；不取格子並記 log：21 格、遠處、樓層差 2、同機多人都不在範圍內、連線上沒有玩家；off 照原版。
+- SmokeCheck：上游指紋——`receiveUpdateItemSprite` 恰 1 個 `getGridSquare(III)`，存起來後 null 就跳過，方法內沒有讀 `UdpConnection.players`；手術後頭部 `aload_0; aload_1; begin`、唯一 `getGridSquare` 同形改道，其餘指令與 frames 不變；helper 恰一次呼叫原版。內容檢查的前提：`receiveUpdateItemSprite`、`transmitUpdatedSpriteToServer`、`transmitUpdatedSprite`、`IsoSpriteManager.getSprite(int)`、`ByteBufferReader.getUTF`（字串格式）、5 個圍籬送出方法、兩個載表方法、兩個 `Reset`、`Entry.isNorth()`，以及決定 smash 時舊圖是哪個物件的 `BrokenFences.getBreakableObject` 與 `BentFences.getObjectForEntry` 的本體 SHA 鎖（各帶負對照）；jar 內送出換圖的 Java 呼叫點（呼叫對象往上解析到 `IsoObject`，任何 invoke 形式與 invokedynamic 的方法參考，連同次數）恰是 5 個圍籬方法、伺服器端的樹枝繩與 `transmitUpdatedSprite` 本身（多了＝新的合法來源；負對照：用子類別型別的變數呼叫、寫成方法參考都數得到），`IsoObject` 的子類別都沒有覆寫這兩個方法，直接讀 `PacketType.UpdateItemSprite` 的方法恰是原本那幾個；反射讀的 7 個欄位存在、型別相符，兩張表是 final 欄位、兩個單例是 static final；每個 `DebugLog.log` 的 handler 恰為 `RuntimeException`＋`LinkageError`（負對照：放寬成 `Throwable`、拿掉 try 都會紅）。
+- `SpriteUpdateGuardTest`（`build.ps1` [9zt/10]，on、observe、checkoff、off、logthrow 五個 JVM，自驗 argv）：走 dist 內手術後的真 `receiveUpdateItemSprite`＋真 wire，真 `IsoCell` 的伺服器分支轉給記錄呼叫的 `ServerMap` 子類（只在測試那一格的座標回格子），轉發給其他連線的那一包由替身收件端記錄，並核對封包類型、格子座標與物件索引。距離：照原版取格子——玩家身旁、每軸恰 20 格、樓層差 1、同機多人任一位在範圍內；不取格子並記 log——21 格、遠處、樓層差 2、同機多人都不在範圍內、連線上沒有玩家。內容（原版 `addBrokenTiles`／`addFenceTiles` 餵小表，含南北向與東西向的轉角，以及照原版形狀、同一張轉角圖同時在兩個方向第 0 階的轉角）：放行並轉發一次、轉發的主圖與附加圖是伺服器套用後的結果——可破圍籬完好換 left／right、left 換 self，同一筆的損壞圖設回可彎圍籬第 0 階，可彎圍籬彎一階、扶正、同一道跨階，兩個方向的轉角各換成留下的那一半、留下的那一半換成同一道的圖（同一個物件連送兩包，各轉發一次），原版形狀的轉角兩個方向各換成留下的那一半、留下的那一半彎一階，只在東西向那道的受損轉角換成 CornerWestWall、它換成同一道的圖（那張圖在同一道出現兩次），附加圖少一個；拒絕、物件不變、不轉發——已倒的再換、損壞圖設回不可彎的完好圖、換成另一筆的第 0 階、轉角換成另一個方向的那一半、另一個方向的那一半換成同一道的圖、受損轉角換成 CornerNorthWall、受損轉角留下的那一半換成別道的圖、轉角單側圖換成別道、換成別道圍籬、可破換可彎、非圍籬換圍籬圖（含在同一道出現兩次的圖）、換成另一張已登記的圖、沒有主圖、兩張空名的圖、id 查不到（沒有名字或名字和舊圖相同）、封包不在緩衝區開頭時換成另一張圖、附加圖數量不符、判斷出錯（fail-closed，anomalies +1）；多出的附加圖剔除（含重複兩張），轉發的也只有伺服器留下的那些；封包不在緩衝區開頭時圍籬轉換照樣放行；標頭讀不完（只有 id、名稱不夠長、名稱長度為負）時讀取器不留在上下文；物件索引越界與負值交還原版、不轉發；連續 25 包超過 log 上限時判定照常；`refused`、其中的 `contentRefused` 與 `observed` 照模式核對。observe 全部照原版套用、只有 `would-*` 行；checkoff 只剩距離；off 全部照原版；logthrow 把日誌串流換成一寫就拋例外：首次生效、距離、內容、剔除的記錄都爆掉時判定照做（剔除後轉發的也只有留下的）、只計 anomalies，改拋 `OutOfMemoryError` 時照常從 `receiveUpdateItemSprite` 拋出。
 
-**退場**：官方在伺服器端驗證 `UpdateItemSprite` 的距離，或改成伺服器權威時撤刀。
+**退場**：官方在伺服器端驗證 `UpdateItemSprite` 的距離與內容，或改成伺服器權威時撤刀。
 
 **2026-11-10 42.22.2 對版**：`receiveUpdateItemSprite` 只有 `IsoGridSquare.getObjects()` 的回傳型別從 `PZArrayList` 改成 `List`（改成 `invokeinterface size／get`）；唯一 `getGridSquare(III)` 仍在 javap offset 47、之後 `astore 9`／`aload 9`／`ifnull` 跳到 return，命中 2/2，保留。`SpriteUpdateGuardTest` on／off 綠。
+
+**2026-12-05 內容檢查（W79 第二階段）**：依上面的合法來源普查，在距離之外加了主圖與附加圖的檢查；不佔新 W 號、命中數不變。實機驗收結果在部署後補上。
 
 ---
 
@@ -5635,7 +5654,7 @@ ERROR: General > FBORenderCell.renderInternal> Exception thrown
 - 把這種物品拿在手上：`ModelManager.addEquippedModelInstance` 把 `getStaticModel()` 的 null 交給 `addStatic`，在 `ScriptManager.getItemName(null)` 就 NPE（另一條路徑，不經過 `itemHasModel`）。由 W101（[2di](#2di)）處理。
 - 掛在身上（背上、腰上）：`ModelManager` 與 `AttachedModelNames` 先用 `StringUtils.isNullOrWhitespace` 檢查名稱，原版就不會出錯。實機：掛在背上 8 秒 0 筆。
 - 伺服器端不擋這種物品落地：屬於物品來源的管控，不在這一刀。
-- `client-fixes-compat`：相容版只含車輛修補，不含 W100。
+- `client-fixes-compat`：相容版不含 W100。
 
 **守門與驗證**：
 - Patcher：`ItemModelRenderer.itemHasModel` 2 個命中點。
@@ -5676,7 +5695,7 @@ ERROR: General > GameWindow.frameStep> Exception thrown
 **不處理**：
 - 名稱是空字串或空白的武器：原版不會 NPE（`getItemName("")` 正常回傳），照原版。
 - 別的玩家拿著這種物品時，自己的客戶端會不會也每幀丟例外：沒有實機驗證。`ModelManager.update` 對每個要重設手持模型的角色都走同一段，W101 改的是那一段，所以不分是誰拿著。
-- `client-fixes-compat`：相容版只含車輛修補，不含 W101。
+- `client-fixes-compat`：相容版不含 W101。
 
 **守門與驗證**：
 - Patcher：`ModelManager.addEquippedModelInstance` 1 個命中點。
@@ -5698,7 +5717,7 @@ ERROR: General > GameWindow.frameStep> Exception thrown
 
 **保留鍵**：`-Dmdc.itemModDataKeys`（逗號分隔；預設值在 `MdcItemModDataGuard`）。不在清單裡的鍵不受影響。
 
-**手術**：`SyncItemFieldsPacket.processServer` 頭部 `MdcItemModDataGuard.begin(packet, connection)`（HeadCall slots 0、2；新 ClassPatch，命中 1），原版指令一條都不改。helper 判不出物品（例外）時把封包的 modData 設成 null：這一包的 modData 整份不套用、伺服器那份不動，其他欄位照常，並記一行 `dropped`；`LinkageError` 以外的 `Error` 照常外拋。
+**手術**：`SyncItemFieldsPacket.processServer` 頭部 `MdcItemModDataGuard.begin(packet, connection)`（HeadCall slots 0、2；新 ClassPatch，命中 1），原版指令一條都不改。W112 起這個頭部改呼叫 `MdcItemStatsGuard.fieldsBegin`，它的第一個呼叫就是 `begin`，`parse` 也由 W112 掛鉤（見 [2dt](#2dt)）；第二個呼叫是 W114 的 `MdcReadPagesGuard.begin`（見 [2dv](#2dv)）；第三個呼叫是 W115 的 `MdcClothingStateGuard.fields`，`processClothing` 與 `processServer` 的轉發呼叫也由 W115 掛鉤（見 [2dw](#2dw)）。helper 判不出物品（例外）時把封包的 modData 設成 null：這一包的 modData 整份不套用、伺服器那份不動，其他欄位照常，並記一行 `dropped`；`LinkageError` 以外的 `Error` 照常外拋。
 
 console（`kept`、`dropped` 合計每 10 秒最多 20 行）：
 
@@ -5730,7 +5749,7 @@ console（`kept`、`dropped` 合計每 10 秒最多 20 行）：
 
 **檢查**：逐項看封包列的穿戴物，背包裡找不到 ID 的那幾項（無對應項）各記一行。`observe` 只記；`enforce` 另把無對應項從封包的清單拿掉，之後原版流程照跑：伺服器不處理那幾項，轉發給其他客戶端的清單也沒有它們，其餘各項照穿。封包只指得到送出連線自己的玩家（原版）。顯示用物品正常遊玩就不在背包裡，有兩類：傷口與繃帶的模型，以及化妝介面預覽用的化妝品（原版的 27 種，只有外觀、沒有數值）。種類屬於這兩類、封包的位置也是原版穿它的位置（繃帶 `base:bandage`、傷口 `base:wound`、化妝品是物品腳本裡它自己的化妝位置）的無對應項不逐項記，只累計，第一次出現與之後每 10 分鐘最多各記一行 `bodyModels`，`enforce` 也把它們留在清單、照原版處理；位置不對，或那個 ID 當下已經穿著顯示用物品以外的東西時不算這一類，照樣逐項記，`enforce` 照樣拿掉。
 
-**手術**：`SyncClothingPacket.processServer` 頭部 `MdcWornItemGuard.begin(packet, connection)`（HeadCall slots 0、2；新 ClassPatch，命中 1），原版指令一條都不改。整包判斷完才動清單；判斷途中出例外時清單原封不動、這一包照原版處理（兩種模式都是），記一行 `anomaly`；`LinkageError` 以外的 `Error` 照常外拋。客戶端給的種類字串進 log 前截成 64 字元、只留英數與 `._-:`。W20 (b) 退役後 `SyncClothingPacket` 原本不出貨，這一刀讓它重新出貨，改的只有 `processServer` 頭部。
+**手術**：`SyncClothingPacket.processServer` 頭部 `MdcWornItemGuard.begin(packet, connection)`（HeadCall slots 0、2；新 ClassPatch，命中 1），原版指令一條都不改。整包判斷完才動清單；判斷途中出例外時清單原封不動、這一包照原版處理（兩種模式都是），記一行 `anomaly`；`LinkageError` 以外的 `Error` 照常外拋。客戶端給的種類字串進 log 前截成 64 字元、只留英數與 `._-:`。W20 (b) 退役後 `SyncClothingPacket` 原本不出貨，這一刀讓它重新出貨，改的只有 `processServer` 頭部；W115（[2dw](#2dw)）起同一個 ClassPatch 另於 `parse` 頭部與 `parseClothing` 掛鉤，`processServer` 本體仍只有這一刀改動。
 
 console（`unbacked`、`anomaly` 合計每 10 秒最多 20 行）：
 
@@ -5756,7 +5775,7 @@ console（`unbacked`、`anomaly` 合計每 10 秒最多 20 行）：
 
 **部署**：manifest 新增 `zombie/network/packets/MdcWornItemGuard.class` 與 `zombie/network/packets/SyncClothingPacket.class`（188 → 190 個 class：85 個 patched class、250 個命中點、105 個 helper）。
 
-**退場**：官方在伺服器端驗證這個封包列的物品，或 SmokeCheck 的上游指紋／SHA 鎖轉紅時重估。
+**退場**：官方在伺服器端驗證這個封包列的物品，或 SmokeCheck 的上游指紋／SHA 鎖轉紅時重估。W115（[2dw](#2dw)）還在時，`SyncClothingPacket` 的 ClassPatch 與 `parse`／`parseClothing` 的 SHA 鎖要留給 W115，撤 W103 時只刪 `processServer` 的 HeadCall，不刪整個 ClassPatch。
 
 <a id="2dl"></a>
 ## 2dl. 衣物換型種類驗證（W104，server，預設 on）
@@ -5890,7 +5909,7 @@ console：
 <a id="2dp"></a>
 ## 2dp. 引擎沒熄火就下車走遠，回來後車門與引擎蓋的模型綁著舊零件（W108，client，預設 on；client 包 0.3.8）
 
-**症狀**（單機；TIS [#99519](https://theindiestone.com/forums/topic/99519/)）：引擎發動中下車走遠，回來後車門、引擎蓋的位置跑掉，而且打不開。原版 `BaseVehicle.shouldUpdateInMeta` 是「警報響、警笛開或引擎運轉」三者之一，所以警報與警笛推測也會，沒實測。
+**症狀**（單機；TIS [#99519](https://theindiestone.com/forums/topic/99519-42202-vehicle-state-reloading-with-engine-on/)）：引擎發動中下車走遠，回來後車門、引擎蓋的位置跑掉，而且打不開。原版 `BaseVehicle.shouldUpdateInMeta` 是「警報響、警笛開或引擎運轉」三者之一，所以警報與警笛推測也會，沒實測。
 
 **根因**（javap 對 42.22.2 jar `3c4a7c5f`）：車在上述情況離開已載入範圍時改由 `VirtualVehicle` 在 meta 裡模擬，零件（`VehicleParts`）跟著它。玩家走回來，chunk 載入時建一台新的 `BaseVehicle`，照它自己存檔的零件建好 `models`（每個 `ModelInfo.part` 指向那一份零件）；之後 `VirtualVehicleManager.removeFromMeta` 呼叫 `VirtualVehicle.removeFromMeta(新車)`，offset 17 的 `BaseVehicle.adoptParts(meta 的零件)` 只換 `parts`、`setOwner`、重新 `addToWorld`，不碰 `models`。`ModelInfo.part` 仍指被換掉的舊零件：`playPartAnim` 開頭檢查零件在不在車上就提早結束，門的開關動畫、`postupdate` 依零件狀態補播的姿勢都對不到現在的零件。全 jar 呼叫 `adoptParts` 的只有這一處；`BaseVehicle.addToWorld` 與 `IsoChunk.removeFromWorld` 進出 meta 的那段都以 `!GameServer.server && !GameClient.client` 為條件，多人的客戶端與伺服器都不會走到。
 
@@ -6044,6 +6063,8 @@ beat 欄位：`short` 是走短路徑的乾燥輪（observe 是「on 會走」�
 
 BIG 行：每次啟動前 3 次過半或重找過多（`cause=half`／`reloc`）各印一行，在清 S 之前記下 S 的組成，欄位同心跳的 `sDirty`／`sPetrol`／`sTop`；`active` 是選出的件數（`reloc` 時是當下 S 的件數）。只讀欄位，不呼叫會重算快取的方法。常駐過半時用它看常駐成員是誰（例如原版迴圈不會清的髒容器、車輛油箱），判斷這刀有沒有收益。
 
+組成取樣是診斷，不是選擇的一部分：它自己讀取失敗（例如另一個執行緒正在改那個容器的流體清單）時，這一筆的三個欄位印 `?`、`anomalies` 加 1，不停用；同樣的讀取失敗落在全掃或選擇才會停用。
+
 **開關**：`-Dmdc.fluidDrySkip=0|off`、`2|observe`（預設，未知值也當 observe）、`1|on`；`-Dmdc.fluidDrySkip.auditEvery=<N>`（預設 64）；需重啟，只在伺服器主執行緒生效。off 不掛 listener、不記錄，入口直接回原陣列、afterLoop 不做事。observe 照樣維護 S、組陣列與稽核，但一律回原陣列。
 
 **observe 的成本**：observe 照跑原版全量迴圈，另外多付每個一般乾燥輪的 `selectUsAvg`、重建與稽核的全掃（`scanUsAvg ×（rebuilds＋audits）`）、以及 `touch`／listener 的記錄。這些都在 beat 裡直接讀得到；正式服的實際數字沒量。
@@ -6090,6 +6111,285 @@ BIG 行：每次啟動前 3 次過半或重找過多（`cause=half`／`reloc`）
 **部署**：manifest 新增 4 個 helper class（`zombie/entity/MdcFluidDrySkip.class`、`MdcFluidDrySkip$Fields.class`、`MdcFluidDrySkip$Listener.class`、`MdcFluidDrySkip$View.class`）與 1 個 patched class（`zombie/entity/components/fluids/FluidContainer.class`），`FluidContainerUpdateSystem.class`、`GameEntity.class` 換新。只進伺服器包。
 
 **退場**：`-Dmdc.fluidDrySkip=off` 即回原版。撤刀步驟：刪 `FluidContainer` ClassPatch 與 `addComponent` 的 `HeadCall onAddComponent`；`updateSimulation` 的改道目標改回 `MdcAnimalProbes.fluidEntities`、刪三個 `TailCall afterLoop`、`expectedHits` 4 → 1；`build.ps1` helper 清單刪 `MdcFluidDrySkip` 的 4 個 class、刪 [9zzr/10] 步驟；SmokeCheck 刪 W111 段落與 `FLUID_DRY_SKIP_LOCKED`，W95 的手術後檢查改回只比改道。SmokeCheck 普查或 SHA 鎖變紅時先重新核對有沒有新的 mutator，不改斷言讓它變綠。
+
+---
+
+<a id="2dt"></a>
+## 2dt. 物品數值同步驗證（W112，server，預設 on）
+
+強化伺服器端 `ItemStats`、`SyncItemFields`、`SyncItemActivated` 三個封包的驗證：客戶端送來、會讓物品變好的數值，伺服器不採用。缺口細節不在公開文件描述。
+
+**檢查**：在原版套用之前，把封包欄位改成伺服器保留的值；原版的套用與轉發照跑，轉發給其他客戶端的就是伺服器保留的值。
+- 送出者身上的物品（背包與背包裡的袋子）：耐久、頭部耐久、電量、液體量只收比伺服器低的值；電量或液體量是負數或非數值時留伺服器的。液體的容量與成分留伺服器的，量變少時照客戶端的量調整。`ItemStats` 的電量照送出端的編碼還原成格數再比較，所以 on 時伺服器跟得上客戶端的電量，不會像原版那樣每次同步少一格。
+- 其他容器裡的物品（世界物件、車、地上、屍體）：上面這些數值一律留伺服器的。
+- 修理次數只有伺服器的修理會改，一律留伺服器的。
+- `ItemStats` 的食物欄位不套用、也不轉發，名稱照原版套用（食物改名靠這一包寫回不帶新鮮度字樣的名稱）；溫度、潮濕留伺服器的；液體段不套用、也不轉發（不拿封包裡的容器當套用來源），伺服器那份只照第一條調量。
+- `SyncItemFields` 帶的電量原版不套用、只轉發；轉發的值改成伺服器的。
+- `SyncItemActivated` 帶的電量比伺服器高或小於 0 時，留伺服器的。
+- 切開關時，送出者看到的電量會被拉到伺服器的值。伺服器自己也在扣電，兩邊最多差一個扣電週期，不累積。
+- 名稱、收藏、開關狀態、掛載位置等其他欄位照原版；有 `EditItem` 權限的連線照原版。
+- 和伺服器只差 1 的值照樣不採用，只計數、不記行：多半是伺服器剛扣過、客戶端的舊值還在路上。電量差 2 以內也只計數（原版換算與伺服器自己扣電的落差）。溫度、潮濕與 `SyncItemFields` 轉發的電量不同時只計數。
+
+**手術**（4 個新命中點：3 個頭部插入，加上 `parse` 裡 1 處 `FluidContainer.load` 同形改道；其餘原版指令不改）：
+- `ItemStatsPacket.processServer` 頭部 `MdcItemStatsGuard.statsBegin(packet, connection)`（HeadCall slots 0、2；新 ClassPatch）。
+- `SyncItemActivatedPacket.processServer` 頭部 `activatedBegin`（同上；新 ClassPatch）。
+- `SyncItemFieldsPacket.processServer` 頭部改呼叫 `fieldsBegin`（沿用 W102 的 ClassPatch 與命中點）：第一個呼叫就是 W102 的 `MdcItemModDataGuard.begin`，第二個是 W114 的 `MdcReadPagesGuard.begin`（[2dv](#2dv)），第三個是 W115 的 `MdcClothingStateGuard.fields`（[2dw](#2dw)），之後才在自己的開關之後處理數值。
+- `SyncItemFieldsPacket.parse` 頭部 `parseBegin`（記下這一包與連線），唯一的 `FluidContainer.load` 同形改道 `fluidLoad`：先把客戶端的液體容器讀進暫存容器（讀掉同樣的位元組，格式錯照原版外拋），on 時伺服器那份只在送出者身上、量變少時調整量。observe、off 與 `EditItem` 連線照原版整份載入；沒經過 `parseBegin` 時當成別人的容器。
+
+helper 出例外時（on）把這一包的耐久、電量、溫度與潮濕改成伺服器的值，原版的液體與食物段不套用（已經採用的隨身液體減量照樣保留），記 `anomaly`；`LinkageError` 以外的 `Error` 照常外拋。
+
+console（`kept`／`logged`、`anomaly` 合計每 10 秒最多 20 行；observe 的動詞是 `logged`）：
+
+```text
+[MinidoracatJavaPatch][ItemStatsGuard] 首次生效 mode=on reflect=ok.
+[MinidoracatJavaPatch][ItemStatsGuard] kept via=<stats|fields|fluid|activated> where=<own|world> item=<物品類型>#<id> <欄位>=<客戶端>><伺服器> … connectionPlayers=<…> refused=<n> quiet=<n> suppressed=<n> anomalies=<n>.
+[MinidoracatJavaPatch][ItemStatsGuard] anomaly via=<…> reason=<例外類別> suppressed=<n> anomalies=<n>.
+```
+
+`kept` 行不一定是惡意：客戶端的值比伺服器舊時（伺服器剛改過、客戶端還沒收到）也會記。
+
+**kill switch**：`-Dmdc.itemStatsGuard=0|off` 照原版，`observe` 只記不改，需重啟。W102、W114 各有自己的開關（`-Dmdc.itemModDataGuard`、`-Dmdc.readPagesGuard`），三刀互不影響。
+
+**守門與驗證**：
+- SmokeCheck：上游指紋——`ItemStats.processServer` 恰呼叫 `applyItemStats` 1 次、在轉發之前；`SyncItemFields.parse` 恰 1 處 `FluidContainer.load`；`SyncItemActivated.processServer` 恰讀 `uses` 1 次、交給 `setCurrentUses`。18 個原版方法本體 SHA 鎖：`applyItemStats`，`ItemStatsPacket` 的 `processServer`、`parse`、`write`、`setData`，`SyncItemFields` 的 `processServer`、`parse`，`SyncItemActivated.processServer`，`FluidContainer` 的 `load`、`adjustAmount`、`copyFluidsFrom`、`setCapacity`，`DrainableComboItem` 的 `getMaxUses`、`getUseDelta`、`setCurrentUses`、`getCurrentUsesFloat`，`InventoryItem.setCurrentUses`，`ContainerID.findObject`。手術後四個掛點的形狀，其餘指令、frames 與其餘方法不變。helper 的 catch 只有 `RuntimeException`／`LinkageError`／`ReflectiveOperationException`，每個 `DebugLog.log` 都在含前兩者的 try 內，`fieldsBegin` 的第一個呼叫是 W102 的 `begin`、不在 try 內（配三個負對照：catch 放寬成 `Throwable`、`announce` 的 catch 收窄成只有 `RuntimeException`、拿掉 `announce` 的 try）。
+- `ItemStatsGuardTest`（`build.ps1` [9zzs/10]，on、observe、off、W102 關掉、jar 原版、logthrow 六個 JVM，自驗 argv）：走真 `processServer` 與它呼叫的真套用程式，物品用真的 `DrainableComboItem`、`Food` 與 `FluidContainer`。
+  - on：送出者身上（含背包裡的袋子）的耐久、電量、液體量變好的不採用，變差的各模式都採用（負耐久轉發成 0）；電量照送出端的編碼還原（原版換算少一格作對照），非數值與不到半格的負數不當成用完，真的 0 照收；修理次數變高也不採用；食物改名照收、伺服器存的是乾淨名稱；差 1 照擋、只計數；別人的容器變差也不採用；`EditItem` 照原版。
+  - 液體換成別種、封包裡的容器標成鎖定（別人的容器與自己身上各一）、伺服器容器不能加液（on 量不變）、伺服器物品沒有液體元件（on 不套用液體段、不外拋）；溫度與潮濕留伺服器的；helper 中途出例外時退回伺服器的值；同一包帶 W102 保留鍵時兩刀都生效；`SyncItemFields` 轉發的電量是伺服器的；`parse` 改道讀完的位置與原版 `load` 相同，沒經過 `parseBegin` 時當成別人的容器。
+  - `ItemStats` 回寫的電量經原版換算後恰好是要留的值（maxUses 1、2、3、7、10、20、100、142、166、1000、10000、99999、100000 的每一格；2^23、2^24 以上 float 表示不了每一格，只要求不多給）；`SyncItemActivated` 的電量變高或負數 on 不採用。
+  - observe 結果同原版、記 `logged`；off 與 jar 原版照原版（負對照）。logthrow：日誌拋例外時保護照做、原版照常跑完，`OutOfMemoryError` 照常外拋。
+- 實機 E2E（2026-12-03，9950X3D，42.22.2 專用伺服器以 agent jar `05c5daed` 開服，一般權限的客戶端；情境不公開；帶 agent 的各輪都是 `[mdc-agent] ARMED: 92 patched classes`、零連結錯誤）：on（`w112-on2-1203g`，兩個客戶端）`RESULT PASS`（17 項）——客戶端改好的物品數值伺服器都留原值，console 有首次生效行與 6 行 `kept`；正常遊玩照常：手持手電筒扣電時伺服器跟著扣、兩邊差不超過 1，切開關時送出者被拉回 1 格（原版 0 格），槍械耗損、澆水扣水、食物改名、設為最愛照常同步，伺服器存的食物名稱不帶新鮮度字樣；另一個客戶端看到的物品沒有變好。原版對照（`w112-van2-1203g`，伺服器不帶 agent）`RESULT PASS`（17 項）。observe（`w112-obs-1203f`）與有 `EditItem` 的帳號（`w112-adm-1203f`）`RESULT PASS`（16 項），結果與原版相同；observe 記 `logged` 行、零 `kept`，`EditItem` 零 `kept`。off 用前一版 jar（`w112-off-1203d`）`RESULT PASS`。
+
+**部署**：manifest 新增 `zombie/network/packets/MdcItemStatsGuard.class` 與兩個 patched class（`zombie/network/packets/ItemStatsPacket.class`、`zombie/network/packets/SyncItemActivatedPacket.class`），`SyncItemFieldsPacket.class` 換新（92 個 patched class、285 個命中點、120 個 helper）。只進伺服器包。
+
+**退場**：官方在伺服器端驗證這三個封包帶的物品數值，或 SmokeCheck 的上游指紋／SHA 鎖轉紅時重估。撤刀步驟：刪 `ItemStatsPacket`、`SyncItemActivatedPacket` 兩個 ClassPatch；刪 `SyncItemFieldsPacket.parse` 的 HeadCall 與改道；`build.ps1` helper 清單刪 `MdcItemStatsGuard`、刪 [9zzs/10]；SmokeCheck 刪 W112 段與 `ITEM_STATS_LOCKED`。`processServer` 的頭部與 W114（[2dv](#2dv)）、W115（[2dw](#2dw)）共用：只有 W114 與 W115 都已撤除時，HeadCall 與 W102 檢查的頭部才能改回 `MdcItemModDataGuard.begin`；只要 W114 或 W115 還在，HeadCall 要改指向只依序呼叫仍留著的那些 `begin`／`fields` 的入口（Patcher 每個方法只能掛一個 HeadCall），W102 檢查的頭部改成驗這個入口，另外把 W114／W115 用到的 `MdcItemStatsGuard.own`、`exempt` 搬進留存的 helper，`ITEM_STATS_LOCKED` 裡的 `SyncItemFieldsPacket.processServer` 與 `ContainerID.findObject` 搬進對應的鎖，W114／W115 的 SmokeCheck 契約與行為測試跟著改。
+
+---
+
+<a id="2du"></a>
+## 2du. 物件資料同步驗證（W113，server，預設 observe）
+
+強化伺服器端三個 modData 同步封包的驗證（世界上的物件與角色、格子、容器所屬的物件）：modData 裡只該由伺服器寫的鍵（保留鍵），伺服器不採用客戶端送來的值。缺口細節不在公開文件描述。
+
+**檢查**（enforce）：套用封包之前先記下伺服器那張表的內容，照原版套用，再比對保留鍵：封包改掉的改回伺服器原本的值，封包少帶的補回，封包多帶的拿掉。其他鍵照原版。保留鍵的值是表、內容沒變時，放回伺服器原本那個表物件（不計數、不記錄；巢狀超過 16 層的表不比內容，一律放回）。之後原版的轉發重新序列化伺服器那張表，其他客戶端收到的也是伺服器的值。封包資料不完整時（原版先清空表才讀），保留鍵照樣補回，例外照原版外拋。目標是別的連線的玩家時整包不套用，也不轉發給其他客戶端。observe 只記一行、照原版套用。
+
+**保留鍵**：預設清單在 `MdcObjectModDataGuard.DEFAULT_KEYS`；`-Dmdc.objectModDataExtraKeys`（逗號分隔）只能追加。寫法有四種：全名、`前綴*`、`父鍵.全名`、`父鍵.前綴*`（父鍵的值是表時，表裡一層的鍵；`父鍵.*` 是那張表裡所有字串鍵）。寫錯的條目（頂層只有 `*`、點在頭尾、兩層以上）會略過，首次生效行的 `ignoredSpecs` 是略過的數量。只比字串鍵，只看表自己的鍵（metatable 帶來的不算）；同一份清單套用到所有目標，不分物件種類。清單外的鍵不受影響，一個例外：父鍵底下有保留鍵、封包卻沒帶這個父鍵或把它換成不是表的值時，整個舊父表放回，裡面清單外的鍵也跟著留下。
+
+**不檢查的連線**：有管理選單權限（`UseDebugContextMenu`；原版預設是 observer、gm、moderator、admin）的連線照原版，原版的管理選單要靠這幾個封包改物件資料。
+
+**已知限制**：
+- 送出封包的客戶端不會收到校正：它本機那份在伺服器下次同步這個物件之前，維持自己改的樣子。
+- 玩家可以改自己角色 modData 裡清單外的鍵（原版與許多 MOD 的客戶端都這樣存資料）。這刀只管這三個封包：角色資料另有同步路徑不在範圍內，清單與旗標保護不了角色 modData 裡的鍵。伺服器要信任的資料不要放在玩家的 modData。
+- 物品的 modData 走另一個封包，由 [W102](#2dj) 處理；清單各自設定。
+
+**手術**：三個 ClassPatch，各改 `parse(ByteBufferReader, IConnection)` 與 `processServer(PacketType, UdpConnection)`。`parse` 頭部 `MdcObjectModDataGuard.begin(packet, connection)`（HeadCall slots 0、2）記下送出者；方法內寫進伺服器那張表的呼叫同形改道到 helper。`processServer` 的轉發呼叫（格子封包另含 Lua 事件）同形改道：整包沒套用的封包直接返回，其他照原樣呼叫。`ObjectModDataPacket.parse` 在封包沒帶 modData、伺服器那張表也是空的時不寫表，helper 沒機會在 `parse` 判目標，改在 `relayNear` 補判：目標是別的連線的玩家時一樣記一行、enforce 不轉發。
+
+| class | `parse` 改道 | `processServer` 改道 | 命中 |
+|---|---|---|---|
+| `ObjectModDataPacket` | `KahluaTable.load` → `load`、`KahluaTable.wipe` → `wipe` | `sendToRelativeClients` → `relayNear` | 3＋1 |
+| `ReceiveModDataPacket` | `KahluaTable.load` 兩處 → `load`、`ServerMap.getGridSquare` → `square` | `LuaEventManager.triggerEvent` → `event`、`UdpConnection.isRelevantTo` → `relevant` | 4＋2 |
+| `ReceiveContainerModDataPacket` | `KahluaTable.load` → `load`、`ItemContainer.getParent` → `parent` | `sendToClients` → `relayAll` | 3＋1 |
+
+`square` 與 `parent` 照原樣呼叫，只多記下目標。`ReceiveModDataPacket` 客戶端分支的 `load` 也改道，helper 在 `GameClient.client` 時原樣呼叫。helper 判不出目標、讀不了伺服器那張表或比對失敗（例外）時：enforce 整包不套用（已套用的整張表還原）並記一行 `dropped`，observe 照原版；還原本身也失敗時記 `restore-failed`，把那個例外丟出 `parse`（`LinkageError` 包成 `IllegalStateException`，原版主迴圈只接 `Exception`），這一包不再處理、也不轉發；helper 其他地方 `LinkageError` 以外的 `Error` 照常外拋。原版 `load`／`wipe` 的呼叫在 helper 判斷與快照用的 try 之外；它丟 `RuntimeException` 時 helper 只接這一次，補回保留鍵後把同一個例外原樣丟出去。
+
+console（一包一行；三種額度各算各的，每 10 秒：一般 20 行、只有 `del` 的包 3 行、別人的玩家與判斷／比對失敗的行 5 行——enforce 的 `refused`／`dropped`／`restore-failed`，observe 的 `logged`）：
+
+```text
+[MinidoracatJavaPatch][ObjectModDataGuard] 首次生效 mode=<observe|enforce> keys=<預設清單> extra=<追加> ignoredSpecs=<n>.
+[MinidoracatJavaPatch][ObjectModDataGuard] pkt=<封包> target=<類別>@<x>,<y>,<z> ops=<add|set|del>:<鍵>[(<舊值>><新值>)],… dist=<格數> connectionPlayers=<…> action=<restored|logged> add=<n> set=<n> del=<n> foreign=<n> exempt=<n> suppressed=<n> anomalies=<n>.
+[MinidoracatJavaPatch][ObjectModDataGuard] pkt=<封包> target=<類別>@<x>,<y>,<z> foreign dist=<格數> connectionPlayers=<…> action=<refused|logged> ….
+[MinidoracatJavaPatch][ObjectModDataGuard] pkt=<封包> target=<…> reason=<例外類別> dist=<…> connectionPlayers=<…> action=<dropped|restore-failed|logged> ….
+```
+
+`add`＝封包多帶了保留鍵，`set`＝值不同（父鍵被換成不是表的值記 `set:<父鍵>.*`），`del`＝封包少帶。值只印字串、數字與布林，其他印種類；鍵與值裡的 `, : ( ) > =` 與空白印成底線。`dist` 是這條連線最近的玩家到目標的水平格數。這些行不一定是惡意：伺服器剛改過保留鍵、客戶端那份還沒更新時送出的封包會記 `set` 或 `del`。
+
+**開關**：`-Dmdc.objectModDataGuard=observe|enforce|off`（`0` 也是 off），預設 observe，需重啟。off 照原版。
+
+**守門與驗證**：
+- SmokeCheck：上游指紋——三個封包伺服器仍收（`@PacketSetting` 的伺服器位元）、`parse` 仍把封包內容直接載入表、每個改道點的數量；`KahluaTableImpl` 的 `load`／`wipe`／`iterator`、三個封包的 `parse`／`write`／`processServer`、分派端 `PacketType.onServerPacket`、`MovingObject.getObject`、`UdpConnection.hasPlayer`、`ItemContainer.getParent`、`GameServer.mainLoopDealWithNetData` 本體 SHA 鎖（各配負對照）；手術後三個 `parse` 只多頭部三條指令、改道點換成 helper，三個 `processServer` 只有轉發呼叫換成 helper，其餘指令、try 範圍與 frames 不變，其餘方法不變；helper 的 catch 只有 `RuntimeException`／`LinkageError`，每個 `DebugLog.log` 都在含這兩種的 try 內（配放寬成 `Throwable`、拿掉 try 兩個負對照），原版丟例外時補回保留鍵後原樣重拋。
+- `ObjectModDataGuardTest`（`build.ps1` [9zzt/10]，enforce、observe、預設、off、jar 原版、追加保留鍵、logthrow 七個 JVM）：走三個封包真的 `parse` 與 `processServer`。enforce：保留鍵被改、少帶、多帶、巢狀一層、父鍵不見或不是表（整個舊父表放回）、「沒有 modData」的清空路徑、資料不完整，伺服器那張表的保留鍵都是原值、其他鍵照封包；內容相同不記、放回的是原本的表物件，深度上限內外各一例；metatable 共用的父表不被動到（封包有帶、沒帶父鍵各一例）；別人的玩家整包不套用，自己的玩家與動物只守保留鍵；判斷失敗與比對失敗整包不套用，還原也失敗時記 `restore-failed` 並外拋；沒套用的包不轉發（含 `parse` 沒寫表、在轉發點補判的別人玩家），有套用的照轉發；有管理選單權限的連線照原版，其他身分照守；三種 log 額度各自的行數。observe 只記不改、照轉發；off 與 jar 原版整份照收、照轉發（負對照）；追加的鍵（含 `父鍵.*`）與預設的鍵都守住，寫錯的條目略過；logthrow：日誌一寫就拋例外時保護照做。
+
+**部署**：manifest 新增 2 個 helper class（`zombie/network/packets/MdcObjectModDataGuard.class`、`MdcObjectModDataGuard$Rules.class`）與 3 個 patched class（`ObjectModDataPacket.class`、`service/ReceiveModDataPacket.class`、`service/ReceiveContainerModDataPacket.class`）。只進伺服器包。
+
+**退場**：`-Dmdc.objectModDataGuard=off` 即回原版。官方在伺服器端驗證這三個封包的內容，或 SmokeCheck 的上游指紋／SHA 鎖轉紅時重估。
+
+---
+
+<a id="2dv"></a>
+## 2dv. 書本已讀頁數同步驗證（W114，server，預設 on）
+
+強化伺服器端 `SyncItemFields` 封包裡書本已讀頁數的驗證：書本頁數不採用客戶端送來、比伺服器高的值，角色的已讀紀錄不採用客戶端送來的值。缺口細節不在公開文件描述。
+
+**檢查**（on）：原版拿封包裡同一個已讀頁數，同時寫進書本身與容器所屬角色的已讀紀錄；這刀讓兩邊各自和伺服器的值比。
+- 書本身的頁數：送出者身上的書（背包與背包裡的袋子）只收不高於伺服器的值；其他容器裡的書（世界物件、車、地上、屍體）一律留伺服器的；負數留伺服器的。
+- 角色的已讀紀錄：客戶端送來的值和伺服器紀錄不同時一律不寫（變高、變低、負數都一樣），紀錄只由伺服器自己的讀書流程改變，所以也不會為沒有紀錄的書用高於 0 的值新增一筆。容器屬於別的角色時一律不寫。
+- 筆記內容（`customPages`）、名稱、收藏等其他欄位照原版；有 `EditItem` 權限的連線照原版。
+- 書本頁數被拒、送來的值不是負數而且和伺服器只差 1 時，只計數、不記行。只有角色紀錄被拒的包也只計數：客戶端把伺服器的書本頁數原樣送回、或送來比紀錄低的值時會這樣，正常遊玩也會發生。
+
+**手術**（1 個新命中點；其餘原版指令不改）：
+- `SyncItemFieldsPacket.processServer` 頭部沿用 W102／W112 的 `fieldsBegin`：它第二個呼叫是 `MdcReadPagesGuard.begin(packet, connection)`，在 W102 之後、W112 的開關判斷之前，所以 W102、W112 關掉時這刀照擋。`begin` 改寫封包的頁數欄位，並判好角色紀錄要寫的值。
+- `SyncItemFieldsPacket.setAlreadyReadPagesForCharacter` 裡唯一的 `IsoGameCharacter.setAlreadyReadPages` 同形改道到 `charPages`：照 `begin` 判好的值寫或不寫；這一包沒判過時（off、observe、`EditItem` 連線）照原版寫。
+
+helper 出例外時（on）角色紀錄不寫，記 `anomaly`；已經找到書之後才出例外時書本頁數留伺服器的，找到書之前出例外時書本頁數照原版套用。`LinkageError` 以外的 `Error` 照常外拋。反射拿不到封包的容器欄位時（首次生效行 `reflect=missing`），角色紀錄不寫，書本頁數照原版套用。
+
+console（`kept`／`logged` 與 `anomaly` 合計每 10 秒最多 20 行；observe 的動詞是 `logged`）：
+
+```text
+[MinidoracatJavaPatch][ReadPagesGuard] 首次生效 mode=<on|observe|off> reflect=<ok|missing>.
+[MinidoracatJavaPatch][ReadPagesGuard] kept where=<own|world> item=<物品類型>#<id> pages=<客戶端>><伺服器> char=<角色紀錄|-> connectionPlayers=<…> refused=<n> quiet=<n> suppressed=<n> anomalies=<n>.
+[MinidoracatJavaPatch][ReadPagesGuard] anomaly reason=<例外類別> suppressed=<n> anomalies=<n>.
+```
+
+`kept` 行不一定是惡意：客戶端的值比伺服器舊時（伺服器剛改過、客戶端還沒收到）也會記。
+
+**開關**：`-Dmdc.readPagesGuard=0|off` 照原版，`observe` 只記不改，需重啟。和 W102、W112 的開關互不影響。
+
+**已知限制**：送出封包的客戶端不會收到校正（同 W102、W112）。上線前已經寫進角色紀錄的頁數分不出來，不會改回。
+
+**守門與驗證**：
+- SmokeCheck：上游指紋——`processServer` 恰讀已讀頁數欄位 1 次、緊接交給 `Literature.setAlreadyReadPages`，之後恰呼叫 `setAlreadyReadPagesForCharacter` 1 次（全 class 恰 2 處：`processServer`、`processClient` 各 1）；該方法恰 1 處 `IsoGameCharacter.setAlreadyReadPages`。6 個原版方法本體 SHA 鎖（各配負對照）：`setAlreadyReadPagesForCharacter`，`IsoGameCharacter` 的 `getAlreadyReadPages`、`setAlreadyReadPages`，`Literature` 的 `getAlreadyReadPages`、`setAlreadyReadPages`，`ContainerID.parse`；`processServer` 與 `ContainerID.findObject` 在 W112 的鎖裡。手術後 `setAlreadyReadPagesForCharacter` 只有那一處換成 helper，其餘指令與 frames 不變；`SyncItemFieldsPacket` 其餘方法不變（W102 檢查）。helper 的 catch 只有 `RuntimeException`／`LinkageError`／`ReflectiveOperationException`，每個 `DebugLog.log` 都在含前兩者的 try 內，`fieldsBegin` 的第二個呼叫是 `MdcReadPagesGuard.begin`、不在 try 內、方法開頭到它之間沒有跳轉或 return（配兩個負對照：catch 放寬成 `Throwable`、在 W114 的 `begin` 前插一個 return，都會紅）。
+- `ReadPagesGuardTest`（`build.ps1` [9zzu/10]，on、observe、off、W112 關掉、W102 關掉、jar 原版、logthrow 七個 JVM，自驗 argv）：走真 `processServer` 與真 `setAlreadyReadPagesForCharacter`，書是真的 `Literature`，角色的已讀紀錄也是真的。
+  - on：自己背包變高時書與紀錄都不變、變低時書照收、紀錄不變（只計數）、相等不計數、負數留伺服器的（0 送 -1 也記行）；書比紀錄高時原樣送回，書不變、紀錄不寫、只計數；紀錄用封包原值判；沒有紀錄的書不會用高值新增；40 送 41 照擋、只計數；袋子（含屬於自己的袋子）與世界容器照規則，世界容器即使屬於送出者也不寫角色紀錄；容器屬於別的角色時那個角色的紀錄一律不寫；`EditItem` 照原版，被拒一包後、或判完但原版沒走到寫紀錄時，緊接的 `EditItem` 包不受影響；不是書不碰；同一包帶 W102 保留鍵與 W112 耐久時三刀各自生效；helper 中途出例外時角色不寫、書留伺服器的、不外拋。
+  - observe 結果同原版、記 `logged`；off 與 jar 原版照原版（負對照）；W112、W102 關掉時這刀照擋。logthrow：日誌拋例外時保護照做，`OutOfMemoryError` 照常外拋。
+- 實機 E2E（2026-12-05，9950X3D，42.22.2 專用伺服器；情境不公開；帶 agent 的各輪都是 `[mdc-agent] ARMED: 95 patched classes`、零連結錯誤）：on（`w114-on-1205b`，一般權限的客戶端，agent jar `4a49eef0`，`MdcReadPagesGuard`、`MdcItemStatsGuard` 與 patched `SyncItemFieldsPacket` 和這個 commit 的建置逐位元相同）`RESULT PASS`（10 項）——客戶端送高的頁數，伺服器的書與角色紀錄都留原值；送低的頁數，書照收、角色紀錄不變；console 有首次生效行與 2 行 `kept`；照常讀書時頁數照常推進。原版對照（`w114-van-1205a`，伺服器不帶 agent）、observe（`w114-obs-1205a`）、off（`w114-off-1205a`）與有 `EditItem` 的帳號（`w114-adm-1205a`）用前一版 agent jar `890b6b70`（和這個 commit 只差角色紀錄的一個判斷，只影響 on 模式的寫入與計數）`RESULT PASS`（9 項），結果與原版相同；observe 記 2 行 `logged`、零 `kept`，off 與 `EditItem` 零 `kept`。
+
+**部署**：manifest 新增 `zombie/network/packets/MdcReadPagesGuard.class`，`SyncItemFieldsPacket.class` 換新（95 個 patched class、300 個命中點、123 個 helper）。只進伺服器包。
+
+**退場**：`-Dmdc.readPagesGuard=off` 即回原版。官方在伺服器端驗證這個封包帶的已讀頁數，或 SmokeCheck 的上游指紋／SHA 鎖轉紅時重估；這刀要擋的效果取決於原版 Lua（不在 jar、SHA 鎖不到），遊戲更新後要重跑實機 E2E。撤刀步驟：刪 `PatchConfig` 的 `setAlreadyReadPagesForCharacter` 改道與 `fieldsBegin` 的第二個呼叫；`build.ps1` helper 清單刪 `MdcReadPagesGuard`、刪 [9zzu/10]；SmokeCheck 刪 W114 段與 `READ_PAGES_LOCKED`，W102 檢查的 `otherMethodsSame` 拿掉 `setAlreadyReadPagesForCharacter`。W115（[2dw](#2dw)）的 `SmokeCheck` 檢查 `fieldsBegin` 第三個呼叫是 `MdcClothingStateGuard.fields`，若撤除 W114 要同步調整該位置與 W115 契約。
+
+---
+
+<a id="2dw"></a>
+## 2dw. 衣物狀態同步驗證（W115，server，預設 on）
+
+強化伺服器端三個衣物狀態同步封包（`SyncItemFields`、`SyncClothing`、`SyncVisuals`）的驗證：伺服器維持自己那份補丁與補丁外觀，依容器位置與規則只接收允許變動的破洞與血／髒，並且不採用 `SyncVisuals` 尾端送來的衣物耐久；背包等非 `Clothing` 穿戴物照原版。缺口細節不在公開文件描述。
+
+**檢查**（on）：
+- 補丁（新增、移除、裁縫等級、布料種類、`hasHole` 與 `ItemVisual` 補丁外觀）：三個封包一律維持伺服器的補丁物件（保留原有的 `conditionGain`）與補丁外觀。原版只在容器沒有 parent 且有 sourceGrid（地上的物品）時把 `SyncItemFields` 轉發給附近玩家；on 時 `SyncItemFields` 一律將封包的 `dirtyness` 與 `bloodLevel` 換成伺服器衣物的值，會轉發時把封包 `patches` 換成伺服器的補丁（封包沒帶外觀段且伺服器有外觀時，`itemVisual` 換成伺服器外觀的拷貝，含補丁外觀），不轉發時把 `patches` 清成 null；伺服器 `getVisual()` 為 null 時 `itemVisual` 設成 null；`fields`、`removeAllPatches`、`addPatchForSync` 三個入口出過例外的那一包不轉發。另外兩個封包轉發時本來就從伺服器物件重讀。
+- 破洞：送出者自己身上的衣物（`PlayerInventory` 與背包裡的袋子）只接收「伺服器該部位沒有補丁」的新增破洞，不接收任何破洞移除；其他容器（世界物件、車、地上、屍體）裡的衣物一律留伺服器的破洞。有補丁部位的新增與自己身上只少 1 個洞只計 `quiet`、不印行；自己身上少 2 個洞以上或其他容器的新增／移除會印行。
+- 各部位血、髒：送出者自己身上的衣物各部位取 `max(伺服器, 客戶端)`；`SyncVisuals` 只要任一部位收下變高就以 `BloodClothingType.calcTotalBloodLevel`／`calcTotalDirtLevel` 重算衣物總血量／總髒度，`SyncItemFields` 跟原版一樣不動伺服器的總量；其他容器裡的衣物一律留伺服器的血與髒。差 1/255 以內不計數、不印行；自己身上降幅 ≤ 0.05 只計 `quiet`、不印行；自己身上降幅 > 0.05 或其他容器的差異會印行。
+- 非 `Clothing` 穿戴物與 `SyncVisuals` 尾端欄位：背包（`InventoryContainer`）等不是 `Clothing` 的穿戴物照原版由 `parse` 照收外觀、`visualsApply` 跳過；`Clothing` 尾端的耐久（`condition`）一律留伺服器的（鞋子踩踏耗損走 `SyncItemFields`，由 [W112](#2dt) 依既有規則處理）；血與髒總量只隨上面的重算規則更新。
+- 既有欄位與豁免：名稱、收藏、掛載位置與 modData 等其他欄位照原版；`SyncItemFields` 裡的鞋子耐久／modData／書本頁數仍由 [W112](#2dt)、[W102](#2dj)、[W114](#2dv) 處理；有 `EditItem` 權限的連線照原版處理且不留殘餘狀態。
+
+**手術**（7 個新命中點，沿用既有三個 ClassPatch，不改原版其餘指令與 frames）：
+- `SyncItemFieldsPacket`（沿用 W102／W112／W114 的 ClassPatch，不新增重複 ClassPatch）：`processServer` 頭部 `fieldsBegin` 第三個呼叫是 `MdcClothingStateGuard.fields(packet, connection)`（在 W114 之後、W112 開關之前，W102／W112 關掉時照擋），方法內唯一的 `sendToRelativeClients` 同形改道到 `MdcClothingStateGuard.forward`（on 時這三個入口出過例外的那一包直接返回、不轉發，其他照原版）；`processClothing` 裡唯一的 `Clothing.removeAllPatches` 與 `Clothing.addPatchForSync` 同形改道到 helper，阻止清除或重寫伺服器補丁並代換封包的補丁與外觀供轉發。
+- `SyncClothingPacket`（沿用 [W103](#2dk) 的 ClassPatch）：`parse` 頭部插入 `MdcClothingStateGuard.clothingParse(reader, connection)` 記下這一包的 buffer 與連線；`parseClothing` 裡唯一的 `ItemContainer.getItemWithID` 同形改道到 `clothingItem`，on 時於記錄差異後回傳 null 讓原版吃掉補丁位元組但不改衣物（observe 回原物件並用 absolute get 偷看差異）。
+- `SyncVisualsPacket`（沿用 [W20](#2ah) 的 ClassPatch）：`parse` 裡唯一的 `IsoPlayer.getItemVisuals` 同形改道到 `visualsList`，on 時記下真陣列並只將 `out` 中 `getInventoryItem() instanceof Clothing` 的格子換成空白 `ItemVisual`（對伺服器衣物零寫入，背包等非 `Clothing` 格子留給原版照寫；observe 改拍快照）；`processServer` 頭部插入 `MdcClothingStateGuard.visualsApply(packet, connection)`（HeadCall slots 0、2），on 時逐件對 `Clothing` 合併並視部位血／髒升高重算總量（非 `Clothing` 格子跳過）、observe 時比對前後快照與 `cond` 差異只記。
+
+**例外與降級**：`fields`、`removeAllPatches`、`addPatchForSync` 出例外時（on）記 `anomaly`、把封包 `patches` 設成 null（`fields` 另把 `itemVisual` 設成 null）、記下該包由 `forward` 攔下不轉發，並守住補丁不被移除或覆寫，讀不到伺服器狀態時不讓這一包被轉發；`clothingItem` 缺 buffer 或出例外時（on）記 `anomaly` 並回傳 null 不改補丁；`visualsList` 出例外時（on）將 `out` 填成空白 `ItemVisual` 使該包對伺服器零寫入；`visualsApply` 驗連線不符（`parse` 與 `processServer` 非同一連線）時不合併並記 `anomaly`，逐件合併中途出例外時每件各自照規則合併（前面幾件已合併、後面的留伺服器值）並記 `anomaly`。各處 `LinkageError` 以外的 `Error` 照常外拋。
+
+console（`kept`／`logged`、`anomaly` 合計每 10 秒最多 20 行，超過只計 `suppressed`；差異備註超過 256 字元時截斷並加 `…`；observe 的動詞是 `logged`）：
+
+```text
+[MinidoracatJavaPatch][ClothingStateGuard] 首次生效 mode=<on|observe|off>.
+[MinidoracatJavaPatch][ClothingStateGuard] kept via=<SyncItemFields|SyncClothing|SyncVisuals> where=<own|world> item=<物品類型>#<id> <差異> connectionPlayers=<…> refused=<n> quiet=<n> suppressed=<n> anomalies=<n>.
+[MinidoracatJavaPatch][ClothingStateGuard] anomaly via=<SyncItemFields|SyncClothing|SyncVisuals> reason=<例外類別> suppressed=<n> anomalies=<n>.
+```
+
+`kept` 行不一定是惡意：客戶端狀態比伺服器舊（例如剛縫補、洗淨或伺服器剛調整狀態而客戶端尚未收到同步）時也會記一行。
+
+**開關**：`-Dmdc.clothingStateGuard=on|observe|off`（`0` 也是 off），預設 `on`，需重啟。`observe` 只記差異、完全照原版套用；on 與 observe 記錄的差異有兩處不同：`SyncVisuals` 的 on 只比外觀（補丁物件與尾端耐久直接留伺服器值、不計數，補丁差異由外觀補丁旗標判定；`observe` 另比對補丁物件與尾端 `cond=現值→舊值`），`SyncItemFields` 只有補丁外觀不同、補丁物件相同時不計數。`observe` 會在交回原版前結算已辨識的補丁差異，輸出仍受限流。`off` 照原版不記。和 W102、W103、W112、W114 的開關互不影響。
+
+**已知限制**：送出封包的客戶端不會收到校正（同 W102、W112、W114）：在伺服器下次同步那件衣物之前，客戶端本機仍保留自己算的視覺或補丁狀態；其他玩家若由 `SyncItemFields` 轉發則會收到伺服器保留的補丁與外觀，另外兩個封包轉發時本來就從伺服器重讀。on 模式下 helper 出例外的那一包 `SyncItemFields` 整包不轉發，附近玩家要等那件物品下次同步，才會看到這包已在伺服器套用的其他欄位（名稱、耐久等）。上線前已經存在的衣物狀態無法區分，不會回溯調整。本刀只涵蓋這三個封包中的衣物補丁、破洞、各部位血／髒與 `SyncVisuals` 尾端衣物耐久；身體本身的血與髒、背包等非 `Clothing` 穿戴物或其他物品／容器的同步路徑不在範圍內。
+
+**守門與驗證**：
+- SmokeCheck：上游指紋——`SyncItemFieldsPacket.processServer` 恰呼叫 `processClothing` 1 次與 `sendToRelativeClients` 1 次（後者在前者之後）、`processClothing` 恰 1 處 `removeAllPatches`／`addPatchForSync` 與四個 `copy*`；`SyncClothingPacket.parse` 恰呼叫 `parseClothing` 1 次、`parseClothing` 恰 1 處 `getItemWithID`／`removeAllPatches`／`addPatchForSync`、`writeClothing` 恰 1 處讀伺服器衣物與補丁；`SyncVisualsPacket.parse` 恰 1 處 `getItemVisuals`／`removeAllPatches`／`parsePatches`／`setConditionNoSound`、`processServer` 恰 1 處 `sendToClients`、`write` 恰 1 處呼叫 `getItemVisuals`，且 `PacketTypes$PacketType.onServerPacket` 先 `parseServer` 再 `processServer`。42 個原版方法本體 SHA 鎖（各配負對照）：涵蓋三個封包的相關方法（含 `SyncItemFieldsPacket.writePatches`／`writeItemVisual`）、`INetworkPacket.sendToRelativeClients`、`ContainerID.set`、`GameServer.getConnectionFromPlayer`、`Clothing` 的補丁操作與 `getPatchesNumber`、`ItemVisual` 讀寫與拷貝、`WornItems.getItemVisuals`、`IsoPlayer.getItemVisuals`、`BloodClothingType` 的 `calcTotalBloodLevel`／`calcTotalDirtLevel`／`addHole` 及 `InventoryItem.setContainer`。手術後逐方法比對 7 個掛點（含 `SyncItemFieldsPacket.processServer` 恰 1 處 `forward` 改道且原 `sendToRelativeClients` 歸零）與其餘指令／frames 不變；helper 的 catch 只准 `RuntimeException`／`LinkageError`／`ReflectiveOperationException`、每個 `DebugLog.log` 都在含前兩者的 try 內、五個改道各委派原方法恰 1 次且在 try 外、`fieldsBegin` 第三個呼叫是 `MdcClothingStateGuard.fields` 且不在 try 內、無跳轉可達（配四個負對照：`SyncVisuals.write`／`SyncClothing.writeClothing` 未被改道、catch 放寬成 `Throwable`、`announce` 移除 try、`fields` 前插 `RETURN` 均轉紅）。
+- `ClothingStateGuardTest`（`build.ps1` [9zzv/10]，on、observe、off、W112 off、W102 off、jar 原版、logthrow 七個 JVM，自驗 argv）：`SyncClothing` 與 `SyncVisuals` 走真實 `ByteBufferWriter`／`ByteBufferReader`、`parse` 與 `processServer`，`SyncItemFields` 直接設欄位後跑 `processServer` 並以 `write` 與 `readItemVisual`／`readPatches`／序列化位元組解回驗證轉發內容與總量；使用真實 `Clothing`、`InventoryContainer`、`ItemVisual`、`ClothingPatch` 與 `WornItems`，並以 `ForwardProbeConn` 實測轉發計數。涵蓋一致封包（同一個補丁物件與 `conditionGain` 保留、零 `refused`）、超出範圍的補丁參數、少補丁／`p.patches==null`／缺視覺段（不外拋且補丁外觀不變）、送出者身上 `SyncVisuals` 與 `SyncItemFields` 破洞（少 1 洞計 `quiet`、少 2 洞印行、有補丁部位新增洞計 `quiet` 不收、無補丁部位新增洞照收）、血／髒（只收增加；`SyncVisuals` 連續 `+1/255` 單步均重算總量，`SyncItemFields` 不動總量；差 1/255 不計、`≤ 0.05` 計 `quiet`、`> 0.05` 印行）、`SyncVisuals` 尾端耐久高低皆留伺服器值與背包等非 `Clothing` 穿戴物照原版、地上轉發容器（7a／7b 伺服器總血量與總髒度互異並從序列化位元組驗轉發總量；7a 驗全模式轉發計數 +1；7b 驗封包缺外觀段時補帶伺服器外觀拷貝含 P0 髒度保留；7e 驗 helper 例外時 guard 不轉發且 observe／off／vanilla 照轉發；7f 驗伺服器衣物沒有外觀時照轉發其他欄位（計數 +1）、guard 不附外觀；7g 驗同一個封包物件重用時，前一包在不轉發容器出例外不影響下一包轉發）與不轉發容器（玩家身上／木箱不組 `patches` 且容器不變、總血髒留伺服器值）、`SyncVisuals` 數量不符（`isConsistent` 為 false 不進 `processServer`）與讀到第二件時封包截斷（只接受 `BufferUnderflowException` 且配原版對照驗證第一件 Clothing 零寫入）且無殘留、`EditItem` 豁免與無殘留、同連線第二玩家與查不到連線視同不豁免、跨連線 `SyncVisuals` 記 `anomaly` 且不合併、三個封包 helper 例外不外拋並留伺服器值（`SyncItemFields` 另清空 `patches`／`itemVisual`）、W102／W112／W114 與鞋子耐久降低同包生效、observe（含 `cond=` 與交回原版前先寫出記錄）、長備註超過 256 字元截斷並加 `…`、off／jar 原版負對照、20 行/10 秒限流與 `suppressed`/`quiet`、logthrow（`DebugLog` 拋 `IllegalStateException` 時保護照做、拋 `OutOfMemoryError` 時照常外拋）。
+
+**部署**：manifest 新增 `zombie/network/packets/MdcClothingStateGuard.class`，`SyncItemFieldsPacket.class`、`SyncClothingPacket.class`、`SyncVisualsPacket.class` 三個 patched class 換新（95 個 patched class、307 個命中點、124 個 helper）。只進伺服器包。
+
+**退場**：`-Dmdc.clothingStateGuard=off` 即回原版。官方在伺服器端驗證這三個封包的衣物狀態，或 SmokeCheck 的上游指紋／SHA 鎖轉紅時重估。撤刀步驟：從 `SyncItemFieldsPacket`、`SyncClothingPacket`、`SyncVisualsPacket` 既有三個 `ClassPatch` 中移除 W115 各自新增的 `MethodOp` 與 `SyncItemFieldsPacket.processServer` 的 `forward` redirect（`expectedHits` 2 → 1，不得整筆刪除仍由 W102／W112／W114／W103／W20 使用的 ClassPatch），調整 `W20` `SyncVisualsPacket.parse` 的 `expectedHits`（3 → 2）；從 `MdcItemStatsGuard.fieldsBegin` 移除第三行的 `MdcClothingStateGuard.fields(p, c)`；`build.ps1` helper 清單刪 `MdcClothingStateGuard`、刪 [9zzv/10]；SmokeCheck 刪 W115 段與 `CLOTHING_STATE_LOCKED`，並把 W102（`processServer` 比對與 `processClothing`）與 W103（`parse`、`parseClothing`）的檢查／略過清單還原（若 W103 已先撤刀，需確認 W103 留下的 `SyncClothingPacket` 鎖與 ClassPatch 一併清理）。
+
+---
+
+<a id="2dx"></a>
+## 2dx. 同一格超過 8 種檯面高度時，放上或拿走東西丟越界例外（W116，server＋client，預設 on；client 包 0.3.10）
+
+**症狀**（正式服 2026-12-05～06）：伺服器三份 log 共 66 次 `ArrayIndexOutOfBoundsException: Index 8 out of bounds for length 8`，堆疊是 `IsoGridSquare.fixPlacedItemRenderOffsets` ← `IsoGridSquare.AddSpecialObject`，共 17 格。原版搬家具可以把矮箱一層層疊上去（家具總高上限 96，Surface 7＋ItemHeight 7 的箱子能疊 13 層），第 9 層起每放一個就丟一次；疊到 9 種高度以上的格子，之後在那格加或移任何不是地上物品的物件都會丟。客戶端收到伺服器的移除時一樣會丟（`RemoveItemFromSquarePacket` 在客戶端走 `RemoveTileObject`）。
+
+**根因**（javap 對 42.22.2 jar `3c4a7c5f`）：`fixPlacedItemRenderOffsets()` 把格子上每個物件的 `PZMath.roundToInt(getSurfaceOffsetNoTable())` 中大於 0、還沒出現過的值依序寫進 `private static final int[] SURFACE_OFFSETS`（`<clinit>` 是 `bipush 8; newarray int`），再把每個不是延伸放置的地上物品（`IsoWorldInventoryObject`）的 `zoff` 吸附到這些高度。`getSurfaceOffsetNoTable` 是 sprite 的 Surface 與 ItemHeight（各 0–127）加上任意 float 的 `renderYOffset`（Lua 可設、存檔會讀回），不同值的數量只受物件數限制；第 9 種就越界。三個呼叫者（`AddSpecialObject`、`AddTileObject`、`RemoveTileObject`，都在 `if (!(obj instanceof IsoWorldInventoryObject))` 裡）在它之後的步驟全部沒跑：加物件時是 LOS 快取、燈光重算、`IsoGridOcclusionData`（加的是自建地板時）、`MapCollisionData`、`PolygonalMap2`、`IsoRegions` 的更新（`AddSpecialObject` 另有 `invalidateRenderChunkLevel`）；移除時是 `MapCollisionData`、`OnTileRemoved` 事件、`PolygonalMap2`、`IsoRegions`。地上物品的高度也沒修正。物件本身在呼叫它之前已經加進或移出格子；Kahlua 記下例外後吞掉，Lua 照常往下跑。讀檔不呼叫這個方法。
+
+**手術**：`fixPlacedItemRenderOffsets()V` 內 9 個命中點，堆疊形狀不變、只做線性改道與插入、frames 保留（`invokeinterface` 換成較短的 `invokestatic`，另插 9 條指令）：唯一的 `invokeinterface List.size`（offset 4）同形改道 `SurfaceOffsetGuard.size(List)`，照原版取物件數 n，並確保本執行緒的緩衝長度至少是 max(8, n)；7 個 `getstatic SURFACE_OFFSETS`（offset 55、67、87、172、181、192、210）之後各接 `SurfaceOffsetGuard.offsets([I)[I`，換成這份緩衝；唯一的 `RETURN` 前 `aload_0; invokestatic SurfaceOffsetGuard.after` 只做觀測。第一圈每次寫入的位置是目前不同值的個數，最多寫 n 次（物件都沒有正高度時寫位置 0），所以位置一定小於 max(1, n)，不會越界。方法每次都先寫再讀（`PZArrayUtil.contains` 只看已寫入的部分，SmokeCheck 鎖了它與 `indexOf` 的原版本體），緩衝不必清零。演算法照原版：8 種以內的結果和原版逐位相同；超過 8 種時照原版本意吸附到全部高度，不截斷、不排序。緩衝每條執行緒一份（`ThreadLocal`）：共用陣列長大時要換掉，另一條執行緒跑到一半會讀到新陣列的 0；原版共用 static 陣列時兩條執行緒同時跑會互相蓋掉，這個情況也一起沒了（原版有沒有兩條執行緒同時呼叫沒查，本刀不依賴它）。伺服器掛在 W60／W37／W66 既有的 `IsoGridSquare` ClassPatch；client 包在 standard、lowmem 新增 `IsoGridSquare` ClassPatch，相容版不裝（PZ_Optimization 也換 `IsoGridSquare`，它那份一樣是 `new int[8]`）；三個 recipe 進版 v3.11。
+
+**kill switch**：`-Dmdc.surfaceOffsetGuard=off`（或 `0`）用原陣列、原版行為，需重啟。超過 8 種高度時（原版這次會丟例外）在 console.txt 記一行，前 20 次逐筆、之後每 100 次一行：
+
+```text
+[MinidoracatJavaPatch][SurfaceOffsets] W116 square=<x>,<y>,<z> objects=<n>: more than 8 surface heights, vanilla throws ArrayIndexOutOfBounds here (total=<累計>)
+```
+
+**已知限制**：
+- 已經壞掉的格子不主動修。補丁後第一次在那格加或移物件時，之前沒吸附的地上物品高度會一次吸附到位，玩家可能看到物品高度跳一下（原版本意）；`RemoveTileObject` 也開始對這些格子送 `OnTileRemoved`，監聽它的 MOD 會開始收到這些格子的事件（原版正常行為）。
+- 伺服器已補、玩家沒裝 client 包（或用相容版、PZ_Optimization）時：伺服器吸附了 `zoff`，那個客戶端照舊丟例外、`zoff` 留舊值，畫面上物品高度和伺服器不同，重新載入那一塊才一致；那位玩家自己的 console 仍看得到例外。`zoff` 只影響畫的高度、cutaway 判斷與重放物品時沿用的位置，不是判定，不違反「server-only patch 不改 client 也會算的判定」。
+- 物件高度不是由低到高排列時吸附結果怪（原版 8 種以內就有），本刀不改。疊放家具是由下往上加，順序本來就由低到高。
+
+**守門與驗證**：
+- Patcher：`fixPlacedItemRenderOffsets` 9 個命中點（server、client 各一份）。
+- SmokeCheck（server、standard、lowmem）：存在理由——`SURFACE_OFFSETS` 是 `private static final int[]`，`<clinit>` 恰一次 `bipush 8; newarray int; putstatic`，8 等於 helper 的 `VANILLA_LENGTH`（官方改大或改掉寫法就轉紅，重估撤刀）；`IsoGridSquare` 與它的 nest 只有這個方法讀它 7 次、`<clinit>` 寫 1 次（負對照：多一個讀取就紅）；原版本體 SHA 鎖，各配負對照：這個方法（helper 依賴它先寫後讀、寫入位置小於物件數、第 9 格只寫正值），以及 `PZArrayUtil.contains([III)Z`、`indexOf([III)I`（只看前 count 格，緩衝才不必清零）；手術後的文字等於原版做三種替換；`IsoGridSquare` 其餘方法不變（server 另外略過 W60／W37 與 W66 的兩個方法，由各自段落驗）；helper 的 `size` 恰呼叫一次原版 `List.size` 而且不在 try 內，`DebugLog.log` 的 handler 恰為 `RuntimeException`＋`LinkageError`（負對照：放寬成 `Throwable`、拿掉 `LinkageError` 都紅）。
+- LoadCheck（standard、lowmem）：helper 三個方法的簽名。
+- `SurfaceOffsetGuardTest`（`build.ps1` [9zzw/10] 跑 on、off、jar 原版、logthrow 四個 JVM；`build-client.ps1` 每個完整變體跑 on、off、logthrow；兩邊同一份原始碼；都加 `-XX:-OmitStackTraceInFastThrow`，否則 C2 編譯後原版丟的越界例外沒有訊息，負對照比不到 `Index 8`）：直接呼叫真的 `fixPlacedItemRenderOffsets`，格子與物件用 Unsafe 配置（沒有 sprite 的物件檯面高度就是 `renderYOffset`）。1 種、8 種（地上物品 0／30／60／90 → 7、28、56、56）、0 物件、只有地上物品、延伸放置的物品不動、高度不由低到高，三種模式都與陣列無上限的參考實作逐位相同；9 種（→ 7、28、56、63）、13 種（→ 7、28、56、91）on 不丟例外、越界次數各加 1，緩衝長大後再跑 8 種不誤報、結果仍是 7、28、56、56；on 的 console 行內容對（座標、物件數、累計），前 20 次逐筆、之後每 100 次一行（跑完累計 228 次、22 行），off 與原版 0 行；off 與原版丟 `Index 8 out of bounds for length 8`、物品高度不動；連續 25 次走限頻分支；隨機 2000 格（物件 0–40 個，高度含負數、小數、重複）逐位比對；兩條執行緒確定性交錯（A 停在第二圈開頭，B 在別格跑完）on 是 7 與 50，off 與原版 A 讀到 B 寫的 50（負對照）；8 種以內的 `surface-digest` 各模式相同；logthrow 讓日誌串流丟例外：丟 `RuntimeException` 時照常跑完、結果照舊（7、28、56、63）、越界次數照計，丟 `OutOfMemoryError` 時照常外拋。
+- 實機 E2E（2026-12-06，9950X3D，Builder 家族情境 `surfmax-mp`；伺服器以 `-javaagent` 掛本 repo 的 agent jar，客戶端裝 client 包 0.3.10 standard，兩邊都是 `[mdc-agent] ARMED`）：`RESULT PASS steps=81 checks=62`，各階段兩端的 `fixPlacedItemRenderOffsets` 例外都是 0 次（原版基準輪拿掉最上面那件時客戶端丟 1 次）；伺服器在同一格放到第 10、11 個物件時各記一行 W116（`objects=10`、`objects=11`），客戶端在拿掉時記一行（`objects=10`）。
+
+**部署**：manifest 新增 `zombie/mdc/SurfaceOffsetGuard.class`，`IsoGridSquare.class` 換新（95 個 patched class、316 個命中點、126 個 helper）。client 包 0.3.10 的 standard、lowmem。
+
+**退場**：官方讓陣列跟著物件數長大或改掉這個寫法，SmokeCheck 的存在理由或 SHA 鎖轉紅時重估。撤刀：從伺服器 `dropSquare` 移除 `fixPlacedItemRenderOffsets` 的 MethodOps（這個 ClassPatch 仍由 W60／W37、W66 使用），刪 client 的 `IsoGridSquare` ClassPatch；兩份 helper、`build.ps1` 的 helper 清單與 [9zzw/10]、`build-client.ps1` 的測試、LoadCheck 簽名與 SmokeCheck 的 W116 段一起刪。
+
+---
+
+<a id="2dy"></a>
+## 2dy. 地圖分享標記每一則都重掃全服的陣營與安全屋（W117，client，預設 on；client 包 0.3.10）
+
+**症狀**（正式服 2026-12-06 18:55，世界地圖開著時錄 client JFR）：`SymbolsRenderData.renderMain` 佔主執行緒 35%，其中 `WorldMapBaseSymbol.isVisible` 33.6%、`SafeHouse.hasSafehouse` 25.2%、`Faction.getPlayerFaction` 2.1%；開著地圖 222 FPS、關著 243 FPS。伺服器當時有 644 則分享標記、39 位作者，其中 591 則不是分享給所有人、每幀都要查陣營或安全屋；安全屋 595 間、陣營 175 個。MiniMap 0.61.1 只能決定小地圖要不要畫標記，世界地圖這一段要在 Java 修。
+
+**根因**（javap 對 42.22.2 jar `3c4a7c5f`）：
+- `renderMain` 每畫一次小地圖或世界地圖，就對每則標記呼叫 `WorldMapSymbols.isSymbolVisible`（offset 89）：寬高都不小於 10 才接 `WorldMapBaseSymbol.isVisible`，之後才是 `isOnScreen`（offset 101）。
+- 分享給陣營的標記，`isVisible` 呼叫 `Faction.getPlayerFaction` 3 次（自己 2 次、作者 1 次）；分享給安全屋的呼叫 `SafeHouse.hasSafehouse` 3 次。兩個方法每次都從頭線性掃全部陣營（含成員清單）或全部安全屋（`players.contains`）。
+- 名字只有自己和幾十位作者，同一次 `renderMain` 裡答案都一樣，卻被重算上千次。
+
+**手術**：helper `zombie/mdc/MapSymbolMemo`（只用 public API）。
+- `SymbolsRenderData.renderMain`：方法頭 `aload_0; invokestatic MapSymbolMemo.enter`（換世代）；offset 89 的 `isSymbolVisible` 同形改道成 `MapSymbolMemo.isSymbolVisible(WorldMapSymbols, UIWorldMap, WorldMapBaseSymbol)`。helper 先照抄原版的尺寸門檻（`< 10.0F` 的寫法逐字照抄，寬是 NaN 時和原版一樣放行），再在 try/finally 範圍內呼叫原版 `isVisible`。`expectedHits` 2。
+- `WorldMapBaseSymbol.isVisible`：3 個 `getPlayerFaction`、3 個 `hasSafehouse`（offset 109、118、128、149、158、168）同形改道成 helper 的同名方法。`expectedHits` 6。
+- 兩個查詢在範圍內、第一個呼叫 `enter` 的執行緒、名字不是 null 時，同一世代第一次查某個名字照原版算並記下（原版丟例外就照丟、不記），之後回記下的值；其他情況（範圍外的 `hitTest`、Lua、別的執行緒）全部照原版。
+- offset 101 的 `isOnScreen` 不動，呼叫順序和原版相同。不用方法尾的 hook：例外飛出時它不會跑，記憶會漏到迴圈外。
+
+**為什麼和原版相同**：兩個查詢只讀陣營與安全屋清單，答案只取決於名字和兩份清單當下的內容。記憶的壽命是一次 `renderMain`（方法頭換世代），記下到讀出之間只跑迴圈本體（尺寸、可見與畫面內判斷、`createCopy`、`initMainThread`），這些都不改那兩份清單；改清單的是網路封包與 Lua，跑在別的時間點。所以同一次迴圈裡同名查詢的結果和每次重查相同，回傳的是同一個物件。SmokeCheck 用 SHA 鎖住迴圈本體與這些被呼叫的方法，改版轉紅就要重新核對這個前提。
+
+**執行時比對**：每 1024 次命中抽 1 次照原版重查，用 `==` 比對；不同就在 console 記一行（不寫名字），本次啟動之後全部照原版。
+
+**kill switch**：`-Dmdc.mapSymbolMemo=off`（或 `0`）全部照原版，需重啟；`verify` 每次命中都重查、回原版的值。第一次呼叫時在 console.txt 記一行 `[MinidoracatJavaPatch][MapSymbolMemo] active mode=on sampleEvery=1024`，之後最多每 5 分鐘一行計數（`renders`、`hits`、`scans`、`sampled`、`mismatches`、`foreignThread`、`disabled`）。
+
+**量測**（9950X3D，2026-12-06，MiniMap 的 `overlay-cost-mp` 情境）：
+- 條件：2 個客戶端；隊友 B 分享給陣營＋安全屋的標記 1,200 或 644 則；安全屋 596 塊、每塊平均 6.66 人，陣營 175 個、每個平均 2.09 人，同正式服 12-04 的規模。MiniMap 的小地圖分享標記閘門關著，等於 0.61.1 以前。
+- 數字是小地圖或世界地圖本體每幀的平均繪製時間（`kids_mean`），每段 20 秒。「不畫分享標記」是 on 那一輪關掉 RemoteSymbols 的下限。
+- 原版＝JavaPatch 0.3.1 的 core＋profiler（不含這一刀）；on、off＝0.3.10 的 core＋profiler＋standard，off 另加 `-Dmdc.mapSymbolMemo=off`。
+
+| 條件 | 原版 | off | on | 不畫分享標記 |
+|---|---|---|---|---|
+| 自己在安全屋，小地圖，1,200 則 | 26.1／26.4／32.6 ms | 41.4／32.6／32.6 ms | 2.10 ms | 1.67 ms |
+| 自己在安全屋，世界地圖，1,200 則 | 25.8／25.1／31.4 ms | 32.0／33.2／31.6 ms | 0.62 ms | 0.32 ms |
+| 自己在安全屋，小地圖，644 則 | 15.3 ms | 17.6 ms | 1.86 ms | — |
+| 自己在安全屋，世界地圖，644 則 | 14.0 ms | 16.2 ms | 0.49 ms | — |
+| 自己不在安全屋，小地圖，1,200 則 | 12.1 ms | 13.7 ms | 1.96 ms | 1.68 ms |
+| 自己不在安全屋，世界地圖，1,200 則 | 11.0 ms | 12.2 ms | 0.62 ms | 0.34 ms |
+| 自己不在安全屋，小地圖，644 則 | 7.3 ms | 7.9 ms | 1.71 ms | — |
+| 自己不在安全屋，世界地圖，644 則 | 6.0 ms | 6.6 ms | 0.45 ms | — |
+
+- on 的小地圖比不畫分享標記多 0.3–0.4 ms，世界地圖多 0.3 ms。世界地圖開著、1,200 則時，原版 14–17 FPS、off 13–14 FPS，on 244 FPS，和不畫分享標記相同。
+- on 兩輪與 verify 一輪（1,200 則，每次命中都重查）的 console 都沒有 mismatch 行，各輪 `RESULT PASS`。
+- off 照原版查，只多一層呼叫。原版本身就有 26 與 32.6 ms 兩種狀態（MiniMap 交接時同條件量到 33.60 ms），off 三輪落在 32.6 與 41.4 ms；自己不在安全屋的各段，off 比原版多 8–13%（各一輪）。推測是 JIT 編出的程式不同：32.6 ms 的狀態兩邊都出現，本機裸 JVM 的計時 off 也和原版相同。off 是出問題時回原版的開關，這個差距不處理。
+
+**不處理**：
+- 畫面外的標記仍照原版先查一次可見才判斷在不在畫面內。改成先判畫面內（尺寸 → `isOnScreen` → `isVisible`）也省得到，但 on 之後小地圖只比完全不畫分享標記多 0.3–0.4 ms（含逐則判斷與畫出畫面內的標記），再省的空間有限，不做。
+- `hitTest`、Lua 的 `isVisible` 照原版，不快取。
+- PZ_Optimization：2026-12-06 核對它最新的 release `b42.22.2-20261128-1554-52286a9f`（`pzopt-3d39148846-classes.zip`，SHA-256 `78127e32…`，`build-info.properties` 記的遊戲 jar 同為 `3c4a7c5f`）：`pzopt/overrides/zombie/worldMap/` 只換 `WorldMapVisited` 與 `streets`，不換這兩個 class，也不換 `Faction`、`SafeHouse`，所以相容版也裝。
+
+**守門與驗證**：
+- Patcher：`renderMain` 2 個命中點、`isVisible` 6 個（三個變體各一份）。
+- SmokeCheck（standard、lowmem、compat）：存在理由（原版 `renderMain` 恰 1 個 `isSymbolVisible`、1 個 `isOnScreen`；`isVisible` 內 `getPlayerFaction`、`hasSafehouse` 各 3 個）；手術後的文字等於原版做預期的替換，兩個 class 其餘方法不變；17 個原版本體 SHA 鎖，各配負對照：`renderMain`、`isSymbolVisible`、兩個 `isVisible`、`isAuthorLocalPlayer`、`isOnScreen`、Base 與 Text 的 `widthScaled`／`heightScaled`／`getDisplayScale`、兩個 `createCopy`、4 個參數的 `initMainThread`、`hasSafehouse`、`getPlayerFaction`。
+- LoadCheck：helper 四個簽名。
+- `MapSymbolMemoBehaviorTest`（`build-client.ps1`：jar 原版跑一次，三個變體各跑 on、verify、off）：真的 `UIWorldMap`、`WorldMapRenderer`、`SymbolsRenderData` 與標記，UI 與字型用 Unsafe 配置。主情境 15 幀：兩個地圖交錯（小地圖不畫文字）、`RemoteSymbols` 關掉、幀與幀之間有人離開安全屋或加入陣營、安全屋清單反轉、陣營清單換物件、`username` 是 null、作者是 null、陣營 owner 是 null 讓 `renderMain` 丟 NPE、非 client 時丟 `IllegalStateException`、另一條執行緒畫同一份標記；每幀之後照原版查每則 `isVisible` 與 `hitTest`。四種模式的 `mapsym-digest`（畫出的標記與版面、例外、迴圈外的結果與掃描次數）逐位相同，例外之後 helper 不留在迴圈範圍內。同一位作者 300 則標記：原版、off、verify 掃安全屋清單 900 次，on 3 次（自己與作者各 1 次，加 1 次抽樣）。負對照：迴圈進行中把作者加進安全屋（真遊戲不會發生），原版、verify、off 從第 2 則起看得到，on 整幀沿用第一次查到的答案（0／1200 則畫出），`mapsym-mut` 和原版不同；下一幀的抽樣發現不一致並停用，再下一幀四種模式相同。同一個測試以正式服規模（安全屋 595、陣營 175、標記 644、作者 39）計時：每次 `renderMain` 原版約 8.7–9.0 ms、on 約 0.36–0.39 ms（本機裸 JVM，只印不判；測試把自己放在第 401 間安全屋、第 101 個陣營，是偏重的設定，不代表實機每幀成本）。
+
+**部署**：client 包 0.3.10 的 standard、lowmem、compat。
+
+**退場**：官方把這兩個查詢改成快取或索引時撤刀；SHA 鎖轉紅時先重核等價前提。撤刀：刪 `client()` 的兩個 ClassPatch 與 `clientCompat()` 清單的兩項、helper、`build-client.ps1` 的 compat helper 與測試、LoadCheck 的簽名與 SmokeCheck 的 W117 段。
 
 ---
 

@@ -1006,6 +1006,8 @@ public final class MdcFluidDrySkipTest {
         fc(objs.get(1)).getAmount();
         r = round(bucket);
         check("P3 含 Petrol 的乾淨容器留在 S", r.size() == 1 && r.contains(objs.get(1), true));
+        // 先把第 4 個一般乾燥輪（稽核輪，scan 會自己寫回每件的位置）跑掉：P4 要驗的是一般輪沿用 listener 補的提示
+        round(bucket);
         Obj joiner = make(null, 1.0F, 5.0F, Fluid.Water, 1.0F, false);
         int[] jpos = MdcFluidDrySkip.S.get(joiner);
         int posBefore = jpos == null ? -2 : jpos[0];
@@ -1013,12 +1015,13 @@ public final class MdcFluidDrySkipTest {
         int posAfter = jpos == null ? -2 : jpos[0];
         int lastSlot = bucket.getEntities().size() - 1;
         long relocsBefore = MdcFluidDrySkip.relocs;
+        long auditsBefore = MdcFluidDrySkip.audits;
         r = round(bucket);
         check("P4 新成員經原版 listener 進 S（bucketAdds=" + MdcFluidDrySkip.bucketAdds + "）",
                 r.contains(joiner, true) && MdcFluidDrySkip.bucketAdds == 1);
         check("P4 先經 addComponent 登記（位置 " + posBefore + "）的成員，listener 補上位置提示（" + posAfter + "，末格 " + lastSlot
-                        + "）→ 下一輪不重找（relocs " + relocsBefore + "→" + MdcFluidDrySkip.relocs + "）",
-                posBefore == -1 && posAfter == lastSlot && MdcFluidDrySkip.relocs == relocsBefore);
+                        + "）→ 下一個非稽核輪不重找（relocs " + relocsBefore + "→" + MdcFluidDrySkip.relocs + "，audits " + auditsBefore + "→" + MdcFluidDrySkip.audits + "）",
+                posBefore == -1 && posAfter == lastSlot && MdcFluidDrySkip.relocs == relocsBefore && MdcFluidDrySkip.audits == auditsBefore && auditsBefore == 1);
         fc(joiner).getAmount();
         FluidContainer nfc = fcCtor.newInstance();
         nfc.setRainCatcher(1.0F);
@@ -1249,8 +1252,9 @@ public final class MdcFluidDrySkipTest {
         long rel2 = MdcFluidDrySkip.relocs;
         r = round(b6);
         check("P16 重找 60 件照常交（依原陣列順序）；一輪 70 件位置未知 → 超過 " + MdcFluidDrySkip.RELOC_CAP + " 件就整輪回原陣列、bigRounds+1、退避 "
-                        + MdcFluidDrySkip.BACKOFF_ROUNDS + " 輪，之後重建（全掃時拿到位置、重找 0 件）交 130 件",
-                under && over && backoff6 && r == MdcFluidDrySkip.OUT_VIEW && r.size() == 130 && ascending(b6, r) && MdcFluidDrySkip.relocs == rel2);
+                        + MdcFluidDrySkip.BACKOFF_ROUNDS + " 輪，之後重建（全掃時拿到位置、重找 0 件）交 130 件；BIG 行 cause=reloc 的 active 報 S 的件數",
+                under && over && backoff6 && r == MdcFluidDrySkip.OUT_VIEW && r.size() == 130 && ascending(b6, r) && MdcFluidDrySkip.relocs == rel2
+                        && lines.stream().anyMatch(s -> s.contains(TAG + " BIG active=130 bucket=400 cause=reloc dirty=130 petrol=0 top=Obj:130|")));
 
         // P17 原版迴圈真的拋出（沒走到 afterLoop）→ 兩輪之間改容器 → 下一輪入口：aborted+1、回傳與 S 正確
         EntityBucket b7 = bucket(B_INDEX + 6);
@@ -1456,6 +1460,160 @@ public final class MdcFluidDrySkipTest {
         }
         check("P18b 背景停用×主執行緒重建同時開跑 300 次（重建先拿到鎖 " + rebuildFirst + " 次）：每次停用後 recording=false、之後改容器不進 S"
                 + (bad2 == 0 ? "" : "，錯 " + bad2 + " 次：" + bad2Sample), bad2 == 0);
+
+        // P20 組成取樣（心跳與 BIG 行的診斷）讀容器失敗：只把那一筆記成 ?，不停用。模擬另一個執行緒正在縮短流體清單（size 讀到舊值、get 越界）
+        EntityBucket b10 = bucket(B_INDEX + 10);
+        List<Obj> o10 = fresh(b10, 6);
+        // rainCatcher 0：W95 探針（entities 開頭，每 64 次抽掃集雨容器）不讀這個容器的清單，失敗一定落在 W111 自己的讀取
+        fc(o10.get(0)).setRainCatcher(0.0F);
+        fc(o10.get(0)).addFluid(Fluid.Petrol, 0.2F);
+        fc(o10.get(0)).getAmount();
+        round(b10);
+        @SuppressWarnings("unchecked")
+        Flaky flaky = new Flaky((ArrayList<FluidInstance>) fFluids.get(fc(o10.get(0))));
+        fFluids.set(fc(o10.get(0)), flaky);
+        ImmutableArray<GameEntity> r20 = round(b10);
+        check("P20 前提：含 Petrol 的乾淨容器常駐 S、走短路徑（" + r20.size() + " 件）",
+                r20 == MdcFluidDrySkip.OUT_VIEW && r20.size() == 1 && r20.contains(o10.get(0), true) && !MdcFluidDrySkip.disabled);
+        long an20 = MdcFluidDrySkip.anomalies;
+        flaky.failNext = 1;
+        MdcFluidDrySkip.armBeatForTest();
+        Throwable t20 = null;
+        try {
+            r20 = round(b10);
+        } catch (Throwable e) {
+            t20 = e;
+        }
+        check("P20 心跳的組成取樣讀取失敗 → 不外拋（" + t20 + "）、不停用、照常走短路徑，三欄印 ?、同一行 anomalies 已加 1（" + MdcFluidDrySkip.lastLine + "）",
+                t20 == null && flaky.failNext == 0 && !MdcFluidDrySkip.disabled && r20 == MdcFluidDrySkip.OUT_VIEW && r20.size() == 1
+                        && MdcFluidDrySkip.anomalies == an20 + 1 && MdcFluidDrySkip.lastLine != null && MdcFluidDrySkip.lastLine.startsWith("beat ")
+                        && MdcFluidDrySkip.lastLine.endsWith(" anomalies=" + (an20 + 1) + " sDirty=? sPetrol=? sTop=?"));
+        MdcFluidDrySkip.armBeatForTest();
+        round(b10);
+        check("P20 下一個心跳照常取樣、視窗有歸零（" + MdcFluidDrySkip.lastLine + "）", MdcFluidDrySkip.lastLine != null
+                && MdcFluidDrySkip.lastLine.startsWith("beat mode=on rounds=1 ")
+                && MdcFluidDrySkip.lastLine.contains(" sDirty=0 sPetrol=1 sTop=") && !MdcFluidDrySkip.lastLine.contains("?")
+                && MdcFluidDrySkip.anomalies == an20 + 1);
+        // 負對照：同一種讀取失敗落在選擇（scan／pick 的 keep）→ 照舊永久停用、當輪回原陣列
+        flaky.failNext = 1;
+        t20 = null;
+        try {
+            r20 = round(b10);
+        } catch (Throwable e) {
+            t20 = e;
+        }
+        check("P20 負對照：讀取失敗落在選擇 → 不外拋（" + t20 + "）、永久停用（" + MdcFluidDrySkip.disabledReason + "）、回原陣列",
+                t20 == null && flaky.failNext == 0 && MdcFluidDrySkip.disabled && r20 == b10.getEntities()
+                        && MdcFluidDrySkip.disabledReason.startsWith("exception_java.lang.IndexOutOfBoundsException"));
+
+        // P21 組成的計法：同時髒又含 Petrol 的只算 petrol；S 空時 top 印 -
+        EntityBucket b11 = bucket(B_INDEX + 11);
+        List<Obj> o11 = fresh(b11, 8);
+        round(b11);
+        fc(o11.get(0)).addFluid(Fluid.Water, 0.1F);
+        fc(o11.get(1)).addFluid(Fluid.Petrol, 0.2F);
+        fc(o11.get(1)).getAmount();
+        fc(o11.get(2)).addFluid(Fluid.Petrol, 0.2F);
+        String comp = MdcFluidDrySkip.composition(" d=", " p=", " t=");
+        check("P21 髒水 1、乾淨汽油 1、髒汽油 1 → 只因髒 1 件、含汽油 2 件、類別 3 件（" + comp + "）", " d=1 p=2 t=Obj:3".equals(comp));
+        MdcFluidDrySkip.resetForTest();
+        comp = MdcFluidDrySkip.composition(" d=", " p=", " t=");
+        check("P21 S 空 → 0 件、top 印 -（" + comp + "）", " d=0 p=0 t=-".equals(comp));
+
+        // P22 BIG 那一輪拋 Error（照常外拋）：拋出時旗標已是「回原陣列、等重建」，下一輪不誤計 aborted
+        // (a) 組成取樣讀清單時 OOM。髒容器在 scan／pick 的 keep 走快取短路、不讀清單，只有組成取樣會讀到
+        EntityBucket b12 = bucket(B_INDEX + 12);
+        List<Obj> o12 = fresh(b12, 6);
+        round(b12);
+        for (int i = 0; i < 4; i++) {
+            fc(o12.get(i)).setRainCatcher(0.0F);
+            fc(o12.get(i)).adjustAmount(0.5F);
+        }
+        @SuppressWarnings("unchecked")
+        Flaky oom = new Flaky((ArrayList<FluidInstance>) fFluids.get(fc(o12.get(0))));
+        fFluids.set(fc(o12.get(0)), oom);
+        oom.error = true;
+        oom.failNext = 1;
+        long big22 = MdcFluidDrySkip.bigRounds;
+        long ab22 = MdcFluidDrySkip.aborted;
+        Throwable t22 = null;
+        try {
+            MdcFluidDrySkip.entities(b12);
+        } catch (Throwable e) {
+            t22 = e;
+        }
+        check("P22 BIG 的組成取樣拋 OutOfMemoryError → 照常外拋（" + t22 + "）；拋出時已停止記錄、待重建、退避 " + MdcFluidDrySkip.BACKOFF_ROUNDS + " 輪、沒停用",
+                t22 instanceof OutOfMemoryError && oom.failNext == 0 && MdcFluidDrySkip.bigRounds == big22 + 1 && !MdcFluidDrySkip.recording
+                        && MdcFluidDrySkip.needRebuild && MdcFluidDrySkip.backoff == MdcFluidDrySkip.BACKOFF_ROUNDS && !MdcFluidDrySkip.disabled);
+        boolean back22 = true;
+        for (int i = 0; i < MdcFluidDrySkip.BACKOFF_ROUNDS; i++) {
+            back22 &= round(b12) == b12.getEntities();
+        }
+        long reb22 = MdcFluidDrySkip.rebuilds;
+        ImmutableArray<GameEntity> r22 = round(b12);
+        check("P22 之後退避期間都交原陣列、不誤計 aborted（" + MdcFluidDrySkip.aborted + "），退避結束清 S 全掃重建（rebuilds " + reb22 + "→"
+                        + MdcFluidDrySkip.rebuilds + "，仍過半 → 回原陣列）",
+                back22 && MdcFluidDrySkip.aborted == ab22 && MdcFluidDrySkip.rebuilds == reb22 + 1 && r22 == b12.getEntities() && !MdcFluidDrySkip.disabled);
+        // (b) BIG 行寫記錄時 OOM
+        EntityBucket b13 = bucket(B_INDEX + 13);
+        List<Obj> o13 = fresh(b13, 6);
+        round(b13);
+        for (int i = 0; i < 4; i++) {
+            fc(o13.get(i)).setRainCatcher(0.0F);
+            fc(o13.get(i)).adjustAmount(0.5F);
+        }
+        StringBuilder seen22 = new StringBuilder();
+        zombie.debug.DebugLog.getInstance().setStdOut(new java.io.OutputStream() {
+            @Override
+            public void write(int b) {
+                write(new byte[]{(byte) b}, 0, 1);
+            }
+
+            @Override
+            public void write(byte[] b, int off, int len) {
+                seen22.append(new String(b, off, len, java.nio.charset.StandardCharsets.UTF_8));
+                if (seen22.indexOf(" BIG ") >= 0) {
+                    throw new OutOfMemoryError("<test> oom at BIG");
+                }
+            }
+        });
+        ab22 = MdcFluidDrySkip.aborted;
+        t22 = null;
+        try {
+            MdcFluidDrySkip.entities(b13);
+        } catch (Throwable e) {
+            t22 = e;
+        }
+        recordLog(lines);
+        check("P22 BIG 行寫記錄拋 OutOfMemoryError → 照常外拋（" + t22 + "）；拋出時已停止記錄、S 已清、待重建、退避 " + MdcFluidDrySkip.BACKOFF_ROUNDS + " 輪",
+                t22 instanceof OutOfMemoryError && !MdcFluidDrySkip.recording && MdcFluidDrySkip.S.isEmpty() && MdcFluidDrySkip.needRebuild
+                        && MdcFluidDrySkip.backoff == MdcFluidDrySkip.BACKOFF_ROUNDS && !MdcFluidDrySkip.disabled);
+        r22 = round(b13);
+        check("P22 記錄拋出時還沒開始計時 → 下一輪不誤計 aborted（" + MdcFluidDrySkip.aborted + "）、照常交原陣列",
+                MdcFluidDrySkip.aborted == ab22 && r22 == b13.getEntities());
+    }
+
+    /** 讀取可指定失敗幾次的流體清單：模擬清單在另一個執行緒被縮短（size 是舊值、get 越界）；{@code error} 時改拋 OutOfMemoryError。 */
+    static final class Flaky extends ArrayList<FluidInstance> {
+        private static final long serialVersionUID = 1L;
+        int failNext;
+        boolean error;
+
+        Flaky(ArrayList<FluidInstance> src) {
+            super(src);
+        }
+
+        @Override
+        public FluidInstance get(int index) {
+            if (failNext > 0) {
+                failNext--;
+                if (error) {
+                    throw new OutOfMemoryError("<test> oom while sampling");
+                }
+                throw new IndexOutOfBoundsException("<test> list shrank under the reader");
+            }
+            return super.get(index);
+        }
     }
 
     static boolean ascending(EntityBucket b, ImmutableArray<GameEntity> r) {

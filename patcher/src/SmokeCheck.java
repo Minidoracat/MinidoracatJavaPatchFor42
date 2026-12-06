@@ -2261,7 +2261,7 @@ public final class SmokeCheck {
         // 此錨紅＝TIS 又改了這段，重估是否復活 (b)。
         MethodNode vIdCtor = methodFromJar(jar, idCls, "<init>", "(Lzombie/characters/WornItems/WornItem;)V");
         failed += check("W20 (b) 退役依據：ItemDescription ctor getVisual=1、IFNULL=1、getTint=1、white 補值=1；ItemDescription 不出貨"
-                        + "（SyncClothingPacket 只有 W103 的 processServer 頭部，其餘方法不變由 W103 段驗）",
+                        + "（SyncClothingPacket 只有 W103 的 processServer 頭部與 W115 的 parse／parseClothing，其餘方法不變由 W103 段驗）",
                 countExactCalls(vIdCtor, Opcodes.INVOKEVIRTUAL, "zombie/inventory/InventoryItem",
                         "getVisual", "()L" + ivCls + ";") == 1
                 && countOpcode(vIdCtor, Opcodes.IFNULL) == 1
@@ -4158,6 +4158,10 @@ public final class SmokeCheck {
         failed += checkZombieReuseOwner(jar, distJava);
         failed += checkLightSettings(jar, distJava);
         failed += checkItemModDataGuard(jar, distJava);
+        failed += checkItemStatsGuard(jar, distJava);
+        failed += checkReadPagesGuard(jar, distJava);
+        failed += checkClothingStateGuard(jar, distJava);
+        failed += checkObjectModDataGuard(jar, distJava);
         failed += checkWornItemGuard(jar, distJava);
         failed += checkTransactionExtraGuard(jar, distJava);
         failed += checkEntityEngineGuard(jar, distJava);
@@ -4170,6 +4174,7 @@ public final class SmokeCheck {
         failed += checkAnimalCuts(jar, distJava);
         failed += checkTeleportWatch(jar, distJava);
         failed += checkSteamIpBan(jar, distJava);
+        failed += surfaceOffsetChecks(distJava, jar, false);
 
         // ---- W74 尋路執行緒觀測（docs/patches.md 2ci）----
         // 存在理由：判讀依賴原版每輪先跑 chunk／格子／載具／請求四個任務佇列（8 個 poll）、再 PathfindNative.update()、
@@ -4289,9 +4294,11 @@ public final class SmokeCheck {
         failed += check("PatchInfo 版本指紋已生成且四個常數非空（client）",
                 patchInfoOk(distJava, "client"));
         failed += vehicleChecks(distJava, jar, compat);
+        failed += mapSymbolMemoChecks(distJava, jar);
         if (!compat) {
             failed += metaGridLockChecks(distJava, jar);
             failed += bloodSplatChecks(distJava, jar);
+            failed += surfaceOffsetChecks(distJava, jar, true);
         }
         return failed;
     }
@@ -4917,7 +4924,7 @@ public final class SmokeCheck {
         return failed;
     }
 
-    /** W100／W101 沒有模型名稱的武器類物品（ItemModelRenderer、ModelManager；相容版只含車輛修補，不裝）。 */
+    /** W100／W101 沒有模型名稱的武器類物品（ItemModelRenderer、ModelManager；相容版不裝）。 */
     static int itemModelNullChecks(Path distJava, Path jar) throws Exception {
         int failed = 0;
         String rendererCls = "zombie/core/skinnedmodel/model/ItemModelRenderer";
@@ -5388,6 +5395,99 @@ public final class SmokeCheck {
         return failed;
     }
 
+    /** W117：helper 依賴的原版本體（42.22.2，去 debug 的 methodText SHA-256）；迴圈本體與兩個查詢變了就要重新核對等價依據。 */
+    static final String[][] MAP_SYMBOL_LOCKED = {
+            {"zombie/worldMap/symbols/SymbolsRenderData", "renderMain", "(Lzombie/worldMap/UIWorldMap;Lzombie/worldMap/symbols/WorldMapSymbols;"
+                    + "Lzombie/worldMap/symbols/SymbolsLayoutData;Lzombie/worldMap/styles/WorldMapStyle;)V",
+                    "4051a82512734b73ced78c23fc6976884d1801897399f0b59cb788ff7a11980e"},
+            {"zombie/worldMap/symbols/WorldMapSymbols", "isSymbolVisible",
+                    "(Lzombie/worldMap/UIWorldMap;Lzombie/worldMap/symbols/WorldMapBaseSymbol;)Z",
+                    "db464b133a0bb38150df4819e128ee2f568e33313c0b93e8fdfdac365091623a"},
+            {"zombie/worldMap/symbols/WorldMapBaseSymbol", "isVisible", "(Lzombie/worldMap/UIWorldMap;)Z",
+                    "e816a971075720b70ad0e32cd37350dc4ffb2a6984b96df0e5a97a8310c6e791"},
+            {"zombie/worldMap/symbols/WorldMapBaseSymbol", "isAuthorLocalPlayer", "()Z",
+                    "2acb43a2e4eafb5c72ba16954169c37ceb66c792b8fa321d398bb195525bd221"},
+            {"zombie/worldMap/symbols/WorldMapBaseSymbol", "isOnScreen", "(Lzombie/worldMap/UIWorldMap;)Z",
+                    "be82fa0a1e30093ca998d7d520960386a224514c0fd9e65208cf34c1a991ce01"},
+            {"zombie/worldMap/symbols/WorldMapBaseSymbol", "widthScaled", "(Lzombie/worldMap/UIWorldMap;)F",
+                    "a4e0ce79487629c645524cf87c0d800f440e11e05d1b7cbcf855a527140729fc"},
+            {"zombie/worldMap/symbols/WorldMapBaseSymbol", "heightScaled", "(Lzombie/worldMap/UIWorldMap;)F",
+                    "af005819c35180a46eef2146fafc905e668ea6082fb8ba05e6d388c6406d6ffa"},
+            {"zombie/worldMap/symbols/WorldMapBaseSymbol", "getDisplayScale", "(Lzombie/worldMap/UIWorldMap;)F",
+                    "197d87d2889670b55bf14718108d1dcba3e0aad33349ad300378e297dfefb7c1"},
+            {"zombie/worldMap/symbols/WorldMapTextSymbol", "isVisible", "(Lzombie/worldMap/UIWorldMap;)Z",
+                    "191300e92ec14addbd1aab0466cef2738cf71c5be47e6b0ae629bc68864eeb35"},
+            {"zombie/worldMap/symbols/WorldMapTextSymbol", "widthScaled", "(Lzombie/worldMap/UIWorldMap;)F",
+                    "9cefb91d0b60cf3e49e1695e53ff4db3d5896897a70c1e54f89c6776f65a7433"},
+            {"zombie/worldMap/symbols/WorldMapTextSymbol", "heightScaled", "(Lzombie/worldMap/UIWorldMap;)F",
+                    "0ad9f81155f19340f2516a3c207a79deaa267faf3602a3088551e0a79214edfa"},
+            {"zombie/worldMap/symbols/WorldMapTextSymbol", "getDisplayScale", "(Lzombie/worldMap/UIWorldMap;)F",
+                    "504cfc7e087dd0dae8c317aeaa8f9e854164a570ad647ed2a1e06d2422451854"},
+            {"zombie/worldMap/symbols/WorldMapTextSymbol", "createCopy", "()Lzombie/worldMap/symbols/WorldMapBaseSymbol;",
+                    "0e3af9e8e916ab24c296445ca5622e6e5e8c75fc2cf15a5eb09a402b11ef02d4"},
+            {"zombie/worldMap/symbols/WorldMapTextureSymbol", "createCopy", "()Lzombie/worldMap/symbols/WorldMapBaseSymbol;",
+                    "7025c1221290e988e0abc246f89fa16257ae981d33244c33ef14d018c3392e06"},
+            {"zombie/worldMap/symbols/SymbolsLayoutData", "initMainThread", "(Lzombie/worldMap/symbols/WorldMapBaseSymbol;"
+                    + "Lzombie/worldMap/symbols/WorldMapBaseSymbol;Lzombie/worldMap/symbols/SymbolsLayoutData;Lzombie/worldMap/styles/WorldMapStyle;)V",
+                    "ef88057c127cb59511cbb088817d29a219198302dd8e2739ee5983cd056893ef"},
+            {"zombie/iso/areas/SafeHouse", "hasSafehouse", "(Ljava/lang/String;)Lzombie/iso/areas/SafeHouse;",
+                    "d2dfa9329e71743938da36ff30b71ef6ad4320b5447648d51ad5a455f549a4e2"},
+            {"zombie/characters/Faction", "getPlayerFaction", "(Ljava/lang/String;)Lzombie/characters/Faction;",
+                    "479a6807e2653a02be3238abc9bb990917077e677dd0afd54fd0df5adc19b3c2"},
+    };
+
+    /**
+     * W117 地圖分享標記的查詢記憶（docs/patches.md 2dy；三個變體都裝）：存在理由（原版迴圈恰一個 isSymbolVisible、一個 isOnScreen，
+     * isVisible 內 3＋3 個查詢）、手術後全文（renderMain 頭部 enter、offset 89 改道；isVisible 6 個同形改道；其餘指令、frames 與
+     * 兩個 class 的其他方法不變）、原版本體 SHA 鎖（含負對照）。
+     */
+    static int mapSymbolMemoChecks(Path distJava, Path jar) throws Exception {
+        int failed = 0;
+        String pkg = "zombie/worldMap/symbols/";
+        String memo = "zombie/mdc/MapSymbolMemo";
+        String ui = "Lzombie/worldMap/UIWorldMap;";
+        String renderDesc = MAP_SYMBOL_LOCKED[0][2];
+        String symVisDesc = "(" + ui + "L" + pkg + "WorldMapBaseSymbol;)Z";
+        String factionDesc = "(Ljava/lang/String;)Lzombie/characters/Faction;";
+        String houseDesc = "(Ljava/lang/String;)Lzombie/iso/areas/SafeHouse;";
+        MethodNode vRender = methodFromJar(jar, pkg + "SymbolsRenderData", "renderMain", renderDesc);
+        MethodNode vVisible = methodFromJar(jar, pkg + "WorldMapBaseSymbol", "isVisible", "(" + ui + ")Z");
+        failed += check("W117 存在理由：原版 renderMain 每則標記呼叫 isSymbolVisible、isOnScreen 各 1 次；isVisible 內 getPlayerFaction 3 次、"
+                        + "hasSafehouse 3 次",
+                countExactCalls(vRender, Opcodes.INVOKEVIRTUAL, pkg + "WorldMapSymbols", "isSymbolVisible", symVisDesc) == 1
+                && countExactCalls(vRender, Opcodes.INVOKEVIRTUAL, pkg + "WorldMapBaseSymbol", "isOnScreen", "(" + ui + ")Z") == 1
+                && countExactCalls(vVisible, Opcodes.INVOKESTATIC, "zombie/characters/Faction", "getPlayerFaction", factionDesc) == 3
+                && countExactCalls(vVisible, Opcodes.INVOKESTATIC, "zombie/iso/areas/SafeHouse", "hasSafehouse", houseDesc) == 3);
+
+        String expectedRender = "    ALOAD 0\n    INVOKESTATIC " + memo + ".enter (L" + pkg + "SymbolsRenderData;)V\n"
+                + methodText(vRender).replace("    INVOKEVIRTUAL " + pkg + "WorldMapSymbols.isSymbolVisible " + symVisDesc + "\n",
+                        "    INVOKESTATIC " + memo + ".isSymbolVisible (L" + pkg + "WorldMapSymbols;" + ui + "L" + pkg + "WorldMapBaseSymbol;)Z\n");
+        String expectedVisible = methodText(vVisible)
+                .replace("    INVOKESTATIC zombie/characters/Faction.getPlayerFaction " + factionDesc + "\n",
+                        "    INVOKESTATIC " + memo + ".getPlayerFaction " + factionDesc + "\n")
+                .replace("    INVOKESTATIC zombie/iso/areas/SafeHouse.hasSafehouse " + houseDesc + "\n",
+                        "    INVOKESTATIC " + memo + ".hasSafehouse " + houseDesc + "\n");
+        failed += check("W117 手術後：renderMain 頭部 enter(this)、isSymbolVisible 改道 MapSymbolMemo（isOnScreen 不動），isVisible 的 3 個 "
+                        + "getPlayerFaction、3 個 hasSafehouse 同形改道，其餘指令與 frames 不變；兩個 class 的其他方法不變",
+                methodText(method(distJava, pkg + "SymbolsRenderData", "renderMain", renderDesc)).equals(expectedRender)
+                && methodText(method(distJava, pkg + "WorldMapBaseSymbol", "isVisible", "(" + ui + ")Z")).equals(expectedVisible)
+                && othersSame(distJava, jar, pkg + "SymbolsRenderData", "renderMain" + renderDesc)
+                && othersSame(distJava, jar, pkg + "WorldMapBaseSymbol", "isVisible(" + ui + ")Z"));
+        failed += shaLocks(jar, "W117", MAP_SYMBOL_LOCKED);
+        return failed;
+    }
+
+    /** 修補後的 class 除了 patched 那一個方法（name+desc），其餘方法的文字與 jar 原版相同。 */
+    static boolean othersSame(Path distJava, Path jar, String cls, String patched) throws Exception {
+        return classNodeFromJar(jar, cls).methods.stream().filter(m -> !(m.name + m.desc).equals(patched)).allMatch(m -> {
+            try {
+                return methodText(m).equals(methodText(method(distJava, cls, m.name, m.desc)));
+            } catch (Exception e) {
+                return false;
+            }
+        });
+    }
+
     /** 全 jar 對 owner.name desc 的呼叫點清冊（「class.method desc」，每個呼叫點一筆，排序）。 */
     static List<String> jarWideCallers(Path jar, int opcode, String owner, String name, String desc) throws Exception {
         List<String> callers = new ArrayList<>();
@@ -5616,6 +5716,10 @@ public final class SmokeCheck {
 
     static boolean hasField(ClassNode cn, String name, String desc) {
         return cn.fields.stream().anyMatch(f -> f.name.equals(name) && f.desc.equals(desc));
+    }
+
+    static boolean finalField(ClassNode cn, String name, String desc) {
+        return cn.fields.stream().anyMatch(f -> f.name.equals(name) && f.desc.equals(desc) && (f.access & Opcodes.ACC_FINAL) != 0);
     }
 
     /** 讀 jar 內 vanilla class 的完整 ClassNode（欄位契約守門用）。 */
@@ -7594,6 +7698,29 @@ public final class SmokeCheck {
     }
 
     /**
+     * W77 占用格：42.22.2 原版本體（去 debug 的 methodText SHA-256）。helper 照 parse 的參數順序取 ISBuildIsoEntity:new 的
+     * objectInfo、nSprite（客戶端的 write 送出同一份），照 getFace／GetFaceIdForString 的 face 索引、getTileInfo 的 [z][x][y]
+     * 與 FaceInfo 建構子的格陣列大小算最近占用格。變紅＝重驗 helper 的 face 取法（Lua 端 new 的參數順序、getFace、
+     * getOccupiedTiles 不在 jar 裡，遊戲更新 SOP 另外對）。
+     */
+    static final String[][] BUILD_FOOTPRINT_LOCKED = {
+            {"zombie/core/BuildAction", "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                    "6435fce3a03b5f1c5226ca04081ac51a5cc978f2247174657e5b32e8c59f6133"},
+            {"zombie/core/BuildAction", "write", "(Lzombie/core/network/ByteBufferWriter;)V",
+                    "8e41416f9c8f787971c5cdbdd15a74b1d7154667ea048f080d552ec83c239f6e"},
+            {"zombie/entity/components/spriteconfig/SpriteConfigManager$ObjectInfo", "getFace",
+                    "(I)Lzombie/entity/components/spriteconfig/SpriteConfigManager$FaceInfo;",
+                    "6aa4ac450b09a00b40d1fc4cc158acabb36f6ac007f50e2c2ebab9e4b2f06b4c"},
+            {"zombie/entity/components/spriteconfig/SpriteConfigManager", "GetFaceIdForString", "(Ljava/lang/String;)I",
+                    "b4524b03f8c0aac22c421491a08b37748cfa81acec1cde65071c766be4acb40f"},
+            {"zombie/entity/components/spriteconfig/SpriteConfigManager$FaceInfo", "getTileInfo",
+                    "(III)Lzombie/entity/components/spriteconfig/SpriteConfigManager$TileInfo;",
+                    "a863d23b4987fc98ed916489b34b0c0284baeb2df7b54090fc4b27c6de136aa6"},
+            {"zombie/entity/components/spriteconfig/SpriteConfigManager$FaceInfo", "<init>", "(Ljava/lang/String;III)V",
+                    "96ca845b6a97097e95c2bed89be5b3f1f76c8a44a6c9f11d9034dae7fde1bb72"},
+    };
+
+    /**
      * W76、W77、W79 伺服器端請求驗證（docs/patches.md 2cl、2cn）：掛點語境與上游指紋（任一項變了＝重驗或重評撤刀）、
      * 同形手術、helper 契約；W78（2cm）42.22.2 官方已修而退役，這裡釘退役依據。
      */
@@ -7639,6 +7766,7 @@ public final class SmokeCheck {
         failed += check("W76/W77 helper 契約：protectedCall 委派原呼叫恰 2 處（無 parse 上下文＋檢查通過），catch 只有 RuntimeException",
                 countExactCalls(gCall, Opcodes.INVOKEVIRTUAL, luaCaller, "protectedCall", pcDesc) == 2
                 && gCall.tryCatchBlocks.stream().allMatch(t -> "java/lang/RuntimeException".equals(t.type)));
+        failed += shaLocks(jar, "W77", BUILD_FOOTPRINT_LOCKED);
 
         // W78 退役依據（2026-11-10，42.22.2 官方已修）：原版 processServer 的 Request 分支在 action 不是 null 之後，
         // 比 action.rawget("character") 與 player.getPlayer()，不同（含 nil）就跳到與 action==null 同一個 Reject 分支，
@@ -7698,15 +7826,190 @@ public final class SmokeCheck {
                 "INVOKESTATIC " + sug + ".getGridSquare (L" + cell + ";III)Lzombie/iso/IsoGridSquare;");
         int recvHead = 0;   // Textifier 先印 TRYCATCHBLOCK 宣告，頭部插入的指令接在它們之後
         while (vRecvText.startsWith("    TRYCATCHBLOCK", recvHead)) recvHead = vRecvText.indexOf('\n', recvHead) + 1;
-        failed += check("W79 手術後：頭部 aload_1／begin、唯一 getGridSquare 同形改道 SpriteUpdateGuard，其餘指令與 frames 不變",
-                headCallSlotsOk(pRecv, sug, "begin", "(Lzombie/core/raknet/UdpConnection;)V", 1)
+        failed += check("W79 手術後：頭部 aload_0／aload_1／begin、唯一 getGridSquare 同形改道 SpriteUpdateGuard，其餘指令與 frames 不變",
+                headCallSlotsOk(pRecv, sug, "begin", "(Lzombie/core/network/ByteBufferReader;Lzombie/core/raknet/UdpConnection;)V", 0, 1)
                 && methodText(pRecv).equals(vRecvText.substring(0, recvHead)
-                        + "    ALOAD 1\n    INVOKESTATIC " + sug + ".begin (Lzombie/core/raknet/UdpConnection;)V\n"
+                        + "    ALOAD 0\n    ALOAD 1\n    INVOKESTATIC " + sug
+                        + ".begin (Lzombie/core/network/ByteBufferReader;Lzombie/core/raknet/UdpConnection;)V\n"
                         + vRecvText.substring(recvHead)));
         failed += check("W79 helper 契約：getGridSquare 恰一次呼叫原版 IsoCell.getGridSquare(III)",
                 countExactCalls(method(distJava, sug, "getGridSquare", "(L" + cell + ";III)Lzombie/iso/IsoGridSquare;"),
                         Opcodes.INVOKEVIRTUAL, cell, "getGridSquare", gsqDesc) == 1);
+        // W79 內容檢查的前提：wire 欄位順序（送出端與接收端）與字串格式（getUTF）、getGridSquare 在 6 個欄位讀完、附加圖數量之前；
+        // 合法送出點只有這幾個圍籬方法，且新圖都取自反射讀的四張表；表是單例的 final 欄位、Reset 只 clear。任一項變紅＝重驗放行規則。
+        String w79Broken = "zombie/iso/BrokenFences";
+        String w79Bent = "zombie/iso/BentFences";
+        String w79Obj = "zombie/iso/IsoObject";
+        String w79Kt = "(Lse/krka/kahlua/j2se/KahluaTableImpl;)V";
+        failed += shaLocks(jar, "W79", new String[][]{
+                {gs, "receiveUpdateItemSprite", recvDesc, "186dfeec470086cd1696e9c6595cee040eff1cdadd01f61c0dc58f326d5a6d0b"},
+                {w79Obj, "transmitUpdatedSpriteToServer", "()V", "579a86b8539813e5334f6bacbfeff282f12f2c2557619e66aeffb8977800a2e2"},
+                {w79Obj, "transmitUpdatedSprite", "()V", "52a81d4cc681a65539be6f684b737e42e256aa21fb1f9faa7ad5fcd493e829d9"},
+                {"zombie/iso/sprite/IsoSpriteManager", "getSprite", "(I)Lzombie/iso/sprite/IsoSprite;",
+                        "b224efb3e6e99ffbdcde2e363c6a70d496cdf75f9112568843db9e80d152d7a9"},
+                {"zombie/core/network/ByteBufferReader", "getUTF", "()Ljava/lang/String;",
+                        "3aad5491260227f7ae28b27e314ec3a5fdd05842298bcfe8d3c17ed7bc92fb9e"},
+                {w79Broken, "updateSprite", "(L" + w79Obj + ";ZZ)V", "861289b9564752306d8cfc748baf26186f8e940658ca4a1a226098c00eebd986"},
+                {w79Broken, "addBrokenTiles", w79Kt, "2bc16f874833904456a3be4efa569113c5a3b85d6e9e17c7161809a49aaa4a91"},
+                {w79Broken, "Reset", "()V", "bb302eaae7a21032732935c76dc2f5d77a36a19627d6d05c4e800d93169aa89e"},
+                // smash 規則的「舊圖是哪個物件」由這兩個方法決定
+                {w79Broken, "getBreakableObject", "(Lzombie/iso/IsoGridSquare;Z)L" + w79Obj + ";",
+                        "13f096d9f5de8b3e684e901c0d3e2222c6b528abba85831cf5c9bc7c7123d8dc"},
+                {w79Bent, "getObjectForEntry", "(Lzombie/iso/IsoGridSquare;Ljava/util/ArrayList;I)L" + w79Obj + ";",
+                        "289145060aa5a81aa790205c56b6880cf7efff7127f359a551f5cdd47cc074c7"},
+                {w79Bent, "smashFence", "(L" + w79Obj + ";Lzombie/iso/IsoDirections;I)V",
+                        "482877dae8c30341208e30aa30913d197d59f25452de62b5a7cb66d9d6cd46a9"},
+                {w79Bent, "swapTiles", "(L" + w79Obj + ";Lzombie/iso/IsoDirections;ZI)V",
+                        "704966b1a084e009f77f5b68025e479aac56f92bfd2c3b4a63e6c491cef61655"},
+                {w79Bent, "splitCorner", "(L" + w79Obj + ";Lzombie/iso/IsoGridSquare;Lzombie/iso/BentFences$Entry;)V",
+                        "5d86f6c562602fb5b46706661ce3ba727a1f1ac2236ff4a3f543504549100982"},
+                {w79Bent, "resetFence", "(L" + w79Obj + ";)V", "34b80775e5729456d12b066ea2235e9ba68fa3f33d9b9b3f548ffd3071ef4f23"},
+                {w79Bent, "addFenceTiles", "(I" + w79Kt.substring(1), "5bafc604d8fe2824a85fb9724f15faf71dd30e587e358350124097b3735d0230"},
+                {w79Bent, "Reset", "()V", "75d78ffaeb94758cc7105809a3df19fe44b822266b5e31621a724251c00819ef"},
+                {w79Bent + "$Entry", "isNorth", "()Z", "22a26ab4b4d8bc493c77b3e170e7f3b913fc4bab15b8fa807cc11606aa3557a9"},
+        });
+        JarIndex w79Idx = JarIndex.load(jar);
+        Map<String, Integer> w79Senders = w79SenderCensus(w79Idx);
+        String w79Sent = "→transmitUpdatedSprite";
+        Map<String, Integer> w79SendersWant = Map.of(
+                w79Bent + ".resetFence(L" + w79Obj + ";)V" + w79Sent, 1,
+                w79Bent + ".smashFence(L" + w79Obj + ";Lzombie/iso/IsoDirections;I)V" + w79Sent, 1,
+                w79Bent + ".splitCorner(L" + w79Obj + ";Lzombie/iso/IsoGridSquare;L" + w79Bent + "$Entry;)V" + w79Sent, 1,
+                w79Bent + ".swapTiles(L" + w79Obj + ";Lzombie/iso/IsoDirections;ZI)V" + w79Sent, 1,
+                w79Broken + ".updateSprite(L" + w79Obj + ";ZZ)V" + w79Sent, 1,
+                "zombie/iso/IsoGridSquare.damageSpriteSheetRopeFromBottom()V" + w79Sent, 1,
+                w79Obj + ".transmitUpdatedSprite()V→transmitUpdatedSpriteToServer", 1);
+        failed += check("W79 vanilla 前提：jar 內送出換圖的 Java 呼叫點（owner 往上解析到 IsoObject 的 transmitUpdatedSprite／ToServer，"
+                        + "任何 invoke 形式與方法參考）恰是 5 個圍籬方法＋伺服器的樹枝繩＋transmitUpdatedSprite 本身、各自次數不變（多了＝新的合法來源，先重驗放行規則）",
+                w79Senders.equals(w79SendersWant));
+        if (!w79Senders.equals(w79SendersWant)) {
+            System.out.println("  實際：" + w79Senders);
+        }
+        Set<String> w79Subs = new HashSet<>();
+        java.util.ArrayDeque<String> w79Todo = new java.util.ArrayDeque<>(w79Idx.subtypes().getOrDefault(w79Obj, List.of()));
+        while (!w79Todo.isEmpty()) {
+            String sub = w79Todo.poll();
+            if (w79Subs.add(sub)) {
+                w79Todo.addAll(w79Idx.subtypes().getOrDefault(sub, List.of()));
+            }
+        }
+        List<String> w79Overrides = new ArrayList<>();
+        java.util.TreeSet<String> w79Writers = new java.util.TreeSet<>();
+        for (ClassNode cn : w79Idx.classes().values()) {
+            for (MethodNode m : cn.methods) {
+                if (w79Subs.contains(cn.name) && m.desc.equals("()V")
+                        && (m.name.equals("transmitUpdatedSprite") || m.name.equals("transmitUpdatedSpriteToServer"))) {
+                    w79Overrides.add(cn.name + "." + m.name);
+                }
+                for (AbstractInsnNode in : m.instructions) {
+                    if (in instanceof FieldInsnNode f && f.getOpcode() == Opcodes.GETSTATIC
+                            && f.owner.equals("zombie/network/PacketTypes$PacketType") && f.name.equals("UpdateItemSprite")) {
+                        w79Writers.add(cn.name + "." + m.name + m.desc);
+                    }
+                }
+            }
+        }
+        java.util.TreeSet<String> w79WritersWant = new java.util.TreeSet<>(List.of(
+                w79Obj + ".transmitUpdatedSpriteToClients(Lzombie/core/raknet/UdpConnection;)V",
+                w79Obj + ".transmitUpdatedSpriteToServer()V",
+                "zombie/network/PacketTypes$PacketType.$values()[Lzombie/network/PacketTypes$PacketType;"));
+        failed += check("W79 vanilla 前提：IsoObject 的子類別（" + w79Subs.size() + " 個）沒有覆寫 transmitUpdatedSprite／ToServer，"
+                        + "直接讀 PacketType.UpdateItemSprite 的方法恰是這幾個（多了＝不經 IsoObject 的新送出點）",
+                w79Subs.size() > 10 && w79Overrides.isEmpty() && w79Writers.equals(w79WritersWant));
+        if (!w79Overrides.isEmpty() || !w79Writers.equals(w79WritersWant)) {
+            System.out.println("  覆寫：" + w79Overrides + " 讀封包類型：" + w79Writers);
+        }
+        String w79Thump = "zombie/iso/objects/IsoThumpable";
+        ClassNode w79Probe = classNodeFromJar(jar, w79Thump);
+        MethodNode w79ProbeM = new MethodNode(Opcodes.ACC_PUBLIC, "mdcCensusProbe", "()V", null, null);
+        w79ProbeM.instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        w79ProbeM.instructions.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, w79Thump, "transmitUpdatedSprite", "()V", false));
+        w79ProbeM.instructions.add(new InvokeDynamicInsnNode("run", "(L" + w79Thump + ";)Ljava/lang/Runnable;",
+                new Handle(Opcodes.H_INVOKESTATIC, "java/lang/invoke/LambdaMetafactory", "metafactory",
+                        "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;"
+                                + "Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;", false),
+                org.objectweb.asm.Type.getType("()V"),
+                new Handle(Opcodes.H_INVOKEVIRTUAL, w79Thump, "transmitUpdatedSprite", "()V", false),
+                org.objectweb.asm.Type.getType("()V")));
+        w79ProbeM.instructions.add(new InsnNode(Opcodes.RETURN));
+        w79Probe.methods.add(w79ProbeM);
+        Map<String, ClassNode> w79Mutated = new HashMap<>(w79Idx.classes());
+        w79Mutated.put(w79Thump, w79Probe);
+        Map<String, Integer> w79ProbeCensus = w79SenderCensus(new JarIndex(w79Mutated, w79Idx.subtypes()));
+        failed += check("W79 送出點普查負對照：子類別型別的變數呼叫 transmitUpdatedSprite（owner＝IsoThumpable）、方法參考 IsoThumpable::transmitUpdatedSprite 都數得到",
+                w79ProbeCensus.containsKey(w79Thump + ".mdcCensusProbe()V→transmitUpdatedSprite")
+                && w79ProbeCensus.containsKey(w79Thump + ".mdcCensusProbe()V→ref:transmitUpdatedSprite"));
+        ClassNode w79BrokenNode = classNodeFromJar(jar, w79Broken);
+        ClassNode w79TileNode = classNodeFromJar(jar, w79Broken + "$Tile");
+        ClassNode w79BentNode = classNodeFromJar(jar, w79Bent);
+        ClassNode w79EntryNode = classNodeFromJar(jar, w79Bent + "$Entry");
+        failed += check("W79 反射欄位：BrokenFences.allMap（final THashMap）、Tile.self／left／right（ArrayList）、"
+                        + "BentFences.fenceMap（final HashMap）、Entry.stages（HashMap）、Entry.dir（IsoDirections）都在；兩個單例是 static final（快取的表參考不會換掉）",
+                finalField(w79BrokenNode, "allMap", "Lgnu/trove/map/hash/THashMap;")
+                && hasField(w79TileNode, "self", "Ljava/util/ArrayList;") && hasField(w79TileNode, "left", "Ljava/util/ArrayList;")
+                && hasField(w79TileNode, "right", "Ljava/util/ArrayList;")
+                && finalField(w79BentNode, "fenceMap", "Ljava/util/HashMap;")
+                && hasField(w79EntryNode, "stages", "Ljava/util/HashMap;")
+                && hasField(w79EntryNode, "dir", "Lzombie/iso/IsoDirections;")
+                && staticFinalField(w79BrokenNode, "instance", "L" + w79Broken + ";")
+                && staticFinalField(w79BentNode, "instance", "L" + w79Bent + ";"));
+        // 判定的 catch 多一個 ReflectiveOperationException（反射讀表）：只放行 <clinit> 與 contentAllowed 這兩處，其餘照 W92–W95 型別鎖
+        String w79Clinit = " " + sug + ".<clinit> catch=java/lang/ReflectiveOperationException";
+        String w79Judge = " " + sug + ".contentAllowed catch=java/lang/ReflectiveOperationException";
+        ClassNode w79Guard = classNode(distJava, sug);
+        String w79Log = logHandlerViolations(w79Guard);
+        failed += check("W79 helper 契約：每個 DebugLog.log 都在 try 內、handler 恰為 RuntimeException＋LinkageError；"
+                        + "ReflectiveOperationException 只在載表與判定兩處" + w79Log,
+                w79Log.contains(w79Clinit) && w79Log.contains(w79Judge) && w79Log.replace(w79Clinit, "").replace(w79Judge, "").isEmpty());
+        ClassNode w79Widened = classNode(distJava, sug);
+        ClassNode w79Unguarded = classNode(distJava, sug);
+        MethodNode w79Report = w79Widened.methods.stream().filter(m -> m.name.equals("reportContent")).findFirst().orElse(null);
+        MethodNode w79Announce = declaredMethod(w79Unguarded, "announce", "()V");
+        boolean w79Mutable = w79Report != null && !w79Report.tryCatchBlocks.isEmpty() && w79Announce != null
+                && !w79Announce.tryCatchBlocks.isEmpty();
+        if (w79Mutable) {
+            w79Report.tryCatchBlocks.get(0).type = "java/lang/Throwable";
+            w79Announce.tryCatchBlocks.clear();
+        }
+        failed += check("W79 例外型別鎖負對照：reportContent 的 catch 放寬成 Throwable、announce 的 log 拿掉 try 都會紅",
+                w79Mutable && !logHandlerViolations(w79Widened).replace(w79Clinit, "").replace(w79Judge, "").isEmpty()
+                && !logHandlerViolations(w79Unguarded).replace(w79Clinit, "").replace(w79Judge, "").isEmpty());
         return failed;
+    }
+
+    static boolean staticFinalField(ClassNode cn, String name, String desc) {
+        int both = Opcodes.ACC_STATIC | Opcodes.ACC_FINAL;
+        return cn.fields.stream().anyMatch(f -> f.name.equals(name) && f.desc.equals(desc) && (f.access & both) == both);
+    }
+
+    /** W79 送出換圖的呼叫點：任何 invoke 形式與 invokedynamic 的方法參考（鍵多 ref:），owner 往上解析到 IsoObject 宣告的
+     *  transmitUpdatedSprite／ToServer，「類別.方法描述→被呼叫者」＝次數。 */
+    static Map<String, Integer> w79SenderCensus(JarIndex idx) {
+        Map<String, Integer> out = new java.util.TreeMap<>();
+        for (ClassNode cn : idx.classes().values()) {
+            for (MethodNode m : cn.methods) {
+                String at = cn.name + "." + m.name + m.desc + "→";
+                for (AbstractInsnNode in : m.instructions) {
+                    if (in instanceof MethodInsnNode mi) {
+                        w79Sender(idx, out, at, mi.owner, mi.name, mi.desc);
+                    } else if (in instanceof InvokeDynamicInsnNode indy) {
+                        for (Object arg : indy.bsmArgs) {
+                            if (arg instanceof Handle h) {
+                                w79Sender(idx, out, at + "ref:", h.getOwner(), h.getName(), h.getDesc());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    private static void w79Sender(JarIndex idx, Map<String, Integer> out, String at, String owner, String name, String desc) {
+        if (desc.equals("()V") && (name.equals("transmitUpdatedSprite") || name.equals("transmitUpdatedSpriteToServer"))
+                && "zombie/iso/IsoObject".equals(idx.declaringClass(owner, name, desc))) {
+            out.merge(at + name, 1, Integer::sum);
+        }
     }
 
     /**
@@ -7848,10 +8151,20 @@ public final class SmokeCheck {
                 && methodText(methodFromJar(jar, pkt, "write", "(Lzombie/core/network/ByteBufferWriter;)V")).contains(modGet));
         failed += shaLocks(jar, "W102", ITEM_MODDATA_LOCKED);
         MethodNode pServer = method(distJava, pkt, "processServer", serverDesc);
-        failed += check("W102 手術後：processServer 頭部 aload_0／aload_2／begin，其餘指令與 frames 不變；SyncItemFieldsPacket 其餘方法不變",
-                headCallSlotsOk(pServer, guard, "begin", beginDesc, 0, 2)
-                && methodText(pServer).equals("    ALOAD 0\n    ALOAD 2\n    INVOKESTATIC " + guard + ".begin " + beginDesc + "\n" + vText)
-                && otherMethodsSame(jar, distJava, pkt, "processServer", serverDesc));
+        String entry = "zombie/network/packets/MdcItemStatsGuard";
+        String sendRel = "INVOKEVIRTUAL " + pkt + ".sendToRelativeClients (Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;FF)V";
+        String fwdCall = "INVOKESTATIC zombie/network/packets/MdcClothingStateGuard.forward (L" + pkt + ";Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;FF)V";
+        String expectedServer = "    ALOAD 0\n    ALOAD 2\n    INVOKESTATIC " + entry + ".fieldsBegin " + beginDesc + "\n"
+                + vText.replace(insnLine(sendRel), insnLine(fwdCall));
+        failed += check("W102 手術後：processServer 頭部 aload_0／aload_2／W112 的 MdcItemStatsGuard.fieldsBegin（它第一行呼叫 begin，見 W112 契約）、"
+                        + "W115 的 sendToRelativeClients 改道 forward，其餘指令與 frames 不變；SyncItemFieldsPacket 除 processServer、parse（W112）、"
+                        + "setAlreadyReadPagesForCharacter（W114）、processClothing（W115）外其餘方法不變",
+                headCallSlotsOk(pServer, entry, "fieldsBegin", beginDesc, 0, 2)
+                && methodText(pServer).equals(expectedServer)
+                && otherMethodsSame(jar, distJava, pkt, "processServer", serverDesc,
+                        "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                        "setAlreadyReadPagesForCharacter", "(Lzombie/inventory/InventoryItem;)V",
+                        "processClothing", "(Lzombie/inventory/InventoryItem;)V"));
         ClassNode g = classNode(distJava, guard);
         String bad = teleportHandlerViolations(g);
         failed += check("W102 helper 契約：catch 只有 RuntimeException／LinkageError／ReflectiveOperationException（沒有 Throwable、Error、catch-all），"
@@ -7873,9 +8186,750 @@ public final class SmokeCheck {
     }
 
     /**
+     * W112：42.22.2 原版本體（去 debug 的 methodText SHA-256）。helper 靠 applyItemStats 的套用語意（condition、usedDelta 的
+     * {@code (int)(getMaxUses()×usedDelta)} 換算、液體 setCapacity＋copyFluidsFrom、isFood 控制食物段、溫度與潮濕）、ItemStats
+     * 的 parse／write 由同一組旗標控制（isFood、isFluidContainer=false 時轉發不帶那一段）、送出端 setData 把電量編成 uses×useDelta
+     *（getCurrentUsesFloat）、SyncItemFields 的 parse（液體 load 的位置）與套用欄位、SyncItemActivated 的套用欄位、ContainerID.findObject
+     * 把 PlayerInventory／InventoryContainer 解析成送出者自己的背包（「自己身上」的依據）、FluidContainer 的 load／adjustAmount／
+     * copyFluidsFrom／setCapacity、getMaxUses、getUseDelta（helper 用它反算送出端的格數）與 setCurrentUses（基底與 DrainableComboItem 的覆寫）。
+     */
+    static final String[][] ITEM_STATS_LOCKED = {
+            {"zombie/network/packets/ItemStatsPacket", "applyItemStats", "(Lzombie/inventory/InventoryItem;)V",
+                    "a1e1903728b3d9101ba954a60d6d1eed9e1183b277e775f75140dc01922ae7e0"},
+            {"zombie/network/packets/ItemStatsPacket", "processServer",
+                    "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V",
+                    "3d72adbb6ef79ab6b3ba711e3de3cd15a3ec9c6bf68b08f6033eab935a818335"},
+            {"zombie/network/packets/ItemStatsPacket", "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                    "7c7ca51b6aa5d450d28bbb562698060716b6cf41eb2bf56e0ab4158c41f427cc"},
+            {"zombie/network/packets/ItemStatsPacket", "write", "(Lzombie/core/network/ByteBufferWriter;)V",
+                    "491bf242bf7e18fa2d44a947fb924be5c3a3b773c0310af5ae480bcca245fe0b"},
+            {"zombie/network/packets/SyncItemFieldsPacket", "processServer",
+                    "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V",
+                    "9836b6f09a387163a24670d11cd37ed410b3c0fc0e00970a17dc0a7709c433a4"},
+            {"zombie/network/packets/SyncItemActivatedPacket", "processServer",
+                    "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V",
+                    "0d92f978ccfa9ca3ccf310b7fa80bab0207c68ebf57082de3ad24bc0bb7ec2b9"},
+            {"zombie/entity/components/fluids/FluidContainer", "load", "(Ljava/nio/ByteBuffer;I)V",
+                    "2f3f8dd324521899ff47683d55c2b388a7d6f4985f1547b83e40f8c5ff0f3104"},
+            {"zombie/entity/components/fluids/FluidContainer", "adjustAmount", "(F)V",
+                    "71e7780b00ab2641047cb3a0d44028bbacd372c1e5b8328976ea3a6e62d070b2"},
+            {"zombie/entity/components/fluids/FluidContainer", "copyFluidsFrom", "(Lzombie/entity/components/fluids/FluidContainer;)V",
+                    "729c5f0df7bbdc91338b71e0406cc709388d1149db1cbe9d063e72cc0422f2ad"},
+            {"zombie/entity/components/fluids/FluidContainer", "setCapacity", "(F)V",
+                    "e4da120e225343c807ec8a998fca15217794f249188f9df97daeac61d9b3fd3d"},
+            {"zombie/inventory/types/DrainableComboItem", "getMaxUses", "()I",
+                    "f103ba658bb06f10daaa76e5783736d8758c0bbcfd95507ab281b66a00d1e4a9"},
+            {"zombie/inventory/types/DrainableComboItem", "getUseDelta", "()F",
+                    "21a0f12530e8866401b558b447568ebabf5a04edc4736706b86003fe4c6ff266"},
+            {"zombie/inventory/InventoryItem", "setCurrentUses", "(I)V",
+                    "fdb1da5645a3cf53c470c636cf27790b135780229ef4330c6d00c053873bf864"},
+            {"zombie/inventory/types/DrainableComboItem", "setCurrentUses", "(I)V",
+                    "930ecd53ae8d07bce626eea07057bee96fe2975cf321cd4d5331268292213ee3"},
+            {"zombie/inventory/types/DrainableComboItem", "getCurrentUsesFloat", "()F",
+                    "adff96d5021b289234f9d2eaf069d3270ac02f3a8b330a0133313995761c60b9"},
+            {"zombie/network/packets/ItemStatsPacket", "setData", "([Ljava/lang/Object;)V",
+                    "e2c8f7caba0156ea7e3303c95e010188518eeceb1c8b77acbb72d603ad9e259d"},
+            {"zombie/network/fields/ContainerID", "findObject", "()V",
+                    "d15522ac4a865cb34ef2bedd068bd0f346cad171a0ebef5c085c215687ba60b1"},
+            {"zombie/network/packets/SyncItemFieldsPacket", "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                    "3219a88c5ab94a2abc81aee1d4dafdea1b74dfb2b72806746d67bc9605195816"},
+    };
+
+    /**
+     * W112 物品數值同步驗證：存在理由（三個封包的套用語意與鎖定的原版本體相同；變紅＝官方行為變了，先重估撤刀，不改斷言）、
+     * 四個掛點的形狀、helper 契約（fieldsBegin 第一行呼叫 W102 的 begin、不在 try 內）、例外型別鎖的負對照。
+     */
+    static int checkItemStatsGuard(Path jar, Path distJava) throws Exception {
+        int failed = 0;
+        String guard = "zombie/network/packets/MdcItemStatsGuard";
+        String serverDesc = "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V";
+        String parseDesc = "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V";
+        String stats = "zombie/network/packets/ItemStatsPacket";
+        String fields = "zombie/network/packets/SyncItemFieldsPacket";
+        String act = "zombie/network/packets/SyncItemActivatedPacket";
+        String load = "INVOKEVIRTUAL zombie/entity/components/fluids/FluidContainer.load (Ljava/nio/ByteBuffer;I)V";
+        String vStats = methodText(methodFromJar(jar, stats, "processServer", serverDesc));
+        String apply = stats + ".applyItemStats (Lzombie/inventory/InventoryItem;)V";
+        int applyAt = vStats.indexOf(apply);
+        String vParse = methodText(methodFromJar(jar, fields, "parse", parseDesc));
+        String vAct = methodText(methodFromJar(jar, act, "processServer", serverDesc));
+        String usesGet = "GETFIELD " + act + ".uses : I";
+        failed += check("W112 上游指紋：ItemStats.processServer 恰呼叫 applyItemStats 1 次、在 sendToRelativeClients 之前；"
+                        + "SyncItemFields.parse 恰 1 處 FluidContainer.load；SyncItemActivated.processServer 恰讀 uses 1 次、交給 setCurrentUses",
+                applyAt >= 0 && applyAt == vStats.lastIndexOf(apply) && applyAt < vStats.indexOf(stats + ".sendToRelativeClients ")
+                && vParse.indexOf(insnLine(load)) >= 0 && vParse.indexOf(insnLine(load)) == vParse.lastIndexOf(insnLine(load))
+                && vAct.indexOf(usesGet) >= 0 && vAct.indexOf(usesGet) == vAct.lastIndexOf(usesGet)
+                && vAct.indexOf("zombie/inventory/InventoryItem.setCurrentUses (I)V") > vAct.indexOf(usesGet));
+        failed += shaLocks(jar, "W112", ITEM_STATS_LOCKED);
+        String statsBegin = "(L" + stats + ";Lzombie/core/raknet/UdpConnection;)V";
+        String actBegin = "(L" + act + ";Lzombie/core/raknet/UdpConnection;)V";
+        String parseBegin = "(L" + fields + ";Lzombie/network/IConnection;)V";
+        MethodNode pStats = method(distJava, stats, "processServer", serverDesc);
+        MethodNode pAct = method(distJava, act, "processServer", serverDesc);
+        MethodNode pParse = method(distJava, fields, "parse", parseDesc);
+        failed += check("W112 手術後：ItemStats 與 SyncItemActivated 的 processServer 頭部 aload_0／aload_2／statsBegin、activatedBegin，"
+                        + "其餘指令與 frames 不變；兩個 class 其餘方法不變",
+                headCallSlotsOk(pStats, guard, "statsBegin", statsBegin, 0, 2)
+                && methodText(pStats).equals("    ALOAD 0\n    ALOAD 2\n    INVOKESTATIC " + guard + ".statsBegin " + statsBegin + "\n" + vStats)
+                && otherMethodsSame(jar, distJava, stats, "processServer", serverDesc)
+                && headCallSlotsOk(pAct, guard, "activatedBegin", actBegin, 0, 2)
+                && methodText(pAct).equals("    ALOAD 0\n    ALOAD 2\n    INVOKESTATIC " + guard + ".activatedBegin " + actBegin + "\n" + vAct)
+                && otherMethodsSame(jar, distJava, act, "processServer", serverDesc));
+        failed += check("W112 手術後：SyncItemFields.parse 頭部 aload_0／aload_2／parseBegin，唯一的 FluidContainer.load 同形改道 fluidLoad，"
+                        + "其餘指令與 frames 不變（processServer 頭部見 W102 檢查）",
+                headCallSlotsOk(pParse, guard, "parseBegin", parseBegin, 0, 2)
+                && methodText(pParse).equals(afterTryBlocks(vParse, "    ALOAD 0\n    ALOAD 2\n    INVOKESTATIC " + guard + ".parseBegin " + parseBegin + "\n")
+                        .replace(insnLine(load), insnLine("INVOKESTATIC " + guard
+                        + ".fluidLoad (Lzombie/entity/components/fluids/FluidContainer;Ljava/nio/ByteBuffer;I)V"))));
+        ClassNode g = classNode(distJava, guard);
+        String bad = teleportHandlerViolations(g);
+        MethodNode fb = declaredMethod(g, "fieldsBegin", "(L" + fields + ";Lzombie/core/raknet/UdpConnection;)V");
+        MethodInsnNode first = null;
+        for (AbstractInsnNode in = fb == null ? null : fb.instructions.getFirst(); in != null && first == null; in = in.getNext()) {
+            if (in instanceof MethodInsnNode mi) {
+                first = mi;
+            }
+        }
+        boolean firstOutsideTry = first != null;
+        for (TryCatchBlockNode t : fb == null ? List.<TryCatchBlockNode>of() : fb.tryCatchBlocks) {
+            int at = fb.instructions.indexOf(first);
+            if (fb.instructions.indexOf(t.start) <= at && at < fb.instructions.indexOf(t.end)) {
+                firstOutsideTry = false;
+            }
+        }
+        failed += check("W112 helper 契約：catch 只有 RuntimeException／LinkageError／ReflectiveOperationException（沒有 Throwable、Error、catch-all），"
+                        + "每個 DebugLog.log 都在含 RuntimeException＋LinkageError 的 try 內；fieldsBegin 的第一個呼叫是 W102 的 begin、不在 try 內" + bad,
+                bad.isEmpty() && first != null && first.getOpcode() == Opcodes.INVOKESTATIC
+                && first.owner.equals("zombie/network/packets/MdcItemModDataGuard") && first.name.equals("begin")
+                && first.desc.equals("(L" + fields + ";Lzombie/core/raknet/UdpConnection;)V") && firstOutsideTry);
+        ClassNode widened = classNode(distJava, guard);
+        MethodNode wStats = declaredMethod(widened, "statsBegin", statsBegin);
+        boolean mutable = wStats != null && !wStats.tryCatchBlocks.isEmpty();
+        if (mutable) {
+            wStats.tryCatchBlocks.get(0).type = "java/lang/Throwable";
+        }
+        failed += check("W112 例外型別鎖負對照：statsBegin 的 catch 放寬成 Throwable 會紅", mutable && !teleportHandlerViolations(widened).isEmpty());
+        ClassNode narrowed = classNode(distJava, guard);
+        MethodNode nAnn = declaredMethod(narrowed, "announce", "()V");
+        boolean cut = nAnn != null && nAnn.tryCatchBlocks.removeIf(t -> "java/lang/LinkageError".equals(t.type));
+        failed += check("W112 例外型別鎖負對照：announce 的 catch 收窄成只有 RuntimeException 會紅", cut && !teleportHandlerViolations(narrowed).isEmpty());
+        ClassNode bare = classNode(distJava, guard);
+        MethodNode bAnn = declaredMethod(bare, "announce", "()V");
+        boolean cleared = bAnn != null && !bAnn.tryCatchBlocks.isEmpty();
+        if (cleared) {
+            bAnn.tryCatchBlocks.clear();
+        }
+        failed += check("W112 例外型別鎖負對照：announce 的 DebugLog.log 拿掉 try 會紅", cleared && !teleportHandlerViolations(bare).isEmpty());
+        return failed;
+    }
+
+    /**
+     * W114：42.22.2 原版本體（去 debug 的 methodText SHA-256）。helper 靠這些行為：{@code setAlreadyReadPagesForCharacter} 只在容器
+     * parent 是角色時把封包的 alreadyReadPages 寫進那個角色的紀錄；角色紀錄的讀寫（找不到就新增一筆）；Literature 的頁數讀寫是單純欄位。
+     * {@code SyncItemFieldsPacket.processServer} 與 {@code ContainerID.findObject} 已在 W112 的鎖（ITEM_STATS_LOCKED）裡，W112 撤刀時要搬過來；
+     * W114 的入口 begin 也掛在 W112 的 fieldsBegin，並用到 MdcItemStatsGuard 的 own、exempt：撤 W112 時見 docs 2dt 退場段。{@code ContainerID.parse}：own 型的玩家由連線解析。
+     */
+    static final String[][] READ_PAGES_LOCKED = {
+            {"zombie/network/packets/SyncItemFieldsPacket", "setAlreadyReadPagesForCharacter", "(Lzombie/inventory/InventoryItem;)V",
+                    "1cbc4dd8902825da70cff8bcbc700ed304fb1d75e3da7af9360c9ad7daca148b"},
+            {"zombie/characters/IsoGameCharacter", "getAlreadyReadPages", "(Ljava/lang/String;)I",
+                    "2e112b6967789f324725820f887f2ad592b9b419808f49a08398e8b8b2d22838"},
+            {"zombie/characters/IsoGameCharacter", "setAlreadyReadPages", "(Ljava/lang/String;I)V",
+                    "01fb9cb009911a25fc118c6703976c6c5d091101d4c7b1202d0494d83f39f947"},
+            {"zombie/inventory/types/Literature", "getAlreadyReadPages", "()I",
+                    "80a34035fe34d00f74f771c6dc92deba924d8388868aeebcdc35101556754dd7"},
+            {"zombie/inventory/types/Literature", "setAlreadyReadPages", "(I)V",
+                    "973cfdc47be9ea1e90ea95cdacc922b5c75468524d5e6e86b16dd5a16af1bc32"},
+            {"zombie/network/fields/ContainerID", "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                    "7f7fd9ffff750dc17c162ee6516e4bcf590259ce4748b20dbb22031529f26a3b"},
+    };
+
+    /**
+     * W114 書本已讀頁數同步驗證：存在理由（processServer 仍把封包的頁數寫進書、再交給 setAlreadyReadPagesForCharacter 寫角色紀錄；
+     * 變紅＝官方行為變了，先重估撤刀，不改斷言）、改道點的形狀、helper 契約（fieldsBegin 第二個呼叫是 W114 的 begin、不在 try 內）、
+     * 例外型別鎖的負對照。
+     */
+    static int checkReadPagesGuard(Path jar, Path distJava) throws Exception {
+        int failed = 0;
+        String guard = "zombie/network/packets/MdcReadPagesGuard";
+        String pkt = "zombie/network/packets/SyncItemFieldsPacket";
+        String serverDesc = "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V";
+        String charDesc = "(Lzombie/inventory/InventoryItem;)V";
+        String pagesGet = "GETFIELD " + pkt + ".alreadyReadPages : I";
+        String bookSet = "INVOKEVIRTUAL zombie/inventory/types/Literature.setAlreadyReadPages (I)V";
+        String charCall = pkt + ".setAlreadyReadPagesForCharacter " + charDesc;
+        String charSet = "INVOKEVIRTUAL zombie/characters/IsoGameCharacter.setAlreadyReadPages (Ljava/lang/String;I)V";
+        String vServer = methodText(methodFromJar(jar, pkt, "processServer", serverDesc));
+        String vChar = methodText(methodFromJar(jar, pkt, "setAlreadyReadPagesForCharacter", charDesc));
+        int getAt = vServer.indexOf(pagesGet);
+        int callAt = vServer.indexOf(charCall);
+        int charCalls = 0;
+        int fromServer = 0;
+        int fromClient = 0;
+        for (MethodNode m : classNodeFromJar(jar, pkt).methods) {
+            for (AbstractInsnNode in : m.instructions) {
+                if (in instanceof MethodInsnNode mi && mi.owner.equals(pkt) && mi.name.equals("setAlreadyReadPagesForCharacter") && mi.desc.equals(charDesc)) {
+                    charCalls++;
+                    if (m.name.equals("processServer") && m.desc.equals(serverDesc)) {
+                        fromServer++;
+                    } else if (m.name.equals("processClient") && m.desc.equals("(Lzombie/core/raknet/UdpConnection;)V")) {
+                        fromClient++;
+                    }
+                }
+            }
+        }
+        failed += check("W114 上游指紋：processServer 恰讀 alreadyReadPages 1 次、緊接交給 Literature.setAlreadyReadPages，之後恰呼叫 "
+                        + "setAlreadyReadPagesForCharacter 1 次（全 class 恰 2 處，processServer、processClient 各 1，實際 " + charCalls + "／"
+                        + fromServer + "／" + fromClient + "）；該方法恰 1 處 IsoGameCharacter.setAlreadyReadPages，頁數取自封包欄位",
+                getAt >= 0 && getAt == vServer.lastIndexOf(pagesGet)
+                && vServer.contains(insnLine(pagesGet) + insnLine(bookSet))
+                && callAt > getAt && callAt == vServer.lastIndexOf(charCall) && charCalls == 2 && fromServer == 1 && fromClient == 1
+                && vChar.indexOf(insnLine(charSet)) >= 0 && vChar.indexOf(insnLine(charSet)) == vChar.lastIndexOf(insnLine(charSet))
+                && vChar.indexOf(pagesGet) >= 0 && vChar.indexOf(pagesGet) < vChar.indexOf(insnLine(charSet)));
+        failed += shaLocks(jar, "W114", READ_PAGES_LOCKED);
+        MethodNode pChar = method(distJava, pkt, "setAlreadyReadPagesForCharacter", charDesc);
+        failed += check("W114 手術後：setAlreadyReadPagesForCharacter 唯一的 IsoGameCharacter.setAlreadyReadPages 同形改道 charPages，"
+                        + "其餘指令與 frames 不變（processServer 頭部見 W102 檢查）",
+                methodText(pChar).equals(vChar.replace(insnLine(charSet), insnLine("INVOKESTATIC " + guard
+                        + ".charPages (Lzombie/characters/IsoGameCharacter;Ljava/lang/String;I)V"))));
+        ClassNode g = classNode(distJava, guard);
+        String bad = teleportHandlerViolations(g);
+        MethodNode fb = declaredMethod(classNode(distJava, "zombie/network/packets/MdcItemStatsGuard"), "fieldsBegin",
+                "(L" + pkt + ";Lzombie/core/raknet/UdpConnection;)V");
+        List<MethodInsnNode> calls = new ArrayList<>();
+        for (AbstractInsnNode in = fb == null ? null : fb.instructions.getFirst(); in != null && calls.size() < 2; in = in.getNext()) {
+            if (in instanceof MethodInsnNode mi) {
+                calls.add(mi);
+            }
+        }
+        MethodInsnNode second = calls.size() == 2 ? calls.get(1) : null;
+        boolean secondOutsideTry = second != null;
+        for (TryCatchBlockNode t : fb == null ? List.<TryCatchBlockNode>of() : fb.tryCatchBlocks) {
+            int at = fb.instructions.indexOf(second);
+            if (fb.instructions.indexOf(t.start) <= at && at < fb.instructions.indexOf(t.end)) {
+                secondOutsideTry = false;
+            }
+        }
+        boolean straight = second != null && straightTo(fb, second);   // 有人在方法開頭到 W114 的 begin 之間加 if … return 時要紅
+        MethodNode begin = declaredMethod(g, "begin", "(L" + pkt + ";Lzombie/core/raknet/UdpConnection;)V");
+        failed += check("W114 helper 契約：catch 只有 RuntimeException／LinkageError／ReflectiveOperationException（沒有 Throwable、Error、catch-all），"
+                        + "每個 DebugLog.log 都在含 RuntimeException＋LinkageError 的 try 內，begin 有 try；"
+                        + "W112 fieldsBegin 的第二個呼叫是 W114 的 begin、不在 try 內、方法開頭到它之間沒有跳轉或 return" + bad,
+                bad.isEmpty() && begin != null && !begin.tryCatchBlocks.isEmpty()
+                && second != null && second.getOpcode() == Opcodes.INVOKESTATIC && second.owner.equals(guard) && second.name.equals("begin")
+                && second.desc.equals("(L" + pkt + ";Lzombie/core/raknet/UdpConnection;)V") && secondOutsideTry && straight);
+        ClassNode widened = classNode(distJava, guard);
+        MethodNode wBegin = declaredMethod(widened, "begin", "(L" + pkt + ";Lzombie/core/raknet/UdpConnection;)V");
+        boolean mutable = wBegin != null && !wBegin.tryCatchBlocks.isEmpty();
+        if (mutable) {
+            wBegin.tryCatchBlocks.get(0).type = "java/lang/Throwable";
+        }
+        failed += check("W114 例外型別鎖負對照：begin 的 catch 放寬成 Throwable 會紅", mutable && !teleportHandlerViolations(widened).isEmpty());
+        boolean inserted = second != null;
+        if (inserted) {
+            fb.instructions.insertBefore(second, new InsnNode(Opcodes.RETURN));   // fb 是這次讀出的副本，上面判完就拿來當負對照
+        }
+        failed += check("W114 頭部負對照：fieldsBegin 在 W114 的 begin 前插一個 return 會紅", inserted && !straightTo(fb, second));
+        return failed;
+    }
+
+    /**
+     * W115：42.22.2 原版本體（去 debug 的 methodText SHA-256）。
+     * {@code SyncClothingPacket.parse} 與 {@code parseClothing} 已在 W103 的鎖（{@link #WORN_ITEM_LOCKED}）裡，W103 撤刀時搬過來；
+     * {@code SyncItemFieldsPacket.processServer} 已在 W112 的鎖（{@link #ITEM_STATS_LOCKED}）裡；W115 的 {@code fields} 入口掛在
+     * {@code MdcItemStatsGuard.fieldsBegin} 第三行，並共用 {@code MdcItemStatsGuard.own}／{@code exempt}。
+     */
+    static final String[][] CLOTHING_STATE_LOCKED = {
+            {"zombie/network/packets/SyncItemFieldsPacket", "processClothing", "(Lzombie/inventory/InventoryItem;)V",
+                    "1941cd0c12b4926df99ae3fa31b632103960c80ac0a3c713110ec655610eeeb8"},
+            {"zombie/network/packets/SyncItemFieldsPacket", "setData", "([Ljava/lang/Object;)V",
+                    "3de0fdcafadbbd24a3709c6658e4814b8bc9d4e4685eb1104eab0235cc983841"},
+            {"zombie/network/packets/SyncVisualsPacket", "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                    "f32fa81b3da25a1698c7e3afdc4e89131ea928aac77f16d9b40ccfe345cc7a82"},
+            {"zombie/network/packets/SyncVisualsPacket", "parsePatches", "(Lzombie/core/network/ByteBufferReader;Lzombie/core/skinnedmodel/visual/ItemVisual;)V",
+                    "c406b09c9b40fef0c1c27983046924a853d6fe4575d5c18c2d6a397fc09be114"},
+            {"zombie/network/packets/SyncVisualsPacket", "isConsistent", "(Lzombie/network/IConnection;)Z",
+                    "369e229840cba3f6afcbe682d11e05280a3128ac31120a7c745cf8e37b60cef5"},
+            {"zombie/network/packets/SyncVisualsPacket", "write", "(Lzombie/core/network/ByteBufferWriter;)V",
+                    "feefd809aa9c36308e1b2b88b7e9b2f12e1403162abbabd6f72e570f1959c00b"},
+            {"zombie/network/packets/SyncVisualsPacket", "processServer", "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V",
+                    "9d1cf9c592f05cf2397e89a59a8f9fc801a6aea13b403c17ea372be302174a59"},
+            {"zombie/inventory/types/Clothing", "removeAllPatches", "()V",
+                    "bdef16a3fe54b893ae0a7f82c1a38b58601857e4aa20e91661bd8e53fdbf6d4b"},
+            {"zombie/inventory/types/Clothing", "addPatchForSync", "(IIIZ)V",
+                    "deb850886a9fd9aef2ed3a0bda4ddb3d026b0f75137d145b52113be7a76bd191"},
+            {"zombie/inventory/types/Clothing", "getPatchType", "(Lzombie/characterTextures/BloodBodyPartType;)Lzombie/inventory/types/Clothing$ClothingPatch;",
+                    "2eb71959003d8a063a9ec5453747b7ab75016e33ee64ced0a6864f504cad9252"},
+            {"zombie/inventory/types/Clothing$ClothingPatch", "<init>", "(IIZ)V",
+                    "a8e0be8f78605ea4d184cf3b24188b369aad356fc0027e2acbf4137345e86e92"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "copyBlood", "(Lzombie/core/skinnedmodel/visual/ItemVisual;)V",
+                    "322ad5fd2b73a35cbfa804c393a985ad1f2c052d4e515622e83a0bd240b410a0"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "copyDirt", "(Lzombie/core/skinnedmodel/visual/ItemVisual;)V",
+                    "09ef5ca37f257a8b5924cdc42033babbea01d2ecfa4c497daf389c5f74f37b04"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "copyHoles", "(Lzombie/core/skinnedmodel/visual/ItemVisual;)V",
+                    "bfda00b49c09ef5612f85eac1fe04b6274eb2128a7fffaa5e67bf417bedf17d1"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "copyPatches", "(Lzombie/core/skinnedmodel/visual/ItemVisual;)V",
+                    "a8f144dd880bfd7c8a68acde6831bffcbb2e1568437d9135e7255ff95009cff2"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "getHole", "(Lzombie/characterTextures/BloodBodyPartType;)F",
+                    "f076473518159ffc03153311bf97f2854bf2cebdce5eb70774fc06db8e2ddbfa"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "setHole", "(Lzombie/characterTextures/BloodBodyPartType;)V",
+                    "55e0a5c4b2178521acfdf8a813c6c104e455299dd2c2a3371a292a01d05a849d"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "removeHole", "(I)V",
+                    "7c85dd92c1b09c3a5253b82edb93eb51f0c5f8fb29a134f339994146d6d26fdf"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "getBlood", "(Lzombie/characterTextures/BloodBodyPartType;)F",
+                    "9f6ada4a747fcebe33fb2ce64ea991d232870ee6084cc3ee623db723dec42a30"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "setBlood", "(Lzombie/characterTextures/BloodBodyPartType;F)V",
+                    "83b2b8bd83db6a3a9c717efb1b894a9c27009cb6c965e1e9e9953d6404778ad1"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "getDirt", "(Lzombie/characterTextures/BloodBodyPartType;)F",
+                    "1209c998b07ee936b81d547450b1a51799331c46bacdb6de97240d7916b4c37a"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "setDirt", "(Lzombie/characterTextures/BloodBodyPartType;F)V",
+                    "2ab596313ae017eda8e63c4fca49bf9f237202c3c5c80c7bda5dd2b1d8760c7e"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "getBasicPatch", "(Lzombie/characterTextures/BloodBodyPartType;)F",
+                    "a1b2ffa788843c557ecd955fc3a7810816e3989564bddd7fef695b6e3b4d5283"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "setBasicPatch", "(Lzombie/characterTextures/BloodBodyPartType;)V",
+                    "dd82138f028f691fb7ca89e215deb285e2294a959557657957f6b67421ea832a"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "getDenimPatch", "(Lzombie/characterTextures/BloodBodyPartType;)F",
+                    "a6d6cc2d682fc94a9af9dc2cfb182ad610904666219fa5728bab72e2e73039ac"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "setDenimPatch", "(Lzombie/characterTextures/BloodBodyPartType;)V",
+                    "bcc880ab48adec3f5ac491f0bef78536b6ba4a270318cbb60578a4f0541fb1a3"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "getLeatherPatch", "(Lzombie/characterTextures/BloodBodyPartType;)F",
+                    "8f2f4002c1e639affc84ae97db9a256e693873bcdd8fa0d03ad40de7b4453cd0"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "setLeatherPatch", "(Lzombie/characterTextures/BloodBodyPartType;)V",
+                    "b880ca0f4bce596ca86e2afcb42b725f1551eae53f81fee3b45f36cfe5bf745b"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "removePatch", "(I)V",
+                    "67972b86fd6a0e5cdd6816048bdabe10ed91f9e600bcad90661c8ebb00bdb614"},
+            {"zombie/core/skinnedmodel/visual/ItemVisual", "getInventoryItem", "()Lzombie/inventory/InventoryItem;",
+                    "1d1a42fae4267e1c06e95631bc22178408c3928ae6b40c9ca2923d06dae94ef1"},
+            {"zombie/characters/WornItems/WornItems", "getItemVisuals", "(Lzombie/core/skinnedmodel/visual/ItemVisuals;)V",
+                    "c6d53f5a844cfd8f735727e136c886b5455d315cbfab53b69d91efaa268c9b3d"},
+            {"zombie/characters/IsoPlayer", "getItemVisuals", "(Lzombie/core/skinnedmodel/visual/ItemVisuals;)V",
+                    "951a6ccdb563238ff0a2df97639988c3873c12a77315928b50a6a0b32b835c92"},
+            {"zombie/characterTextures/BloodClothingType", "calcTotalBloodLevel", "(Lzombie/inventory/types/Clothing;)V",
+                    "b1de501b6eb49e82db7a911d75b526bc8987878ac893b4999b16655a95385262"},
+            {"zombie/characterTextures/BloodClothingType", "calcTotalDirtLevel", "(Lzombie/inventory/types/Clothing;)V",
+                    "66dafc4778374a1eec9d5b9aab2e88378b6fe80cff76e61006e41373e910d40d"},
+            {"zombie/characterTextures/BloodClothingType", "addHole", "(Lzombie/characterTextures/BloodBodyPartType;Lzombie/core/skinnedmodel/visual/HumanVisual;Ljava/util/ArrayList;Z)Z",
+                    "90ce7871d42691d7b72ad55b53f3812fa468f558d900d27ebd1ec9420f409a63"},
+            {"zombie/inventory/InventoryItem", "setContainer", "(Lzombie/inventory/ItemContainer;)V",
+                    "c0abfc3280dc7b59254b9a4c317aa908aa54e0f5eac9a366f99f1f68619ffa8f"},
+            {"zombie/network/fields/ContainerID", "set", "(Lzombie/inventory/ItemContainer;)V",
+                    "62e734292f6f2c0386b90fd8818914aa7456194dc00b64b9e1c09568e58e8972"},
+            {"zombie/inventory/types/Clothing", "getPatchesNumber", "()I",
+                    "d36d96015bc544de0f480725c38ed417e0e9901d5a283faa3cb5099ab3c7b2b4"},
+            {"zombie/network/GameServer", "getConnectionFromPlayer", "(Lzombie/characters/IsoPlayer;)Lzombie/core/raknet/UdpConnection;",
+                    "0f54aebd799e245147c6ab52cd14feab3f2884ba7e36d3fb5fac7e2cb06936c8"},
+            {"zombie/network/packets/SyncItemFieldsPacket", "writePatches", "(Lzombie/core/network/ByteBufferWriter;)V",
+                    "7bbd12dd5e233ea96b86688cb58ba222d865c628a1d9bf9af143fb506565dc5a"},
+            {"zombie/network/packets/SyncItemFieldsPacket", "writeItemVisual", "(Lzombie/core/network/ByteBufferWriter;)V",
+                    "21bc5dd183ddada2656a370db9a9e9f7fa6dc2dd6b7f62dccb87a07378ff9a3c"},
+            {"zombie/network/packets/INetworkPacket", "sendToRelativeClients",
+                    "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;FF)V",
+                    "f5f8a4d37be731171bac3de491aa358cdb3e08ffa5c4ab82fb15892b536a9e65"},
+    };
+
+    /**
+     * W115 衣物狀態同步驗證：存在理由（三個封包仍直接寫伺服器衣物、onServerPacket 先 parseServer 再 processServer、
+     * SyncVisuals／SyncClothing 轉發從伺服器重讀；變紅＝官方行為變了，先重估撤刀，不改斷言）、7 個手術掛點、
+     * helper 契約（fieldsBegin 第三個呼叫是 MdcClothingStateGuard.fields、不在 try 內、無跳轉可達；五個改道各自委派 1 次）、
+     * 負對照。
+     */
+    static int checkClothingStateGuard(Path jar, Path distJava) throws Exception {
+        int failed = 0;
+        String guard = "zombie/network/packets/MdcClothingStateGuard";
+        String fields = "zombie/network/packets/SyncItemFieldsPacket";
+        String cloth = "zombie/network/packets/SyncClothingPacket";
+        String vis = "zombie/network/packets/SyncVisualsPacket";
+        String serverDesc = "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V";
+        String parseDesc = "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V";
+        String clothingType = "zombie/inventory/types/Clothing";
+        String ivType = "zombie/core/skinnedmodel/visual/ItemVisual";
+        String itemDesc = "(Lzombie/inventory/InventoryItem;)V";
+
+        // 1. 上游指紋
+        String vFieldsProc = methodText(methodFromJar(jar, fields, "processServer", serverDesc));
+        String vFieldsCloth = methodText(methodFromJar(jar, fields, "processClothing", itemDesc));
+        String rmAll = "INVOKEVIRTUAL " + clothingType + ".removeAllPatches ()V";
+        String addPatch = "INVOKEVIRTUAL " + clothingType + ".addPatchForSync (IIIZ)V";
+        String copyBlood = "INVOKEVIRTUAL " + ivType + ".copyBlood (L" + ivType + ";)V";
+        String copyDirt = "INVOKEVIRTUAL " + ivType + ".copyDirt (L" + ivType + ";)V";
+        String copyHoles = "INVOKEVIRTUAL " + ivType + ".copyHoles (L" + ivType + ";)V";
+        String copyPatches = "INVOKEVIRTUAL " + ivType + ".copyPatches (L" + ivType + ";)V";
+        int procClothAt = vFieldsProc.indexOf(fields + ".processClothing " + itemDesc);
+        String sendRelSig = "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;FF)V";
+        String sendRel = "INVOKEVIRTUAL " + fields + ".sendToRelativeClients " + sendRelSig;
+        int sendRelAt = vFieldsProc.indexOf(insnLine(sendRel));
+        failed += check("W115 上游指紋 (SyncItemFields)：processServer 恰呼叫 processClothing 1 次與 sendToRelativeClients 1 次（後者在前者之後）；"
+                        + "processClothing 恰 1 處 removeAllPatches、1 處 addPatchForSync 與四個 copy*",
+                procClothAt >= 0 && procClothAt == vFieldsProc.lastIndexOf(fields + ".processClothing " + itemDesc)
+                && hasOnce(vFieldsProc, insnLine(sendRel))
+                && procClothAt < sendRelAt
+                && hasOnce(vFieldsCloth, insnLine(rmAll))
+                && hasOnce(vFieldsCloth, insnLine(addPatch))
+                && hasOnce(vFieldsCloth, insnLine(copyBlood))
+                && hasOnce(vFieldsCloth, insnLine(copyDirt))
+                && hasOnce(vFieldsCloth, insnLine(copyHoles))
+                && hasOnce(vFieldsCloth, insnLine(copyPatches)));
+
+        String vClothParse = methodText(methodFromJar(jar, cloth, "parse", parseDesc));
+        String vClothParseC = methodText(methodFromJar(jar, cloth, "parseClothing", "(Lzombie/core/network/ByteBufferReader;I)V"));
+        String vClothWriteC = methodText(methodFromJar(jar, cloth, "writeClothing", "(Lzombie/core/network/ByteBufferWriter;I)V"));
+        String getById = "INVOKEVIRTUAL zombie/inventory/ItemContainer.getItemWithID (I)Lzombie/inventory/InventoryItem;";
+        String getPatchType = "INVOKEVIRTUAL " + clothingType + ".getPatchType (Lzombie/characterTextures/BloodBodyPartType;)Lzombie/inventory/types/Clothing$ClothingPatch;";
+        failed += check("W115 上游指紋 (SyncClothing)：parse 恰呼叫 parseClothing 1 次；parseClothing 恰 1 處 getItemWithID、removeAllPatches、addPatchForSync；"
+                        + "writeClothing 仍讀伺服器衣物與補丁",
+                hasOnce(vClothParse, cloth + ".parseClothing ")
+                && hasOnce(vClothParseC, insnLine(getById))
+                && hasOnce(vClothParseC, insnLine(rmAll))
+                && hasOnce(vClothParseC, insnLine(addPatch))
+                && hasOnce(vClothWriteC, insnLine(getById))
+                && hasOnce(vClothWriteC, insnLine(getPatchType)));
+
+        String vVisParse = methodText(methodFromJar(jar, vis, "parse", parseDesc));
+        String vVisServer = methodText(methodFromJar(jar, vis, "processServer", serverDesc));
+        String vVisWrite = methodText(methodFromJar(jar, vis, "write", "(Lzombie/core/network/ByteBufferWriter;)V"));
+        String getVisuals = "INVOKEVIRTUAL zombie/characters/IsoPlayer.getItemVisuals (Lzombie/core/skinnedmodel/visual/ItemVisuals;)V";
+        String parsePatches = "INVOKEVIRTUAL " + vis + ".parsePatches (Lzombie/core/network/ByteBufferReader;Lzombie/core/skinnedmodel/visual/ItemVisual;)V";
+        String setCondNoSound = "INVOKEVIRTUAL " + clothingType + ".setConditionNoSound (I)V";
+        String onSrvPkt = methodText(methodFromJar(jar, "zombie/network/PacketTypes$PacketType", "onServerPacket",
+                "(Lzombie/core/network/ByteBufferReader;Lzombie/core/raknet/UdpConnection;)V"));
+        int psAt = onSrvPkt.indexOf("parseServer ");
+        int procAt = onSrvPkt.indexOf("processServer ");
+        failed += check("W115 上游指紋 (SyncVisuals & PacketTypes)：parse 恰 1 處 getItemVisuals／removeAllPatches／parsePatches／setConditionNoSound；"
+                        + "processServer 恰 1 處 sendToClients；write 仍呼叫 getItemVisuals；onServerPacket 先 parseServer 再 processServer",
+                hasOnce(vVisParse, insnLine(getVisuals))
+                && hasOnce(vVisParse, insnLine(rmAll))
+                && hasOnce(vVisParse, insnLine(parsePatches))
+                && hasOnce(vVisParse, insnLine(setCondNoSound))
+                && hasOnce(vVisServer, vis + ".sendToClients ")
+                && hasOnce(vVisWrite, insnLine(getVisuals))
+                && psAt >= 0 && procAt > psAt);
+
+        // 2. SHA 鎖
+        failed += shaLocks(jar, "W115", CLOTHING_STATE_LOCKED);
+
+        // 3. 手術後逐方法檢查
+        String fwdDesc = "(L" + fields + ";Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;FF)V";
+        MethodNode pFieldsServer = method(distJava, fields, "processServer", serverDesc);
+        failed += check("W115 手術後 (SyncItemFields.processServer)：恰 1 處 forward 改道、原 sendToRelativeClients 歸零",
+                countExactCalls(pFieldsServer, Opcodes.INVOKESTATIC, guard, "forward", fwdDesc) == 1
+                && countExactCalls(pFieldsServer, Opcodes.INVOKEVIRTUAL, fields, "sendToRelativeClients", sendRelSig) == 0);
+        MethodNode pFieldsCloth = method(distJava, fields, "processClothing", itemDesc);
+        String expectedFieldsCloth = vFieldsCloth
+                .replace(insnLine(rmAll), insnLine("INVOKESTATIC " + guard + ".removeAllPatches (L" + clothingType + ";)V"))
+                .replace(insnLine(addPatch), insnLine("INVOKESTATIC " + guard + ".addPatchForSync (L" + clothingType + ";IIIZ)V"));
+        failed += check("W115 手術後 (SyncItemFields)：processClothing 恰 2 處改道、原呼叫歸零、其餘指令與 frames 不變",
+                countExactCalls(pFieldsCloth, Opcodes.INVOKESTATIC, guard, "removeAllPatches", "(L" + clothingType + ";)V") == 1
+                && countExactCalls(pFieldsCloth, Opcodes.INVOKESTATIC, guard, "addPatchForSync", "(L" + clothingType + ";IIIZ)V") == 1
+                && countExactCalls(pFieldsCloth, Opcodes.INVOKEVIRTUAL, clothingType, "removeAllPatches", "()V") == 0
+                && countExactCalls(pFieldsCloth, Opcodes.INVOKEVIRTUAL, clothingType, "addPatchForSync", "(IIIZ)V") == 0
+                && methodText(pFieldsCloth).equals(expectedFieldsCloth));
+
+        MethodNode pClothParse = method(distJava, cloth, "parse", parseDesc);
+        MethodNode pClothParseC = method(distJava, cloth, "parseClothing", "(Lzombie/core/network/ByteBufferReader;I)V");
+        String cpDesc = "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V";
+        String ciDesc = "(Lzombie/inventory/ItemContainer;I)Lzombie/inventory/InventoryItem;";
+        failed += check("W115 手術後 (SyncClothing)：parse 頭部 aload_1／aload_2／clothingParse，"
+                        + "parseClothing 恰 1 處 getItemWithID 改道 clothingItem、原呼叫歸零、其餘指令與 frames 不變",
+                headCallSlotsOk(pClothParse, guard, "clothingParse", cpDesc, 1, 2)
+                && methodText(pClothParse).equals("    ALOAD 1\n    ALOAD 2\n    INVOKESTATIC " + guard + ".clothingParse " + cpDesc + "\n" + vClothParse)
+                && countExactCalls(pClothParseC, Opcodes.INVOKESTATIC, guard, "clothingItem", ciDesc) == 1
+                && countExactCalls(pClothParseC, Opcodes.INVOKEVIRTUAL, "zombie/inventory/ItemContainer", "getItemWithID", "(I)Lzombie/inventory/InventoryItem;") == 0
+                && methodText(pClothParseC).equals(vClothParseC.replace(insnLine(getById), insnLine("INVOKESTATIC " + guard + ".clothingItem " + ciDesc))));
+
+        MethodNode pVisParse = method(distJava, vis, "parse", parseDesc);
+        MethodNode pVisServer = method(distJava, vis, "processServer", serverDesc);
+        String vaDesc = "(L" + vis + ";Lzombie/core/raknet/UdpConnection;)V";
+        String vlDesc = "(Lzombie/characters/IsoPlayer;Lzombie/core/skinnedmodel/visual/ItemVisuals;)V";
+        String csgCls = "zombie/mdc/ClothingSyncGuard";
+        String cpCls = "zombie/network/fields/character/ConnectionPlayer";
+        String expectedVisParse = vVisParse
+                .replace(insnLine("INVOKEVIRTUAL " + cpCls + ".getPlayer ()Lzombie/characters/IsoPlayer;"),
+                        insnLine("INVOKESTATIC " + csgCls + ".parsePlayer (L" + cpCls + ";)Lzombie/characters/IsoPlayer;"))
+                .replace(insnLine("INVOKEVIRTUAL zombie/debug/DebugType.error (Ljava/lang/Object;)V"),
+                        insnLine("INVOKESTATIC " + csgCls + ".onVisualsMismatch (Lzombie/debug/DebugType;Ljava/lang/Object;)V"))
+                .replace(insnLine(getVisuals), insnLine("INVOKESTATIC " + guard + ".visualsList " + vlDesc));
+        failed += check("W115 手術後 (SyncVisuals)：parse 恰 1 處 visualsList（getItemVisuals 歸零）、processServer 頭部 aload_0／aload_2／visualsApply，"
+                        + "其餘方法與指令不變",
+                countExactCalls(pVisParse, Opcodes.INVOKESTATIC, guard, "visualsList", vlDesc) == 1
+                && countExactCalls(pVisParse, Opcodes.INVOKEVIRTUAL, "zombie/characters/IsoPlayer", "getItemVisuals",
+                        "(Lzombie/core/skinnedmodel/visual/ItemVisuals;)V") == 0
+                && methodText(pVisParse).equals(expectedVisParse)
+                && headCallSlotsOk(pVisServer, guard, "visualsApply", vaDesc, 0, 2)
+                && methodText(pVisServer).equals("    ALOAD 0\n    ALOAD 2\n    INVOKESTATIC " + guard + ".visualsApply " + vaDesc + "\n" + vVisServer)
+                && otherMethodsSame(jar, distJava, vis, "parse", parseDesc, "processServer", serverDesc));
+
+        // 4. helper 契約 + 負對照
+        ClassNode g = classNode(distJava, guard);
+        String bad = teleportHandlerViolations(g);
+        MethodNode mRm = declaredMethod(g, "removeAllPatches", "(L" + clothingType + ";)V");
+        MethodNode mAdd = declaredMethod(g, "addPatchForSync", "(L" + clothingType + ";IIIZ)V");
+        MethodNode mCi = declaredMethod(g, "clothingItem", ciDesc);
+        MethodNode mVl = declaredMethod(g, "visualsList", vlDesc);
+        MethodNode mFwd = declaredMethod(g, "forward", fwdDesc);
+        boolean delegateOk = countExactCalls(mRm, Opcodes.INVOKEVIRTUAL, clothingType, "removeAllPatches", "()V") == 1
+                && callsInTry(mRm, Opcodes.INVOKEVIRTUAL, clothingType, "removeAllPatches", "()V") == 0
+                && countExactCalls(mAdd, Opcodes.INVOKEVIRTUAL, clothingType, "addPatchForSync", "(IIIZ)V") == 1
+                && callsInTry(mAdd, Opcodes.INVOKEVIRTUAL, clothingType, "addPatchForSync", "(IIIZ)V") == 0
+                && countExactCalls(mCi, Opcodes.INVOKEVIRTUAL, "zombie/inventory/ItemContainer", "getItemWithID", "(I)Lzombie/inventory/InventoryItem;") == 1
+                && callsInTry(mCi, Opcodes.INVOKEVIRTUAL, "zombie/inventory/ItemContainer", "getItemWithID", "(I)Lzombie/inventory/InventoryItem;") == 0
+                && countExactCalls(mVl, Opcodes.INVOKEVIRTUAL, "zombie/characters/IsoPlayer", "getItemVisuals",
+                        "(Lzombie/core/skinnedmodel/visual/ItemVisuals;)V") == 1
+                && callsInTry(mVl, Opcodes.INVOKEVIRTUAL, "zombie/characters/IsoPlayer", "getItemVisuals",
+                        "(Lzombie/core/skinnedmodel/visual/ItemVisuals;)V") == 0
+                && countExactCalls(mFwd, Opcodes.INVOKEVIRTUAL, fields, "sendToRelativeClients", sendRelSig) == 1
+                && callsInTry(mFwd, Opcodes.INVOKEVIRTUAL, fields, "sendToRelativeClients", sendRelSig) == 0;
+
+        MethodNode fb = declaredMethod(classNode(distJava, "zombie/network/packets/MdcItemStatsGuard"), "fieldsBegin",
+                "(L" + fields + ";Lzombie/core/raknet/UdpConnection;)V");
+        List<MethodInsnNode> fbCalls = new ArrayList<>();
+        for (AbstractInsnNode in = fb == null ? null : fb.instructions.getFirst(); in != null && fbCalls.size() < 3; in = in.getNext()) {
+            if (in instanceof MethodInsnNode mi) {
+                fbCalls.add(mi);
+            }
+        }
+        MethodInsnNode third = fbCalls.size() == 3 ? fbCalls.get(2) : null;
+        boolean thirdOutsideTry = third != null;
+        for (TryCatchBlockNode t : fb == null ? List.<TryCatchBlockNode>of() : fb.tryCatchBlocks) {
+            int at = fb.instructions.indexOf(third);
+            if (fb.instructions.indexOf(t.start) <= at && at < fb.instructions.indexOf(t.end)) {
+                thirdOutsideTry = false;
+            }
+        }
+        boolean straight = third != null && straightTo(fb, third);
+        failed += check("W115 helper 契約：catch 只准 RuntimeException／LinkageError／ReflectiveOperationException、log 在雙型別 try 內、"
+                        + "五個改道各委派原方法恰 1 次且在 try 外；fieldsBegin 第三個呼叫是 MdcClothingStateGuard.fields、不在 try 內、無跳轉可達" + bad,
+                bad.isEmpty() && delegateOk && third != null
+                && third.getOpcode() == Opcodes.INVOKESTATIC && third.owner.equals(guard) && third.name.equals("fields")
+                && third.desc.equals("(L" + fields + ";Lzombie/core/raknet/UdpConnection;)V")
+                && thirdOutsideTry && straight);
+
+        // 負對照
+        MethodNode pVisWrite = method(distJava, vis, "write", "(Lzombie/core/network/ByteBufferWriter;)V");
+        MethodNode pClothWriteC = method(distJava, cloth, "writeClothing", "(Lzombie/core/network/ByteBufferWriter;I)V");
+        failed += check("W115 負對照：SyncVisuals.write 的 getItemVisuals 與 SyncClothing.writeClothing 的 getItemWithID 未被改道",
+                countExactCalls(pVisWrite, Opcodes.INVOKESTATIC, guard, "visualsList", vlDesc) == 0
+                && countExactCalls(pVisWrite, Opcodes.INVOKEVIRTUAL, "zombie/characters/IsoPlayer", "getItemVisuals",
+                        "(Lzombie/core/skinnedmodel/visual/ItemVisuals;)V") == 1
+                && countExactCalls(pClothWriteC, Opcodes.INVOKESTATIC, guard, "clothingItem", ciDesc) == 0
+                && countExactCalls(pClothWriteC, Opcodes.INVOKEVIRTUAL, "zombie/inventory/ItemContainer", "getItemWithID",
+                        "(I)Lzombie/inventory/InventoryItem;") == 1);
+
+        ClassNode widened = classNode(distJava, guard);
+        MethodNode wFields = declaredMethod(widened, "fields", "(L" + fields + ";Lzombie/core/raknet/UdpConnection;)V");
+        boolean mutable = wFields != null && !wFields.tryCatchBlocks.isEmpty();
+        if (mutable) {
+            wFields.tryCatchBlocks.get(0).type = "java/lang/Throwable";
+        }
+        ClassNode unguarded = classNode(distJava, guard);
+        MethodNode uAnn = declaredMethod(unguarded, "announce", "()V");
+        boolean cleared = uAnn != null && !uAnn.tryCatchBlocks.isEmpty();
+        if (cleared) {
+            uAnn.tryCatchBlocks.clear();
+        }
+        boolean inserted = third != null;
+        if (inserted) {
+            fb.instructions.insertBefore(third, new InsnNode(Opcodes.RETURN));
+        }
+        failed += check("W115 負對照：fields 的 catch 放寬成 Throwable、announce 的 log 拿掉 try、fieldsBegin 在 fields 前插 return 都會紅",
+                mutable && !teleportHandlerViolations(widened).isEmpty()
+                && cleared && !teleportHandlerViolations(unguarded).isEmpty()
+                && inserted && !straightTo(fb, third));
+        return failed;
+    }
+
+    /** {@code text} 內恰出現 1 次 {@code sub}。 */
+    static boolean hasOnce(String text, String sub) {
+        int i = text.indexOf(sub);
+        return i >= 0 && i == text.lastIndexOf(sub);
+    }
+
+    /** 方法開頭到 target 之間沒有跳轉、switch、return 或 throw：target 一定會執行到。 */
+    static boolean straightTo(MethodNode m, AbstractInsnNode target) {
+        for (AbstractInsnNode in = m.instructions.getFirst(); in != null && in != target; in = in.getNext()) {
+            int type = in.getType();
+            int op = in.getOpcode();
+            if (type == AbstractInsnNode.JUMP_INSN || type == AbstractInsnNode.TABLESWITCH_INSN || type == AbstractInsnNode.LOOKUPSWITCH_INSN
+                    || op >= Opcodes.IRETURN && op <= Opcodes.RETURN || op == Opcodes.ATHROW) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Textifier 把 TRYCATCHBLOCK 印在最前面：頭部插入的指令文字接在這些行之後。 */
+    static String afterTryBlocks(String text, String head) {
+        int at = 0;
+        while (text.startsWith("    TRYCATCHBLOCK ", at)) {
+            at = text.indexOf('\n', at) + 1;
+        }
+        return text.substring(0, at) + head + text.substring(at);
+    }
+
+    /**
+     * W113：42.22.2 原版本體（去 debug 的 methodText SHA-256）。helper 靠這些行為：{@code KahluaTableImpl.load} 先清空再逐鍵寫、
+     * 只丟 RuntimeException；三個封包的 {@code parse} 裡表是最後一個欄位（拒收時不讀也不會錯位）、{@code write} 重新序列化伺服器那張表
+     *（轉發的是守門後的值）、{@code processServer} 只做轉發（格子封包另發 Lua 事件）；分派端 {@code onServerPacket} 依序 parse、
+     * isConsistent、processServer（沒套用的包靠這個順序在 processServer 被認出來）；{@code MovingObject.getObject} 解析出目標物件；
+     * {@code hasPlayer} 判斷玩家是不是這條連線的；封包在主迴圈單執行緒解析。
+     */
+    static final String[][] OBJECT_MODDATA_LOCKED = {
+            {"se/krka/kahlua/j2se/KahluaTableImpl", "load", "(Ljava/nio/ByteBuffer;I)V",
+                    "a6db8c07fd1a9e9795d2f3be382413cb5c6c7e7a77381003f1440c69fa4576ea"},
+            {"se/krka/kahlua/j2se/KahluaTableImpl", "load", "(Ljava/nio/ByteBuffer;II)V",
+                    "de6dd1f9da765c47ef8f957e4c9cf93e6f1e6e197ab5e52de7bab3f586b46fee"},
+            {"se/krka/kahlua/j2se/KahluaTableImpl", "load", "(Ljava/nio/ByteBuffer;IBI)Ljava/lang/Object;",
+                    "bb02bce878fd10ec9f4086e92ea7dd72c573cc3af6ee98116c5d41c01ab5a8c9"},
+            {"se/krka/kahlua/j2se/KahluaTableImpl", "wipe", "()V",
+                    "2e1e2bbe265f00c11125840511143c0bc71522ee4c8efa8091791548decbd920"},
+            {"se/krka/kahlua/j2se/KahluaTableImpl", "iterator", "()Lse/krka/kahlua/vm/KahluaTableIterator;",
+                    "31ae03fa34d52faf439c87c70fceb92e40c687bc15122253b11157fd955c701d"},
+            {"zombie/network/packets/ObjectModDataPacket", "write", "(Lzombie/core/network/ByteBufferWriter;)V",
+                    "49663113712b615385f5c090e3b8ad7365c81cb8dd0dbe6c573f516ecf095acf"},
+            {"zombie/network/packets/service/ReceiveModDataPacket", "write", "(Lzombie/core/network/ByteBufferWriter;)V",
+                    "89c060cbb07645b0d0389e687a725a4770c4e82e4a089846b3f18a22e65ae355"},
+            {"zombie/network/packets/service/ReceiveModDataPacket", "processServer",
+                    "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V",
+                    "95db92b5242d5ccc86d0410a32ef529d904cedf5d55115592cc947010f6b1480"},
+            {"zombie/network/packets/service/ReceiveContainerModDataPacket", "write", "(Lzombie/core/network/ByteBufferWriter;)V",
+                    "a792e21a9f9b5f0febf0a3606a9dc3c16e242e6ead89cf90c64300478849c457"},
+            {"zombie/network/packets/ObjectModDataPacket", "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                    "d424d2517b1fad9ca1a2824b0387f9c84263c4707e907e0d41fedf32d564074c"},
+            {"zombie/network/packets/service/ReceiveModDataPacket", "parse",
+                    "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                    "6b2a960e075fab7caa92b1fc7024dfca8789b4c97d1b2ccff4004e7e1d09d76a"},
+            {"zombie/network/packets/service/ReceiveContainerModDataPacket", "parse",
+                    "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                    "b5a46ce1bb917ce894f7dcdd4ee17bf7c4f81fd3b8fd397d8717782b72b3d8c8"},
+            {"zombie/network/packets/ObjectModDataPacket", "processServer",
+                    "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V",
+                    "db4d04d42fa4a8f91f4963c678fc8b22ea664cb7bbbea6132d7cef68bf7f0993"},
+            {"zombie/network/packets/service/ReceiveContainerModDataPacket", "processServer",
+                    "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V",
+                    "a237aaed2267e600d15eae9d0776531978e332b4474ace1369f91ea73bd8c069"},
+            {"zombie/network/PacketTypes$PacketType", "onServerPacket",
+                    "(Lzombie/core/network/ByteBufferReader;Lzombie/core/raknet/UdpConnection;)V",
+                    "a3428f67582b625f8474b9efb6af09fc97b2f83b1e6fce8911ff8f0629b6d2a4"},
+            {"zombie/network/fields/MovingObject", "getObject", "()Lzombie/iso/IsoObject;",
+                    "94191adf1bd3f8774acc704e34e33db7cd62f3b6114ce3cb2c0be06a374f0ce0"},
+            {"zombie/core/raknet/UdpConnection", "hasPlayer", "(Lzombie/characters/IsoPlayer;)Z",
+                    "53b8a73b45e321317ac86925f6dbcaf03f72180f803d6266b4dc405b4234b9fc"},
+            {"zombie/inventory/ItemContainer", "getParent", "()Lzombie/iso/IsoObject;",
+                    "eed15502e13ae92f2b166ebd83ecab5a35557e2c312654c67486569778dffadf"},
+            {"zombie/network/GameServer", "mainLoopDealWithNetData", "(Lzombie/network/ZomboidNetData;)V",
+                    "bf06a9ccfb7af6c0d0425dc8b67c9d6b6705620d2171392f869bcaf7fa50284e"},
+    };
+
+    /**
+     * W113 物件資料同步驗證：存在理由（三個封包伺服器仍收、parse 仍把封包內容直接載入伺服器的表；變紅＝官方行為變了，
+     * 先重估撤刀，不改斷言）、三個 parse 的手術後指令、helper 契約。
+     */
+    static int checkObjectModDataGuard(Path jar, Path distJava) throws Exception {
+        int failed = 0;
+        String guard = "zombie/network/packets/MdcObjectModDataGuard";
+        String parseDesc = "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V";
+        String beginDesc = "(Lzombie/network/packets/INetworkPacket;Lzombie/network/IConnection;)V";
+        String serverDesc = "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V";
+        String typeAndConn = "Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;";
+        // processServer 裡改道的原版指令與改道後的指令（同序）
+        String[][][] relays = {
+                {{"INVOKEVIRTUAL zombie/network/packets/ObjectModDataPacket.sendToRelativeClients (" + typeAndConn + "FF)V",
+                        "INVOKESTATIC " + guard + ".relayNear (Lzombie/network/packets/ObjectModDataPacket;" + typeAndConn + "FF)V"}},
+                {{"INVOKESTATIC zombie/Lua/LuaEventManager.triggerEvent (Ljava/lang/String;Ljava/lang/Object;)V",
+                        "INVOKESTATIC " + guard + ".event (Ljava/lang/String;Ljava/lang/Object;)V"},
+                        {"INVOKEVIRTUAL zombie/core/raknet/UdpConnection.isRelevantTo (FF)Z",
+                                "INVOKESTATIC " + guard + ".relevant (Lzombie/core/raknet/UdpConnection;FF)Z"}},
+                {{"INVOKEVIRTUAL zombie/network/packets/service/ReceiveContainerModDataPacket.sendToClients (" + typeAndConn + ")V",
+                        "INVOKESTATIC " + guard + ".relayAll (Lzombie/network/packets/service/ReceiveContainerModDataPacket;"
+                                + typeAndConn + ")V"}},
+        };
+        String head = "    ALOAD 0\n    ALOAD 2\n    INVOKESTATIC " + guard + ".begin " + beginDesc + "\n";
+        String vLoad = "INVOKEINTERFACE se/krka/kahlua/vm/KahluaTable.load (Ljava/nio/ByteBuffer;I)V (itf)";
+        String pLoad = "INVOKESTATIC " + guard + ".load (Lse/krka/kahlua/vm/KahluaTable;Ljava/nio/ByteBuffer;I)V";
+        // {class, 原版 load 次數, 第二個改道的原版指令, 改道後的指令}
+        String[][] sites = {
+                {"zombie/network/packets/ObjectModDataPacket", "1",
+                        "INVOKEINTERFACE se/krka/kahlua/vm/KahluaTable.wipe ()V (itf)",
+                        "INVOKESTATIC " + guard + ".wipe (Lse/krka/kahlua/vm/KahluaTable;)V"},
+                {"zombie/network/packets/service/ReceiveModDataPacket", "2",
+                        "INVOKEVIRTUAL zombie/network/ServerMap.getGridSquare (III)Lzombie/iso/IsoGridSquare;",
+                        "INVOKESTATIC " + guard + ".square (Lzombie/network/ServerMap;III)Lzombie/iso/IsoGridSquare;"},
+                {"zombie/network/packets/service/ReceiveContainerModDataPacket", "1",
+                        "INVOKEVIRTUAL zombie/inventory/ItemContainer.getParent ()Lzombie/iso/IsoObject;",
+                        "INVOKESTATIC " + guard + ".parent (Lzombie/inventory/ItemContainer;)Lzombie/iso/IsoObject;"},
+        };
+        for (int s = 0; s < sites.length; s++) {
+            String[] site = sites[s];
+            String cls = site[0];
+            String name = cls.substring(cls.lastIndexOf('/') + 1);
+            String vText = methodText(methodFromJar(jar, cls, "parse", parseDesc));
+            Integer handling = null;
+            ClassNode vNode = classNodeFromJar(jar, cls);
+            if (vNode.visibleAnnotations != null) {
+                for (org.objectweb.asm.tree.AnnotationNode an : vNode.visibleAnnotations) {
+                    if (an.desc.equals("Lzombie/network/PacketSetting;") && an.values != null) {
+                        for (int i = 0; i + 1 < an.values.size(); i += 2) {
+                            if ("handlingType".equals(an.values.get(i))) handling = (Integer) an.values.get(i + 1);
+                        }
+                    }
+                }
+            }
+            int loads = vText.split(java.util.regex.Pattern.quote(vLoad), -1).length - 1;
+            int seconds = vText.split(java.util.regex.Pattern.quote(site[2]), -1).length - 1;
+            failed += check("W113 上游指紋：" + name + " 伺服器仍收（@PacketSetting handlingType 有伺服器位元，實際 " + handling
+                            + "），parse 把封包內容直接載入表（KahluaTable.load " + loads + " 次）、第二個改道點恰 1 處（實際 " + seconds + "）",
+                    handling != null && (handling & 1) != 0 && loads == Integer.parseInt(site[1]) && seconds == 1);
+            MethodNode pParse = method(distJava, cls, "parse", parseDesc);
+            int body = 0;   // methodText 開頭是 TRYCATCHBLOCK 行，頭部呼叫插在它們之後
+            while (vText.startsWith("    TRYCATCHBLOCK ", body)) {
+                body = vText.indexOf('\n', body) + 1;
+            }
+            failed += check("W113 手術後：" + name + ".parse 頭部 aload_0／aload_2／begin，load 與第二個改道點換成 helper，其餘指令、try 範圍與 frames 不變",
+                    headCallSlotsOk(pParse, guard, "begin", beginDesc, 0, 2)
+                    && methodText(pParse).equals(vText.substring(0, body) + head
+                            + vText.substring(body).replace(vLoad, pLoad).replace(site[2], site[3])));
+            String vServer = methodText(methodFromJar(jar, cls, "processServer", serverDesc));
+            String wantServer = vServer;
+            boolean once = true;
+            for (String[] relay : relays[s]) {
+                once &= vServer.split(java.util.regex.Pattern.quote(relay[0]), -1).length - 1 == 1;
+                wantServer = wantServer.replace(relay[0], relay[1]);
+            }
+            failed += check("W113 手術後：" + name + ".processServer 的轉發（格子封包另含 Lua 事件）原版各恰 1 處、換成 helper，其餘指令與 frames 不變；其餘方法不變",
+                    once && methodText(method(distJava, cls, "processServer", serverDesc)).equals(wantServer)
+                    && otherMethodsSame(jar, distJava, cls, "parse", parseDesc, "processServer", serverDesc));
+        }
+        failed += shaLocks(jar, "W113", OBJECT_MODDATA_LOCKED);
+        // 靜態欄位（packet／sender／target／refused）靠「封包只從主迴圈一處同步分派」：W29 也查這件事，這裡自己查一次，W29 退役時不會跟著消失
+        failed += check("W113 上游指紋：全 jar 恰一個 PacketType.onServerPacket 呼叫點（三個封包的 parse 與 processServer 同一執行緒依序跑）",
+                jarWideCallsiteCensus(jar, Opcodes.INVOKEVIRTUAL, "zombie/network/PacketTypes$PacketType", "onServerPacket",
+                        "(Lzombie/core/network/ByteBufferReader;Lzombie/core/raknet/UdpConnection;)V") == 1);
+        ClassNode g = classNode(distJava, guard);
+        String bad = logHandlerViolations(g);
+        MethodNode guarded = declaredMethod(g, "guarded", "(Lse/krka/kahlua/vm/KahluaTable;Ljava/nio/ByteBuffer;I)V");
+        String guardedText = guarded == null ? "" : methodText(guarded);
+        failed += check("W113 helper 契約：catch 只有 RuntimeException／LinkageError，每個 DebugLog.log 都在含這兩種的 try 內；"
+                        + "guarded 在原版丟例外時補回保留鍵後原樣重拋（settle 2 次、ATHROW 1 次）" + bad,
+                bad.isEmpty() && guardedText.split("INVOKESTATIC " + guard + ".settle ", -1).length - 1 == 2
+                && guardedText.split("    ATHROW\n", -1).length - 1 == 1);
+        ClassNode widened = classNode(distJava, guard);
+        ClassNode unguarded = classNode(distJava, guard);
+        MethodNode wReport = widened.methods.stream().filter(m -> m.name.equals("report")).findFirst().orElse(null);
+        MethodNode uAnnounce = declaredMethod(unguarded, "announce", "()V");
+        boolean mutable = wReport != null && !wReport.tryCatchBlocks.isEmpty() && uAnnounce != null && !uAnnounce.tryCatchBlocks.isEmpty();
+        if (mutable) {
+            wReport.tryCatchBlocks.get(0).type = "java/lang/Throwable";
+            uAnnounce.tryCatchBlocks.clear();
+        }
+        failed += check("W113 例外型別鎖負對照：report 的 catch 放寬成 Throwable、announce 的 log 拿掉 try 都會紅",
+                mutable && !logHandlerViolations(widened).isEmpty() && !logHandlerViolations(unguarded).isEmpty());
+        return failed;
+    }
+
+    /**
      * W103：42.22.2 原版本體（去 debug 的 methodText SHA-256）。begin 靠 process「背包查不到才走後備分支、過程中不動背包」
      *（process 途中改狀態的只有 WornItems.setItem／remove，兩個都只動穿戴清單）；enforce 拿掉項目後的結果靠 process 開頭的
      * 卸下段（lambda$process$0、isItemsContains）；「伺服器不處理被拿掉的項目」另靠 parse 只碰背包裡找得到的 ID。
+     * {@code parse} 與 {@code parseClothing} 與 W115（{@link #CLOTHING_STATE_LOCKED}）共用，W103 撤刀時搬過去。
      */
     static final String[][] WORN_ITEM_LOCKED = {
             {"zombie/network/packets/SyncClothingPacket", "process", "()V",
@@ -7936,10 +8990,12 @@ public final class SmokeCheck {
                         .contains("GETFIELD " + pkt + ".items : Ljava/util/ArrayList;"));
         failed += shaLocks(jar, "W103", WORN_ITEM_LOCKED);
         MethodNode pServer = method(distJava, pkt, "processServer", serverDesc);
-        failed += check("W103 手術後：processServer 頭部 aload_0／aload_2／begin，其餘指令與 frames 不變；SyncClothingPacket 其餘方法不變",
+        failed += check("W103 手術後：processServer 頭部 aload_0／aload_2／begin，其餘指令與 frames 不變；SyncClothingPacket 除 processServer、parse（W115）、parseClothing（W115）外其餘方法不變",
                 headCallSlotsOk(pServer, guard, "begin", beginDesc, 0, 2)
                 && methodText(pServer).equals("    ALOAD 0\n    ALOAD 2\n    INVOKESTATIC " + guard + ".begin " + beginDesc + "\n" + vText)
-                && otherMethodsSame(jar, distJava, pkt, "processServer", serverDesc));
+                && otherMethodsSame(jar, distJava, pkt, "processServer", serverDesc,
+                        "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                        "parseClothing", "(Lzombie/core/network/ByteBufferReader;I)V"));
         ClassNode g = classNode(distJava, guard);
         String bad = teleportHandlerViolations(g);
         String beginText = methodText(declaredMethod(g, "begin", beginDesc));
@@ -10374,7 +11430,10 @@ public final class SmokeCheck {
             if (cn == null) {
                 cn = new ClassNode();
                 try (java.util.jar.JarFile jf = new java.util.jar.JarFile(jar.toFile())) {
-                    new ClassReader(jf.getInputStream(jf.getJarEntry(lock[0] + ".class")).readAllBytes()).accept(cn, ClassReader.SKIP_DEBUG);
+                    java.util.jar.JarEntry entry = jf.getJarEntry(lock[0] + ".class");
+                    if (entry != null) {   // class 不見：留空的 ClassNode，下面照 missing 記紅，不讓 NPE 中斷整個 SmokeCheck
+                        new ClassReader(jf.getInputStream(entry).readAllBytes()).accept(cn, ClassReader.SKIP_DEBUG);
+                    }
                 }
                 cache.put(lock[0], cn);
             }
@@ -10390,6 +11449,139 @@ public final class SmokeCheck {
                     got.equals(lock[3]) && !mutation.equals("none") && !sha256Hex(methodText(body)).equals(lock[3]));
         }
         return failed;
+    }
+
+    /** W116：42.22.2 原版 IsoGridSquare.fixPlacedItemRenderOffsets() 以 SKIP_DEBUG 讀入的 methodText SHA-256。 */
+    static final String FIX_PLACED_OFFSETS_SHA = "fa04c1fb9fc96d6cfa535d1c4b30d2f90984540b56d5a41f2047ec2e43774dc3";
+    /** W116：helper 不清緩衝，靠這兩個原版方法只看前 count 格（42.22.2 原版本體，同上算法）。 */
+    static final String PZ_ARRAY_CONTAINS_INT_SHA = "af9a2258c06d609e3e76e31c89f7203fa8857b42aa392394460363584e604fd3";
+    static final String PZ_ARRAY_INDEXOF_INT_SHA = "fad2f14b7c80289b0cd6379fcf99d1ce37d7ad573a586a8a12c38d9a62149b1a";
+
+    /**
+     * W116 同一格超過 8 種檯面高度時 fixPlacedItemRenderOffsets 越界（docs/patches.md 2dx），server 與 client 共用：
+     * 存在理由（{@code <clinit>} 的 {@code new int[8]} 與 helper 的 VANILLA_LENGTH 連動；紅＝官方可能已改，先重估撤刀）、
+     * SURFACE_OFFSETS 讀寫普查（含負對照）、原版本體 SHA 鎖（helper 依賴它每次先寫後讀、寫入位置小於物件數、第 9 格只寫正值，
+     * 以及 PZArrayUtil.contains／indexOf 只看前 count 格，所以緩衝不必清零；含負對照）、手術後全文、IsoGridSquare 其餘方法不變、
+     * helper 契約（含日誌 handler 型別鎖負對照）。
+     */
+    static int surfaceOffsetChecks(Path distJava, Path jar, boolean client) throws Exception {
+        int failed = 0;
+        String sq = "zombie/iso/IsoGridSquare";
+        String helper = "zombie/mdc/SurfaceOffsetGuard";
+        String tag = client ? "W116（client）" : "W116";
+        ClassNode vSq = classNodeFromJar(jar, sq);
+        ClassNode hNode = classNode(distJava, helper);
+        Object vanillaLength = hNode.fields.stream().filter(f -> f.name.equals("VANILLA_LENGTH")).map(f -> f.value).findFirst().orElse(null);
+        int puts = 0;
+        boolean intArray = false;
+        for (AbstractInsnNode in : declaredMethod(vSq, "<clinit>", "()V").instructions) {
+            if (isField(in, Opcodes.PUTSTATIC, sq, "SURFACE_OFFSETS", "[I")) {
+                puts++;
+                AbstractInsnNode newArray = prevReal(in);
+                AbstractInsnNode length = newArray == null ? null : prevReal(newArray);
+                intArray = newArray instanceof IntInsnNode na && na.getOpcode() == Opcodes.NEWARRAY && na.operand == Opcodes.T_INT
+                        && length instanceof IntInsnNode li && li.getOpcode() == Opcodes.BIPUSH && Integer.valueOf(li.operand).equals(vanillaLength);
+            }
+        }
+        boolean privateStatic = vSq.fields.stream().anyMatch(f -> f.name.equals("SURFACE_OFFSETS") && f.desc.equals("[I")
+                && f.access == (Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_FINAL));
+        failed += check(tag + " vanilla 前提：SURFACE_OFFSETS 是 private static final int[]，<clinit> 恰一次 bipush " + vanillaLength
+                        + "＋newarray int＋putstatic（helper VANILLA_LENGTH 與它相同）", privateStatic && puts == 1 && intArray);
+
+        List<ClassNode> nest = new ArrayList<>(List.of(vSq));
+        for (String member : vSq.nestMembers == null ? List.<String>of() : vSq.nestMembers) {
+            nest.add(classNodeFromJar(jar, member));
+        }
+        Map<String, Integer> wantTouches = Map.of("GETSTATIC " + sq + ".fixPlacedItemRenderOffsets()V", 7, "PUTSTATIC " + sq + ".<clinit>()V", 1);
+        Map<String, Integer> touches = surfaceOffsetTouches(nest);
+        failed += check(tag + " vanilla 前提：SURFACE_OFFSETS 在 IsoGridSquare 與它的 nest（" + (nest.size() - 1) + " 個）只被 fixPlacedItemRenderOffsets 讀 7 次、"
+                + "<clinit> 寫 1 次（實際 " + touches + "）", touches.equals(wantTouches));
+        ClassNode touchMut = classNodeFromJar(jar, sq);
+        MethodNode removeTile = declaredMethod(touchMut, "RemoveTileObject", "(Lzombie/iso/IsoObject;Z)I");
+        if (removeTile != null) {
+            removeTile.instructions.insert(new FieldInsnNode(Opcodes.GETSTATIC, sq, "SURFACE_OFFSETS", "[I"));
+        }
+        failed += check(tag + " 普查負對照：RemoveTileObject 多讀一次 SURFACE_OFFSETS → 普查變紅",
+                removeTile != null && !surfaceOffsetTouches(List.of(touchMut)).equals(wantTouches));
+
+        failed += shaLocks(jar, tag, new String[][]{
+                {sq, "fixPlacedItemRenderOffsets", "()V", FIX_PLACED_OFFSETS_SHA},
+                {"zombie/util/list/PZArrayUtil", "contains", "([III)Z", PZ_ARRAY_CONTAINS_INT_SHA},
+                {"zombie/util/list/PZArrayUtil", "indexOf", "([III)I", PZ_ARRAY_INDEXOF_INT_SHA}});
+
+        MethodNode vFix = declaredMethod(vSq, "fixPlacedItemRenderOffsets", "()V");
+        MethodNode pFix = method(distJava, sq, "fixPlacedItemRenderOffsets", "()V");
+        String vText = methodText(vFix);
+        String sizeCall = "INVOKEINTERFACE java/util/List.size ()I (itf)\n";
+        String offsetsRead = "GETSTATIC " + sq + ".SURFACE_OFFSETS : [I\n";
+        String ret = "    RETURN\n";
+        String want = vText.replace(sizeCall, "INVOKESTATIC " + helper + ".size (Ljava/util/List;)I\n")
+                .replace(offsetsRead, offsetsRead + "    INVOKESTATIC " + helper + ".offsets ([I)[I\n")
+                .replace(ret, "    ALOAD 0\n    INVOKESTATIC " + helper + ".after (L" + sq + ";)V\n" + ret);
+        failed += check(tag + " 手術後：唯一 List.size 同形改道 size、7 個 getstatic SURFACE_OFFSETS 後各接 offsets、唯一 RETURN 前 aload_0＋after，其餘指令與 frames 不變",
+                occurrences(vText, sizeCall) == 1 && occurrences(vText, offsetsRead) == 7 && occurrences(vText, ret) == 1
+                        && vFix.tryCatchBlocks.isEmpty() && want.equals(methodText(pFix)));
+        ClassNode pSq = classNode(distJava, sq);
+        List<String> skip = new ArrayList<>(List.of("fixPlacedItemRenderOffsets()V"));
+        if (!client) {
+            // 伺服器的同一個 ClassPatch 另有 W60／W37（AddWorldInventoryItem）與 W66（removeGrass），各自的段落驗
+            skip.add("AddWorldInventoryItem(Lzombie/inventory/InventoryItem;FFFZZ)Lzombie/inventory/InventoryItem;");
+            skip.add("removeGrass()Z");
+        }
+        List<String> changed = new ArrayList<>();
+        for (MethodNode v : vSq.methods) {
+            if (skip.contains(v.name + v.desc)) {
+                continue;
+            }
+            MethodNode p = declaredMethod(pSq, v.name, v.desc);
+            if (p == null || !methodText(v).equals(methodText(p))) {
+                changed.add(v.name + v.desc);
+            }
+        }
+        failed += check(tag + " 負對照：IsoGridSquare 其餘方法（含三個呼叫者 AddSpecialObject、AddTileObject、RemoveTileObject 與 <clinit>）不變"
+                + (changed.isEmpty() ? "" : "（變了 " + changed + "）"), changed.isEmpty() && pSq.methods.size() == vSq.methods.size());
+
+        MethodNode hSize = declaredMethod(hNode, "size", "(Ljava/util/List;)I");
+        String logViolations = logHandlerViolations(hNode);
+        failed += check(tag + " helper 契約：size 恰呼叫一次原版 List.size 且不在 try 內；DebugLog.log 在 try 內、handler 恰為 RuntimeException＋LinkageError（Error 穿透）"
+                + logViolations, hSize != null && countExactCalls(hSize, Opcodes.INVOKEINTERFACE, "java/util/List", "size", "()I") == 1
+                && callsInTry(hSize, Opcodes.INVOKEINTERFACE, "java/util/List", "size", "()I") == 0 && logViolations.isEmpty());
+        ClassNode widened = classNode(distJava, helper);
+        ClassNode narrowed = classNode(distJava, helper);
+        MethodNode wAfter = declaredMethod(widened, "after", "(L" + sq + ";)V");
+        MethodNode nAfter = declaredMethod(narrowed, "after", "(L" + sq + ";)V");
+        boolean mutable = wAfter != null && nAfter != null && wAfter.tryCatchBlocks.size() == 2 && nAfter.tryCatchBlocks.size() == 2;
+        if (mutable) {
+            wAfter.tryCatchBlocks.get(0).type = "java/lang/Throwable";
+            nAfter.tryCatchBlocks.removeIf(t -> "java/lang/LinkageError".equals(t.type));
+        }
+        failed += check(tag + " 日誌 handler 型別鎖負對照：after 的 catch 放寬成 Throwable、收窄成只有 RuntimeException 都會紅",
+                mutable && !logHandlerViolations(widened).isEmpty() && !logHandlerViolations(narrowed).isEmpty());
+        return failed;
+    }
+
+    /** SURFACE_OFFSETS 的 GETSTATIC／PUTSTATIC 次數，key＝「opcode 類別.方法描述」。 */
+    static Map<String, Integer> surfaceOffsetTouches(List<ClassNode> classes) {
+        Map<String, Integer> out = new java.util.TreeMap<>();
+        for (ClassNode cn : classes) {
+            for (MethodNode m : cn.methods) {
+                for (AbstractInsnNode in : m.instructions) {
+                    if (in instanceof FieldInsnNode fi && fi.owner.equals("zombie/iso/IsoGridSquare") && fi.name.equals("SURFACE_OFFSETS")) {
+                        out.merge((fi.getOpcode() == Opcodes.GETSTATIC ? "GETSTATIC " : fi.getOpcode() == Opcodes.PUTSTATIC ? "PUTSTATIC " : "OTHER ")
+                                + cn.name + "." + m.name + m.desc, 1, Integer::sum);
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    static int occurrences(String text, String part) {
+        int n = 0;
+        for (int at = text.indexOf(part); at >= 0; at = text.indexOf(part, at + part.length())) {
+            n++;
+        }
+        return n;
     }
 
     /** W91：updateInternal2 恰 2 個 checkIsNearVehicle()，每個都在 checkIsNearWall→pop→aload_0→呼叫→pop→aload_0→updateExt 之間。 */

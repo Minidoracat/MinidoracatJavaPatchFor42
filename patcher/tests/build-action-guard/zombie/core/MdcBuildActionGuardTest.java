@@ -2,6 +2,7 @@ package zombie.core;
 
 import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -43,6 +44,8 @@ public final class MdcBuildActionGuardTest {
     private static final String TAG = "[MinidoracatJavaPatch][BuildActionGuard]";
     private static final short OWNER_ID = 3;
     private static final short ADMIN_ID = 4;
+    private static final short EDGE_ID = 5;      // 站在格線上：最遠一格恰 8 格（站在格中央時距離都是 .5）
+    private static final short LOW_ID = 6;       // 在地下爬梯：z 帶小數
     private static final KahluaTable MADE = new KahluaTableImpl(new LinkedHashMap<>());
     /** DebugLog 初始化後會把 System.out 換成自己的 log stream（擷取 log 時一起被收走）：結果行寫到原本的 stdout。 */
     private static final java.io.PrintStream OUT = System.out;
@@ -65,7 +68,8 @@ public final class MdcBuildActionGuardTest {
         KahluaTable base = classTable("ISBaseObject", null);
         KahluaTable building = classTable("ISBuildingObject", base);
         classTable("ISWoodenWall", building);
-        classTable("ISBuildIsoEntity", building);       // B42 建造選單：建構參數帶 ObjectInfo
+        KahluaTable isoEntity = classTable("ISBuildIsoEntity", building);   // B42 建造選單：建構參數帶 ObjectInfo
+        classTable("MdcTestGateEntity", isoEntity);      // MOD 子類：自己的 new，參數順序不可知
         KahluaTable cursor = classTable("ISPickCharacterCursor", building);
         classTable("ISAnimalPickMateCursor", cursor);   // 原版唯一的二層 derive
         classTable("ISUIElement", base);                 // 有 new、但不是建造類別
@@ -75,6 +79,8 @@ public final class MdcBuildActionGuardTest {
 
         IsoPlayer owner = player(OWNER_ID, "builder", 100.5F, 200.5F, 0.0F, false);
         IsoPlayer admin = player(ADMIN_ID, "admin", 100.5F, 200.5F, 0.0F, true);
+        player(EDGE_ID, "edge", 100.0F, 200.0F, 0.0F, false);
+        player(LOW_ID, "low", 100.5F, 200.5F, -2.5F, false);
         ByteArrayOutputStream log = captureLog();
 
         // ---- 正常建造（兩個開關都不擋）----
@@ -84,6 +90,7 @@ public final class MdcBuildActionGuardTest {
         expectBuilt("4 格寬雙門的原點格（每軸差 5 格上下）", OWNER_ID, "ISWoodenWall", 105, 195, 0);
         expectBuilt("每軸差恰 8 格（邊界）", OWNER_ID, "ISWoodenWall", 108.5F, 192.5F, 0);
         expectBuilt("樓層差 1（爬梯時游標 z 與伺服器 z 差一層）", OWNER_ID, "ISWoodenWall", 100, 200, 1);
+        expectBuilt("封包 z 帶小數 1.9：引擎建在取整後的 1 層，照樓層差 1 算", OWNER_ID, "ISWoodenWall", 100, 200, 1.9F);
 
         // ---- W76：類別不是 ISBuildingObject 子類 ----
         long type0 = MdcBuildActionGuard.typeRefusedForTest();
@@ -105,12 +112,13 @@ public final class MdcBuildActionGuardTest {
         expectRangeCase(wantRange, "y 差 9 格（另一軸）", OWNER_ID, 100, 191.5F, 0);
         expectRangeCase(wantRange, "遠處（地圖另一頭）", OWNER_ID, 9000, 9000, 0);
         expectRangeCase(wantRange, "樓層差 2", OWNER_ID, 100, 200, 2);
+        expectRangeCase(wantRange, "封包 z −1.49：差 1.49 但格子在時引擎建在取整後的 −2 層", OWNER_ID, 100, 200, -1.49F);
         expectRangeCase(wantRange, "座標 NaN", OWNER_ID, Float.NaN, 200, 0);
         if (wantRange) {
-            expect("W77 計數恰 +5", MdcBuildActionGuard.rangeRefusedForTest() == range0 + 5);
+            expect("W77 計數恰 +6", MdcBuildActionGuard.rangeRefusedForTest() == range0 + 6);
             expect("W77 log：refused reason=range 帶建造物、sprite、owner 位置與目標",
                     rows(log).stream().anyMatch(r -> r.contains(TAG + " refused reason=range type=ISWoodenWall object=? sprite=carpentry_01_24 owner=3:builder"
-                            + " at=100.5,200.5,0.0 target=109.5,200.0,0.0")));
+                            + " at=100.5,200.5,0.0 target=109.5,200.0,0.0 footprint=- typeRefused=")));
         } else {
             expect("range-off：零計數", MdcBuildActionGuard.rangeRefusedForTest() == range0);
         }
@@ -141,6 +149,105 @@ public final class MdcBuildActionGuardTest {
         expect("管理員豁免計數（range-off 時不走到判斷）",
                 MdcBuildActionGuard.cheatExemptForTest() == cheat0 + (wantRange ? 1 : 0));
 
+        // ---- W77 多格物件：原點不過時，伺服器會建的 face 有一格在玩家每軸 8 格內就放行（玩家在 100.5,200.5,0）----
+        SpriteConfigManager.ObjectInfo gate = objectInfo("MdcTestGate11");          // 11 格大門：北一排、西一列
+        face(gate, "n", 11, 1, "S".repeat(11));
+        face(gate, "w", 1, 11, "S".repeat(11));
+        SpriteConfigManager.ObjectInfo slide = objectInfo("MdcTestSlide14");
+        face(slide, "n", 14, 1, "S".repeat(14));
+        SpriteConfigManager.ObjectInfo northOnly = objectInfo("MdcTestNorthOnly");
+        face(northOnly, "n", 11, 1, "S".repeat(11));
+        SpriteConfigManager.ObjectInfo blockingEnd = objectInfo("MdcTestBlockingEnd");   // 最後一格是擋路的空格：算占用
+        face(blockingEnd, "n", 11, 1, "SSSSS.....B");
+        SpriteConfigManager.ObjectInfo sparse = objectInfo("MdcTestSparse");             // 後 6 格是不擋路的空格：不算占用
+        face(sparse, "n", 11, 1, "SSSSS......");
+        SpriteConfigManager.ObjectInfo single = objectInfo("MdcTestSingle");             // 1×1：照舊只量原點
+        face(single, "n", 1, 1, "S");
+        SpriteConfigManager.ObjectInfo noFace = objectInfo("MdcTestNoFace");
+        withFaces(noFace);
+        SpriteConfigManager.ObjectInfo broken = objectInfo("MdcTestBroken");             // faces 是 null：getFace 拋 NPE
+        SpriteConfigManager.ObjectInfo torn = objectInfo("MdcTestTorn");                 // 取得到 face，逐格時拋例外
+        face(torn, "n", 11, 1, "S".repeat(11));
+        Field cells = SpriteConfigManager.FaceInfo.class.getDeclaredField("tileInfos");
+        cells.setAccessible(true);
+        ((Object[][]) cells.get(torn.getFace(0)))[0][2] = null;                          // 第 3 格那一列不見：getTileInfo(2,0,0) 拋 NPE
+        SpriteConfigManager.ObjectInfo southEast = objectInfo("MdcTestSE");              // 只有南、東兩面：nSprite 3／4 不會轉到別面
+        face(southEast, "s", 11, 1, "S".repeat(11));
+        face(southEast, "e", 1, 11, "S".repeat(11));
+        long fp0 = MdcBuildActionGuard.footprintOkForTest();
+        long cheat1 = MdcBuildActionGuard.cheatExemptForTest();
+        expectFootprint(wantRange, true, "11 格大門朝北（nSprite=2）、原點 x 差 10.5、第 4 格起在 8 格內", OWNER_ID, "ISBuildIsoEntity", gate, 2.0, 90, 200, 0);
+        expectFootprint(wantRange, true, "14 格滑門、原點 x 差 13.5、最後一格差 0.5", OWNER_ID, "ISBuildIsoEntity", slide, 2.0, 87, 200, 0);
+        expectFootprint(wantRange, true, "11 格大門朝西（nSprite=1）、原點 y 差 10.5（西 face 往 y 排）", OWNER_ID, "ISBuildIsoEntity", gate, 1.0, 100, 190, 0);
+        expectFootprint(wantRange, true, "最遠一格每軸差恰 8 格（邊界；玩家站在格線上）", EDGE_ID, "ISBuildIsoEntity", gate, 2.0, 82, 200, 0);
+        expectFootprint(wantRange, true, "朝南（nSprite=4）往 x 排、原點 x 差 10.5", OWNER_ID, "ISBuildIsoEntity", southEast, 4.0, 90, 200, 0);
+        expectFootprint(wantRange, true, "朝東（nSprite=3）往 y 排、原點 y 差 10.5", OWNER_ID, "ISBuildIsoEntity", southEast, 3.0, 100, 190, 0);
+        expectFootprint(wantRange, true, "nSprite=1（西）但只有北 face：照原版 getFace 轉到北", OWNER_ID, "ISBuildIsoEntity", northOnly, 1.0, 90, 200, 0);
+        expectFootprint(wantRange, true, "最後一格是擋路的空格（原版 getOccupiedTiles 算占用）", OWNER_ID, "ISBuildIsoEntity", blockingEnd, 2.0, 85, 200, 0);
+        expect("占用格放行計數" + (wantRange ? "恰 +8" : "不變（range-off 不走到判斷）"),
+                MdcBuildActionGuard.footprintOkForTest() == fp0 + (wantRange ? 8 : 0));
+        long fp1 = MdcBuildActionGuard.footprintOkForTest();
+        expectFootprint(wantRange, true, "大門的原點就在 8 格內", OWNER_ID, "ISBuildIsoEntity", gate, 2.0, 95, 200, 0);
+        expectFootprint(wantRange, true, "管理員遠距建造大門", ADMIN_ID, "ISBuildIsoEntity", gate, 2.0, 9000, 9000, 0);
+        expect("原點在 8 格內、管理員豁免都不算占用格放行；管理員豁免計數" + (wantRange ? "恰 +1" : "不變"),
+                MdcBuildActionGuard.footprintOkForTest() == fp1
+                && MdcBuildActionGuard.cheatExemptForTest() == cheat1 + (wantRange ? 1 : 0));
+
+        // 拒絕行每 10 秒最多 20 行：要看 log 的七筆放前面（前面已用掉 12 行）
+        long range2 = MdcBuildActionGuard.rangeRefusedForTest();
+        long anomalies0 = MdcBuildActionGuard.anomaliesForTest();
+        BuildActionPacket nearGate = expectFootprint(wantRange, false, "大門最近一格每軸差 8.5 格", OWNER_ID, "ISBuildIsoEntity", gate, 2.0, 82, 200, 0);
+        expectFootprint(wantRange, false, "nSprite=3（東）沒有東、南 face，照原版轉到西：西 face 往 y 排，x 差 10.5", OWNER_ID, "ISBuildIsoEntity", gate, 3.0, 90, 200, 0);
+        expectFootprint(wantRange, false, "nSprite=5（原版送出前已正規化成 1–4）：只量原點", OWNER_ID, "ISBuildIsoEntity", gate, 5.0, 90, 200, 0);
+        expectFootprint(wantRange, false, "ObjectInfo 的 faces 是 null（算占用格時拋例外）：只量原點", OWNER_ID, "ISBuildIsoEntity", broken, 2.0, 90, 200, 0);
+        expectFootprint(wantRange, false, "朝南（nSprite=4）往 x 排：原點 y 差 10.5，每格 y 都差 10.5", OWNER_ID, "ISBuildIsoEntity", southEast, 4.0, 100, 190, 0);
+        expectFootprint(wantRange, false, "朝東（nSprite=3）往 y 排：原點 x 差 10.5，每格 x 都差 10.5", OWNER_ID, "ISBuildIsoEntity", southEast, 3.0, 90, 200, 0);
+        expectFootprint(wantRange, false, "取得到 face、逐格時拋例外（格陣列缺一列）：只量原點", OWNER_ID, "ISBuildIsoEntity", torn, 2.0, 90, 200, 0);
+        expect("算占用格時的例外（faces 是 null、格陣列缺一列）計 anomalies " + (wantRange ? "恰 +2" : "不變") + "、不 fail-open",
+                MdcBuildActionGuard.anomaliesForTest() == anomalies0 + (wantRange ? 2 : 0));
+        expectFootprint(wantRange, false, "原點帶小數 82.5：引擎取整到 82，最遠一格差 8.5", OWNER_ID, "ISBuildIsoEntity", gate, 2.0, 82.5F, 200, 0);
+        expectFootprint(wantRange, false, "朝北大門、原點 x 差 5.5 在內，但每格 y 都差 10.5", OWNER_ID, "ISBuildIsoEntity", gate, 2.0, 95, 190, 0);
+        expectFootprint(wantRange, false, "原點在玩家 +x 側 9.5 格（大門往 +x 延伸，更遠）", OWNER_ID, "ISBuildIsoEntity", gate, 2.0, 110, 200, 0);
+        expectFootprint(wantRange, false, "近端 5 格有 sprite、其餘是不擋路的空格（不算占用）", OWNER_ID, "ISBuildIsoEntity", sparse, 2.0, 85, 200, 0);
+        expectFootprint(wantRange, false, "挨著大門但樓層差 2（樓層只比原點）", OWNER_ID, "ISBuildIsoEntity", gate, 2.0, 90, 200, 2);
+        expectFootprint(wantRange, false, "nSprite=1.5：只量原點", OWNER_ID, "ISBuildIsoEntity", gate, 1.5, 90, 200, 0);
+        expectFootprint(wantRange, false, "nSprite 是整數型別（原版 Lua 數字一律 Double）：只量原點", OWNER_ID, "ISBuildIsoEntity", gate, 2, 90, 200, 0);
+        expectFootprint(wantRange, false, "少了 nSprite 參數：只量原點", OWNER_ID, "ISBuildIsoEntity", gate, null, 90, 200, 0);
+        expectFootprint(wantRange, false, "ISBuildIsoEntity 的子類帶同樣參數：只量原點", OWNER_ID, "MdcTestGateEntity", gate, 2.0, 90, 200, 0);
+        expectFootprint(wantRange, false, "ISWoodenWall 帶同樣參數：只量原點", OWNER_ID, "ISWoodenWall", gate, 2.0, 90, 200, 0);
+        expectFootprint(wantRange, false, "ObjectInfo 沒有任何 face：只量原點", OWNER_ID, "ISBuildIsoEntity", noFace, 2.0, 90, 200, 0);
+        expectFootprint(wantRange, false, "單格物件、原點帶小數 x 差 8.3（取整後 7.5 也不放寬）：只量原點", OWNER_ID, "ISBuildIsoEntity", single, 2.0, 108.8F, 200, 0);
+        expectFootprint(wantRange, false, "大門、座標 NaN", OWNER_ID, "ISBuildIsoEntity", gate, 2.0, Float.NaN, 200, 0);
+        if (wantRange) {
+            String at = TAG + " refused reason=range type=ISBuildIsoEntity object=";
+            String who = " sprite=carpentry_01_24 owner=3:builder at=100.5,200.5,0.0 target=";
+            expect("W77 計數恰 +20", MdcBuildActionGuard.rangeRefusedForTest() == range2 + 20);
+            expect("W77 log：footprint= 是伺服器會建的 face 與大小，footprintOk= 是占用格放行累計",
+                    rows(log).stream().anyMatch(r -> r.contains(at + "MdcTestGate11" + who + "82.0,200.0,0.0 footprint=n:11x1x1 typeRefused=")
+                            && r.contains(" footprintOk=" + MdcBuildActionGuard.footprintOkForTest() + " ")));
+            expect("W77 log：nSprite=3 轉到西 face",
+                    rows(log).stream().anyMatch(r -> r.contains(at + "MdcTestGate11" + who + "90.0,200.0,0.0 footprint=w:1x11x1 ")));
+            expect("W77 log：只量原點時 footprint=-",
+                    rows(log).stream().anyMatch(r -> r.contains(at + "MdcTestGate11" + who + "90.0,200.0,0.0 footprint=- ")));
+            expect("W77 log：nSprite=4 是南 face、nSprite=3 是東 face",
+                    rows(log).stream().anyMatch(r -> r.contains(at + "MdcTestSE" + who + "100.0,190.0,0.0 footprint=s:11x1x1 "))
+                            && rows(log).stream().anyMatch(r -> r.contains(at + "MdcTestSE" + who + "90.0,200.0,0.0 footprint=e:1x11x1 ")));
+            expect("W77 log：算占用格時拋例外 footprint=error（取 face 時與逐格時）",
+                    rows(log).stream().anyMatch(r -> r.contains(at + "MdcTestBroken" + who + "90.0,200.0,0.0 footprint=error "))
+                            && rows(log).stream().anyMatch(r -> r.contains(at + "MdcTestTorn" + who + "90.0,200.0,0.0 footprint=error ")));
+            expectReject("挨著大門但最近一格不在 8 格內", nearGate);
+        } else {
+            expect("range-off：零計數", MdcBuildActionGuard.rangeRefusedForTest() == range2);
+        }
+
+        // ---- W77 樓層：玩家 z 帶小數（地下爬梯）、目標是負的小數 z（放在 log 限流之後，只看計數）----
+        long range3 = MdcBuildActionGuard.rangeRefusedForTest();
+        expectBuilt("玩家 z −2.5、目標整數 −1：差恰 1.5（玩家 z 不取整）", LOW_ID, "ISWoodenWall", 100, 200, -1);
+        expectBuilt("玩家 z −2.5、封包 z −2.25：取整的 −3 與向零截斷的 −2 層都差 0.5", LOW_ID, "ISWoodenWall", 100, 200, -2.25F);
+        expectRangeCase(wantRange, "玩家 z −2.5、封包 z −0.9：取整的 −1 層差 1.5，但那格不存在時在向零截斷的 0 層建新格、差 2.5", LOW_ID, 100, 200, -0.9F);
+        expectRangeCase(wantRange, "只有 z 是 NaN", OWNER_ID, 100, 200, Float.NaN);
+        expect("W77 樓層計數" + (wantRange ? "恰 +2" : "不變"), MdcBuildActionGuard.rangeRefusedForTest() == range3 + (wantRange ? 2 : 0));
+
         // ---- 拒絕後原版 processServer 回 Reject（客戶端不卡）----
         if (wantType) {
             expectReject("非建造類別", parse(OWNER_ID, "ISUIElement", 100, 200, 0));
@@ -157,7 +264,7 @@ public final class MdcBuildActionGuardTest {
         parse(OWNER_ID, "ISUIElement", 9000, 9000, 0);
         expect("非伺服器：照原版呼叫（不檢查）", ctorCalls == beforeClient + 1);
         GameServer.server = true;
-        expect("零 anomalies", MdcBuildActionGuard.anomaliesForTest() == 0);
+        expect("anomalies 只有算占用格時拋例外的兩筆", MdcBuildActionGuard.anomaliesForTest() == (wantRange ? 2 : 0));
 
         if (failed > 0) {
             OUT.println("build-action-guard FAIL " + failed + " 項");
@@ -214,11 +321,44 @@ public final class MdcBuildActionGuardTest {
     }
 
     private static BuildActionPacket parse(short who, String type, float x, float y, float z) {
-        return parse(who, type, "carpentry_01_24", null, x, y, z);
+        return parse(who, type, "carpentry_01_24", (SpriteConfigManager.ObjectInfo) null, x, y, z);
     }
 
-    /** 客戶端 {@code createBuildAction} 送出的 Request：Action 標頭＋座標＋sprite＋Type／Arguments 表（{@code info} 非 null 時放在參數最後）。 */
+    /** 舊式建造的參數（sprite、northSprite）；{@code info} 非 null 時放在參數最後。 */
     private static BuildActionPacket parse(short who, String type, String sprite, SpriteConfigManager.ObjectInfo info,
+            float x, float y, float z) {
+        PZNetKahluaTableImpl arguments = new PZNetKahluaTableImpl(new LinkedHashMap<>());
+        arguments.rawset("sprite", "carpentry_01_24");
+        arguments.rawset("northSprite", "carpentry_01_25");
+        if (info != null) {
+            arguments.rawset("objectInfo", info);                       // wire 上是名字，伺服器以 GetObjectInfo 還原
+        }
+        return parse(who, type, sprite, arguments, x, y, z);
+    }
+
+    /** {@code ISBuildIsoEntity:new(character, objectInfo, nSprite)} 的參數；{@code nSprite} 為 null 時不帶（參數少一個）。 */
+    private static BuildActionPacket expectFootprint(boolean rangeCheck, boolean built, String what, short who, String type,
+            SpriteConfigManager.ObjectInfo info, Object nSprite, float x, float y, float z) {
+        PZNetKahluaTableImpl arguments = new PZNetKahluaTableImpl(new LinkedHashMap<>());
+        arguments.rawset("character", "builder");                       // helper 不看這個參數
+        arguments.rawset("objectInfo", info);
+        if (nSprite != null) {
+            arguments.rawset("nSprite", nSprite);
+        }
+        int before = ctorCalls;
+        BuildActionPacket p = parse(who, type, "carpentry_01_24", arguments, x, y, z);
+        if (!rangeCheck) {
+            expect("range-off：檢查關閉，" + what + " 照原版呼叫建構子", ctorCalls == before + 1 && p.item == MADE);
+        } else if (built) {
+            expect("照常建造：" + what + "（建構子恰 1 次、item 建立）", ctorCalls == before + 1 && p.item == MADE);
+        } else {
+            expect("W77 拒絕：" + what + "（不呼叫建構子、item=null）", ctorCalls == before && p.item == null);
+        }
+        return p;
+    }
+
+    /** 客戶端 {@code createBuildAction} 送出的 Request：Action 標頭＋座標＋sprite＋Type／Arguments 表。 */
+    private static BuildActionPacket parse(short who, String type, String sprite, PZNetKahluaTableImpl arguments,
             float x, float y, float z) {
         ByteBuffer bb = ByteBuffer.allocate(1024);
         bb.put((byte) 7);                                               // Action.id
@@ -229,12 +369,6 @@ public final class MdcBuildActionGuardTest {
         bb.putFloat(z);
         bb.put((byte) 1);                                               // north
         putUTF(bb, sprite);
-        PZNetKahluaTableImpl arguments = new PZNetKahluaTableImpl(new LinkedHashMap<>());
-        arguments.rawset("sprite", "carpentry_01_24");
-        arguments.rawset("northSprite", "carpentry_01_25");
-        if (info != null) {
-            arguments.rawset("objectInfo", info);                       // wire 上是名字，伺服器以 GetObjectInfo 還原
-        }
         PZNetKahluaTableImpl item = new PZNetKahluaTableImpl(new LinkedHashMap<>());
         item.rawset("Type", type);
         item.rawset("Arguments", arguments);
@@ -256,6 +390,43 @@ public final class MdcBuildActionGuardTest {
         infos.setAccessible(true);
         ((HashMap<String, SpriteConfigManager.ObjectInfo>) infos.get(null)).put(name, info);
         return info;
+    }
+
+    /**
+     * 給 ObjectInfo 加一個 face，照 SpriteConfigManager 載入腳本的順序呼叫原版私有方法（CreateFace → CreateTile／CreateEmpty → ensureTileInfos）。
+     * {@code tiles} 依 x 再 y 排：S＝有 sprite、B＝擋路的空格、.＝留給 ensureTileInfos 補成不擋路的空格。
+     */
+    private static void face(SpriteConfigManager.ObjectInfo info, String name, int width, int height, String tiles) throws Exception {
+        withFaces(info);
+        Method create = SpriteConfigManager.ObjectInfo.class.getDeclaredMethod("CreateFace", String.class, int.class, int.class, int.class);
+        Method tile = SpriteConfigManager.FaceInfo.class.getDeclaredMethod("CreateTile", String.class, int.class, int.class, int.class, boolean.class);
+        Method empty = SpriteConfigManager.FaceInfo.class.getDeclaredMethod("CreateEmpty", boolean.class, int.class, int.class, int.class);
+        Method seal = SpriteConfigManager.FaceInfo.class.getDeclaredMethod("ensureTileInfos");
+        create.setAccessible(true);
+        tile.setAccessible(true);
+        empty.setAccessible(true);
+        seal.setAccessible(true);
+        Object face = create.invoke(info, name, width, height, 1);
+        for (int x = 0; x < width; x++) {
+            for (int y = 0; y < height; y++) {
+                char c = tiles.charAt(x * height + y);
+                if (c == 'S') {
+                    tile.invoke(face, name + "_" + x + "_" + y, x, y, 0, false);
+                } else if (c == 'B') {
+                    empty.invoke(face, true, x, y, 0);
+                }
+            }
+        }
+        seal.invoke(face);
+    }
+
+    /** Unsafe 配置的 ObjectInfo 沒跑欄位初始化：faces 補成原版的 6 格空陣列。 */
+    private static void withFaces(SpriteConfigManager.ObjectInfo info) throws Exception {
+        Field faces = SpriteConfigManager.ObjectInfo.class.getDeclaredField("faces");
+        faces.setAccessible(true);
+        if (faces.get(info) == null) {
+            faces.set(info, new SpriteConfigManager.FaceInfo[6]);
+        }
     }
 
     /** 送封包的連線：slot 0 是 {@code who}（42.22 伺服器只從送出的連線解析玩家）。 */

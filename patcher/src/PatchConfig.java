@@ -891,7 +891,7 @@ public final class PatchConfig {
                 "(Lzombie/vehicles/BaseVehicle;)V");
         permRemove.expectedHits = 1;
 
-        // ---- W20 衣物同步觀測（2026-08-28 立案；docs/patches.md 2ah）----
+        // ---- W20 衣物同步觀測（2026-08-28 立案；docs/patches.md 2ah）＋W115 衣物狀態同步驗證（docs/patches.md 2dw）----
         // 8/28 當輪 log 叢集：SyncVisuals mismatch ×129。(c) SyncVisuals 是純 positional 協定
         // （wire 無 item identity），跳項/clamp 會索引錯位套錯衣服，vanilla 整包拒絕反而安全——
         // 只觀測：redirect parse 的 ConnectionPlayer.getPlayer（捕獲 parse 對象）＋mismatch error
@@ -899,6 +899,9 @@ public final class PatchConfig {
         // 42.22.2：PlayerID playerId 欄位改成 ConnectionPlayer player，parse 只在 isConsistent
         // 後取一次 getPlayer 存進 slot 3，後段 getPrimaryHandItem／getInventory 改讀 aload_3
         // （原 3 處 getPlayer → 1 處）；error callsite 與整包 return 語境不變。
+        // W115（2dw）：同一 ClassPatch 上，parse 另改道 IsoPlayer.getItemVisuals → MdcClothingStateGuard.visualsList
+        // （on 時把 Clothing 的格子換成空白 ItemVisual，parse 階段不寫伺服器的 Clothing；非 Clothing 照原版），processServer 頭部掛 visualsApply（slots 0、2，
+        // 逐件合併：補丁與耐久留伺服器值，洞只收無補丁部位新增，血髒只收增加）。-Dmdc.clothingStateGuard=on|observe|off，預設 on。
         // (a) ContainerIdProbe 已於 2026-09-27 退役：9/23–9/26 共 40 個 session 每 session 僅 0–3 次 square-null，屬低頻原版現象。
         // (b) ItemDescription ctor tint 修復（getTint→tintOf）＋W20-2 ctor 頭部 onItemDescription＋
         // SyncClothingPacket.set 頭部 onClothingSet 已於 2026-11-10 42.22.2 對版退役：原版 ctor 改成
@@ -907,6 +910,7 @@ public final class PatchConfig {
         // 復活：git checkout 3f79700 -- patcher/src/PatchConfig.java patcher/src/SmokeCheck.java build.ps1
         //   patcher/game/zombie/mdc/ClothingSyncGuard.java patcher/tests/clothing-sync-guard（三檔只取 W20 段）
 
+        String clothingStateGuard = "zombie/network/packets/MdcClothingStateGuard";
         Patcher.ClassPatch syncVisuals = new Patcher.ClassPatch(
                 "zombie/network/packets/SyncVisualsPacket");
         Patcher.MethodOps svpParse = syncVisuals.method("parse",
@@ -918,7 +922,16 @@ public final class PatchConfig {
         svpParse.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
                 "zombie/debug/DebugType", "error", "(Ljava/lang/Object;)V",
                 "zombie/mdc/ClothingSyncGuard", "onVisualsMismatch"));
-        svpParse.expectedHits = 2;   // getPlayer 1 + error 1
+        svpParse.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
+                "zombie/characters/IsoPlayer", "getItemVisuals",
+                "(Lzombie/core/skinnedmodel/visual/ItemVisuals;)V",
+                clothingStateGuard, "visualsList"));
+        svpParse.expectedHits = 3;   // getPlayer 1 + error 1 + getItemVisuals 1
+        Patcher.MethodOps svpServer = syncVisuals.method("processServer",
+                "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V");
+        svpServer.headCall = new Patcher.HeadCall(clothingStateGuard, "visualsApply",
+                "(Lzombie/network/packets/SyncVisualsPacket;Lzombie/core/raknet/UdpConnection;)V", new int[]{0, 2});
+        svpServer.expectedHits = 1;
         patches.add(syncVisuals);
 
         // ---- W23 每 Steam 身分帳號上限的登入期執法（2026-09-06；docs/patches.md 2ak）----
@@ -1054,14 +1067,15 @@ public final class PatchConfig {
                 "(Ljava/lang/String;Ljava/lang/String;)Z", wmIndex, "isInSameSafehouse"));
         wmSafehouse.expectedHits = 1;
 
-        // W79：UpdateItemSprite 距離檢查（docs/patches.md 2cn）。頭部 begin(connection)（slot 1）綁定連線，方法內唯一
-        // IsoCell.getGridSquare(III)（javap offset 47，之後 ifnull 跳 return）改道 SpriteUpdateGuard：連線上沒有玩家在範圍內時
-        // 回 null，原版什麼都不做。kill switch -Dmdc.spriteUpdateRange=0|off。
+        // W79：UpdateItemSprite 伺服器端驗證（docs/patches.md 2cn）。頭部 begin(bb, connection)（slot 0、1）綁定讀取器與連線，
+        // 方法內唯一 IsoCell.getGridSquare(III)（javap offset 47，6 個欄位讀完、附加圖數量之前，之後 ifnull 跳 return）改道
+        // SpriteUpdateGuard：連線上沒有玩家在範圍內，或主圖不是不變／原版圍籬轉換時回 null，原版什麼都不做；放行時在讀取器裡
+        // 剔除伺服器沒有的附加圖。kill switch -Dmdc.spriteUpdateRange=0|off（整刀）、-Dmdc.spriteUpdateCheck=on|observe|off（內容）。
         String spriteGuard = "zombie/mdc/SpriteUpdateGuard";
         Patcher.MethodOps spriteIngress = gameServer.method("receiveUpdateItemSprite",
                 "(Lzombie/core/network/ByteBufferReader;Lzombie/core/raknet/UdpConnection;S)V");
         spriteIngress.headCall = new Patcher.HeadCall(spriteGuard, "begin",
-                "(Lzombie/core/raknet/UdpConnection;)V", new int[]{1});
+                "(Lzombie/core/network/ByteBufferReader;Lzombie/core/raknet/UdpConnection;)V", new int[]{0, 1});
         spriteIngress.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
                 "zombie/iso/IsoCell", "getGridSquare", "(III)Lzombie/iso/IsoGridSquare;",
                 spriteGuard, "getGridSquare"));
@@ -1089,27 +1103,144 @@ public final class PatchConfig {
         lightParse.expectedHits = 12;   // begin＋activated＋九個 setter（setBulbItemRaw 兩處）
         patches.add(lightSettings);
 
-        // W102：物品資料同步驗證（docs/patches.md 2dj）。SyncItemFieldsPacket.processServer 頭部 begin(packet, connection)
-        //（slots 0、2）：封包帶 modData 時，把封包那份表裡的保留鍵換成伺服器那件物品的現值（沒有就拿掉），原版 processModData
-        // 與轉發照跑。kill switch -Dmdc.itemModDataGuard=0|off；保留鍵 -Dmdc.itemModDataKeys。
+        // W102：物品資料同步驗證（docs/patches.md 2dj）。SyncItemFieldsPacket.processServer 頭部（slots 0、2）由 W112 的
+        // MdcItemStatsGuard.fieldsBegin 進入，它第一行呼叫 MdcItemModDataGuard.begin：封包帶 modData 時，把封包那份表裡的保留鍵換成
+        // 伺服器那件物品的現值（沒有就拿掉），原版 processModData 與轉發照跑。kill switch -Dmdc.itemModDataGuard=0|off；保留鍵 -Dmdc.itemModDataKeys。
+        // W112：物品數值同步驗證（docs/patches.md 2dt），同一個 ClassPatch。fieldsBegin 夾 condition／headCondition（不高於伺服器）、
+        // haveBeenRepaired（一律伺服器值），別人的容器一律伺服器值；parse 頭部 parseBegin 記下這一包，parse 裡唯一一處 FluidContainer.load
+        // 改道 fluidLoad（先載進暫存容器，伺服器那份只在自己身上且總量變少時調量）。-Dmdc.itemStatsGuard=on|observe|off，預設 on。
+        // W114：書本已讀頁數同步驗證（docs/patches.md 2dv），同一個 ClassPatch。fieldsBegin 第二行呼叫 MdcReadPagesGuard.begin（物品頁數
+        // 只收不高於伺服器的值，別人的容器一律伺服器值）；setAlreadyReadPagesForCharacter 裡唯一的 IsoGameCharacter.setAlreadyReadPages
+        // 改道 charPages（角色紀錄只收送出者自己且不高於伺服器紀錄的值）。-Dmdc.readPagesGuard=on|observe|off，預設 on。
+        // W115：衣物狀態同步驗證（docs/patches.md 2dw），同一個 ClassPatch。fieldsBegin 第三行呼叫 MdcClothingStateGuard.fields（補丁與補丁外觀
+        // 留伺服器值、洞與血髒照規則合併）；processClothing 裡唯一的 Clothing.removeAllPatches 與 Clothing.addPatchForSync 改道同名 helper；
+        // processServer 裡唯一的 sendToRelativeClients 改道 forward（on 時衣物處理出過例外的那一包不轉發）。
+        String itemStatsGuard = "zombie/network/packets/MdcItemStatsGuard";
         Patcher.ClassPatch itemFields = new Patcher.ClassPatch("zombie/network/packets/SyncItemFieldsPacket");
         Patcher.MethodOps itemFieldsServer = itemFields.method("processServer",
                 "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V");
-        itemFieldsServer.headCall = new Patcher.HeadCall("zombie/network/packets/MdcItemModDataGuard", "begin",
+        itemFieldsServer.headCall = new Patcher.HeadCall(itemStatsGuard, "fieldsBegin",
                 "(Lzombie/network/packets/SyncItemFieldsPacket;Lzombie/core/raknet/UdpConnection;)V", new int[]{0, 2});
-        itemFieldsServer.expectedHits = 1;
+        itemFieldsServer.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/network/packets/SyncItemFieldsPacket",
+                "sendToRelativeClients", "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;FF)V",
+                clothingStateGuard, "forward"));
+        itemFieldsServer.expectedHits = 2;   // fieldsBegin＋W115 forward
+        Patcher.MethodOps itemFieldsParse = itemFields.method("parse",
+                "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V");
+        itemFieldsParse.headCall = new Patcher.HeadCall(itemStatsGuard, "parseBegin",
+                "(Lzombie/network/packets/SyncItemFieldsPacket;Lzombie/network/IConnection;)V", new int[]{0, 2});
+        itemFieldsParse.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/entity/components/fluids/FluidContainer",
+                "load", "(Ljava/nio/ByteBuffer;I)V", itemStatsGuard, "fluidLoad"));
+        itemFieldsParse.expectedHits = 2;   // parseBegin＋fluidLoad
+        Patcher.MethodOps itemFieldsChar = itemFields.method("setAlreadyReadPagesForCharacter", "(Lzombie/inventory/InventoryItem;)V");
+        itemFieldsChar.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/characters/IsoGameCharacter",
+                "setAlreadyReadPages", "(Ljava/lang/String;I)V", "zombie/network/packets/MdcReadPagesGuard", "charPages"));
+        itemFieldsChar.expectedHits = 1;
+        Patcher.MethodOps itemFieldsClothing = itemFields.method("processClothing", "(Lzombie/inventory/InventoryItem;)V");
+        itemFieldsClothing.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/inventory/types/Clothing",
+                "removeAllPatches", "()V", clothingStateGuard, "removeAllPatches"));
+        itemFieldsClothing.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/inventory/types/Clothing",
+                "addPatchForSync", "(IIIZ)V", clothingStateGuard, "addPatchForSync"));
+        itemFieldsClothing.expectedHits = 2;   // removeAllPatches＋addPatchForSync
         patches.add(itemFields);
+
+        // W112：ItemStatsPacket.processServer 頭部 statsBegin(packet, connection)（slots 0、2）：applyItemStats 之前改寫封包欄位——
+        // 耐久與電量（自己身上只收較低的）、液體（容量與成分留伺服器的，自己身上量只收較少的）、食物欄位（isFood=false 整段不套用、
+        // 轉發也不帶；名稱照原版直接套用）、溫度與潮濕（伺服器值）；轉發用同一份封包。
+        Patcher.ClassPatch itemStats = new Patcher.ClassPatch("zombie/network/packets/ItemStatsPacket");
+        Patcher.MethodOps itemStatsServer = itemStats.method("processServer",
+                "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V");
+        itemStatsServer.headCall = new Patcher.HeadCall(itemStatsGuard, "statsBegin",
+                "(Lzombie/network/packets/ItemStatsPacket;Lzombie/core/raknet/UdpConnection;)V", new int[]{0, 2});
+        itemStatsServer.expectedHits = 1;
+        patches.add(itemStats);
+
+        // W112：SyncItemActivatedPacket.processServer 頭部 activatedBegin(packet, connection)（slots 0、2）：uses 只收較低的。
+        Patcher.ClassPatch itemActivated = new Patcher.ClassPatch("zombie/network/packets/SyncItemActivatedPacket");
+        Patcher.MethodOps itemActivatedServer = itemActivated.method("processServer",
+                "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V");
+        itemActivatedServer.headCall = new Patcher.HeadCall(itemStatsGuard, "activatedBegin",
+                "(Lzombie/network/packets/SyncItemActivatedPacket;Lzombie/core/raknet/UdpConnection;)V", new int[]{0, 2});
+        itemActivatedServer.expectedHits = 1;
+        patches.add(itemActivated);
+
+        // W113：物件資料同步驗證（docs/patches.md 2du）。三個封包的 parse 頭部 begin(packet, connection)（slots 0、2）記下送出者，
+        // 方法內寫進伺服器那張 modData 表的 KahluaTable.load／wipe 改道 MdcObjectModDataGuard：照原版套用後把保留鍵改回伺服器原本的值。
+        // ReceiveModDataPacket 兩處 load（javap offset 131 客戶端分支、192 伺服器分支）都改道，helper 在 GameClient.client 時原樣呼叫；
+        // 伺服器分支的 ServerMap.getGridSquare（offset 164）與容器封包的 ItemContainer.getParent（offset 25）改道只為記下目標。
+        // enforce 沒套用的包（目標是別人的玩家、判斷失敗）在 processServer 也不轉發、不發 Lua 事件：轉發呼叫（格子封包另含 triggerEvent 與
+        // 逐連線的 isRelevantTo）改道 helper，其餘的包照原樣呼叫。
+        // -Dmdc.objectModDataGuard=observe|enforce|off，預設 observe；追加保留鍵 -Dmdc.objectModDataExtraKeys。
+        String objectModData = "zombie/network/packets/MdcObjectModDataGuard";
+        String parseDesc = "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V";
+        String serverDesc = "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V";
+        Patcher.HeadCall objectModDataBegin = new Patcher.HeadCall(objectModData, "begin",
+                "(Lzombie/network/packets/INetworkPacket;Lzombie/network/IConnection;)V", new int[]{0, 2});
+        Patcher.Site tableLoad = new Patcher.Site(Opcodes.INVOKEINTERFACE, "se/krka/kahlua/vm/KahluaTable", "load",
+                "(Ljava/nio/ByteBuffer;I)V", objectModData, "load");
+        Patcher.ClassPatch objectModDataPacket = new Patcher.ClassPatch("zombie/network/packets/ObjectModDataPacket");
+        Patcher.MethodOps objectModDataParse = objectModDataPacket.method("parse", parseDesc);
+        objectModDataParse.headCall = objectModDataBegin;
+        objectModDataParse.redirects.add(tableLoad);
+        objectModDataParse.redirects.add(new Patcher.Site(Opcodes.INVOKEINTERFACE, "se/krka/kahlua/vm/KahluaTable", "wipe",
+                "()V", objectModData, "wipe"));
+        objectModDataParse.expectedHits = 3;   // begin＋load＋wipe
+        Patcher.MethodOps objectModDataServer = objectModDataPacket.method("processServer", serverDesc);
+        objectModDataServer.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/network/packets/ObjectModDataPacket",
+                "sendToRelativeClients", "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;FF)V",
+                objectModData, "relayNear"));
+        objectModDataServer.expectedHits = 1;
+        patches.add(objectModDataPacket);
+        Patcher.ClassPatch squareModDataPacket = new Patcher.ClassPatch("zombie/network/packets/service/ReceiveModDataPacket");
+        Patcher.MethodOps squareModDataParse = squareModDataPacket.method("parse", parseDesc);
+        squareModDataParse.headCall = objectModDataBegin;
+        squareModDataParse.redirects.add(tableLoad);
+        squareModDataParse.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/network/ServerMap", "getGridSquare",
+                "(III)Lzombie/iso/IsoGridSquare;", objectModData, "square"));
+        squareModDataParse.expectedHits = 4;   // begin＋load 兩處＋getGridSquare
+        Patcher.MethodOps squareModDataServer = squareModDataPacket.method("processServer", serverDesc);
+        squareModDataServer.redirects.add(new Patcher.Site(Opcodes.INVOKESTATIC, "zombie/Lua/LuaEventManager", "triggerEvent",
+                "(Ljava/lang/String;Ljava/lang/Object;)V", objectModData, "event"));
+        squareModDataServer.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/core/raknet/UdpConnection", "isRelevantTo",
+                "(FF)Z", objectModData, "relevant"));
+        squareModDataServer.expectedHits = 2;
+        patches.add(squareModDataPacket);
+        Patcher.ClassPatch containerModDataPacket = new Patcher.ClassPatch("zombie/network/packets/service/ReceiveContainerModDataPacket");
+        Patcher.MethodOps containerModDataParse = containerModDataPacket.method("parse", parseDesc);
+        containerModDataParse.headCall = objectModDataBegin;
+        containerModDataParse.redirects.add(tableLoad);
+        containerModDataParse.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/inventory/ItemContainer", "getParent",
+                "()Lzombie/iso/IsoObject;", objectModData, "parent"));
+        containerModDataParse.expectedHits = 3;   // begin＋getParent＋load
+        Patcher.MethodOps containerModDataServer = containerModDataPacket.method("processServer", serverDesc);
+        containerModDataServer.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
+                "zombie/network/packets/service/ReceiveContainerModDataPacket", "sendToClients",
+                "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V", objectModData, "relayAll"));
+        containerModDataServer.expectedHits = 1;
+        patches.add(containerModDataPacket);
 
         // W103：穿戴同步驗證（docs/patches.md 2dk）。SyncClothingPacket.processServer 頭部 begin(packet, connection)（slots 0、2）：
         // 封包列的穿戴物在伺服器那位玩家的背包裡找不到時記一行（不看穿戴欄；顯示用物品——傷口與繃帶的模型、原版化妝品——只累計，記 bodyModels 行），
         // enforce 整包判斷完才從封包的清單拿掉；原版 process 與轉發照跑。
         // -Dmdc.wornItemGuard=observe|enforce|off，預設 observe。
+        // W115（docs/patches.md 2dw）：同一個 ClassPatch，parse 頭部 clothingParse(b, connection)（slots 1、2），parseClothing 裡唯一的
+        // ItemContainer.getItemWithID 改道 clothingItem（on 時回傳 null，讓原版讀完位元組但不改衣物補丁）。
         Patcher.ClassPatch clothingSync = new Patcher.ClassPatch("zombie/network/packets/SyncClothingPacket");
         Patcher.MethodOps clothingSyncServer = clothingSync.method("processServer",
                 "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V");
         clothingSyncServer.headCall = new Patcher.HeadCall("zombie/network/packets/MdcWornItemGuard", "begin",
                 "(Lzombie/network/packets/SyncClothingPacket;Lzombie/core/raknet/UdpConnection;)V", new int[]{0, 2});
         clothingSyncServer.expectedHits = 1;
+        Patcher.MethodOps clothingSyncParse = clothingSync.method("parse",
+                "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V");
+        clothingSyncParse.headCall = new Patcher.HeadCall(clothingStateGuard, "clothingParse",
+                "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V", new int[]{1, 2});
+        clothingSyncParse.expectedHits = 1;
+        Patcher.MethodOps clothingSyncParseClothing = clothingSync.method("parseClothing",
+                "(Lzombie/core/network/ByteBufferReader;I)V");
+        clothingSyncParseClothing.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/inventory/ItemContainer",
+                "getItemWithID", "(I)Lzombie/inventory/InventoryItem;", clothingStateGuard, "clothingItem"));
+        clothingSyncParseClothing.expectedHits = 1;
         patches.add(clothingSync);
 
         // W104：衣物換型種類驗證（docs/patches.md 2dl）。物品交易這條路：Transaction.updateItem 換型分支的 CreateItem(item, extra) 改道
@@ -1663,6 +1794,18 @@ public final class PatchConfig {
                 "sendToRelative", "(Lzombie/network/PacketTypes$PacketType;FF[Ljava/lang/Object;)V",
                 zoneGuard, "sendToRelative"));
         grassSync.expectedHits = 2;
+        // ---- W116 同一格超過 8 種檯面高度時 fixPlacedItemRenderOffsets 越界（docs/patches.md 2dx）----
+        // 原版把不同的檯面高度寫進 private static final int[8] SURFACE_OFFSETS，第 9 種就 AIOOBE，AddSpecialObject／AddTileObject／
+        // RemoveTileObject 的後段（LOS、燈光、碰撞、尋路、IsoRegions、OnTileRemoved）跟著沒跑。唯一的 List.size 改道備好長度 ≥ 物件數的
+        // 本執行緒緩衝，7 個 getstatic SURFACE_OFFSETS 換成它，RETURN 前只做觀測。-Dmdc.surfaceOffsetGuard=off 回原版。
+        String surfaceGuard = "zombie/mdc/SurfaceOffsetGuard";
+        Patcher.MethodOps surfaceOffsets = dropSquare.method("fixPlacedItemRenderOffsets", "()V");
+        surfaceOffsets.redirects.add(new Patcher.Site(Opcodes.INVOKEINTERFACE, "java/util/List", "size", "()I",
+                surfaceGuard, "size"));
+        surfaceOffsets.fieldGetSwap = new Patcher.FieldGetSwap(Opcodes.GETSTATIC, "zombie/iso/IsoGridSquare",
+                "SURFACE_OFFSETS", "[I", surfaceGuard, "offsets");
+        surfaceOffsets.tailCall = new Patcher.TailCall(surfaceGuard, "after", "(Lzombie/iso/IsoGridSquare;)V");
+        surfaceOffsets.expectedHits = 9;   // javap offset 4 List.size；55、67、87、172、181、192、210 getstatic；RETURN 前 1
         Patcher.ClassPatch metaGrid = new Patcher.ClassPatch("zombie/iso/IsoMetaGrid");
         Patcher.MethodOps metaGridLoad = metaGrid.method("load", "(Ljava/nio/ByteBuffer;)V");
         metaGridLoad.redirects.add(new Patcher.Site(Opcodes.INVOKESTATIC, "zombie/iso/areas/DesignationZone",
@@ -2170,6 +2313,32 @@ public final class PatchConfig {
         rebuild.expectedHits = 1;
         patches.add(dataRoot);
 
+        // ---- W117 地圖分享標記的查詢記憶（docs/patches.md 2dy）----
+        // 原版 SymbolsRenderData.renderMain 每畫一次小地圖或世界地圖，對每則標記呼叫 isSymbolVisible→isVisible；分享給陣營或
+        // 安全屋的標記每則呼叫 getPlayerFaction／hasSafehouse 各 1 或 3 次，每次從頭掃全部陣營與安全屋。renderMain 方法頭
+        // headCall MapSymbolMemo.enter（換世代），javap offset 89 的 isSymbolVisible 同形改道（helper 照抄尺寸門檻、在 try/finally
+        // 範圍內呼叫原版 isVisible）；isVisible 內 6 個查詢同形改道：範圍內同一次 renderMain 同名只查一次，範圍外照原版。
+        // offset 101 的 isOnScreen 不動，求值順序與原版相同。-Dmdc.mapSymbolMemo=on|verify|off。PZ_Optimization 不換這兩個 class，
+        // 相容版也裝。
+        String symbolMemo = "zombie/mdc/MapSymbolMemo";
+        String symbolPkg = "zombie/worldMap/symbols/";
+        Patcher.ClassPatch symbolsRender = new Patcher.ClassPatch(symbolPkg + "SymbolsRenderData");
+        Patcher.MethodOps renderMain = symbolsRender.method("renderMain", "(Lzombie/worldMap/UIWorldMap;L" + symbolPkg
+                + "WorldMapSymbols;L" + symbolPkg + "SymbolsLayoutData;Lzombie/worldMap/styles/WorldMapStyle;)V");
+        renderMain.headCall = new Patcher.HeadCall(symbolMemo, "enter", "(L" + symbolPkg + "SymbolsRenderData;)V");
+        renderMain.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, symbolPkg + "WorldMapSymbols", "isSymbolVisible",
+                "(Lzombie/worldMap/UIWorldMap;L" + symbolPkg + "WorldMapBaseSymbol;)Z", symbolMemo, "isSymbolVisible"));
+        renderMain.expectedHits = 2;   // head 1＋offset 89 的 isSymbolVisible 1
+        patches.add(symbolsRender);
+        Patcher.ClassPatch baseSymbol = new Patcher.ClassPatch(symbolPkg + "WorldMapBaseSymbol");
+        Patcher.MethodOps symbolVisible = baseSymbol.method("isVisible", "(Lzombie/worldMap/UIWorldMap;)Z");
+        symbolVisible.redirects.add(new Patcher.Site(Opcodes.INVOKESTATIC, "zombie/characters/Faction", "getPlayerFaction",
+                "(Ljava/lang/String;)Lzombie/characters/Faction;", symbolMemo, "getPlayerFaction"));
+        symbolVisible.redirects.add(new Patcher.Site(Opcodes.INVOKESTATIC, "zombie/iso/areas/SafeHouse", "hasSafehouse",
+                "(Ljava/lang/String;)Lzombie/iso/areas/SafeHouse;", symbolMemo, "hasSafehouse"));
+        symbolVisible.expectedHits = 6;   // javap offset 109、118、128 getPlayerFaction；149、158、168 hasSafehouse
+        patches.add(baseSymbol);
+
         // ---- W84 鄰居 chunk 血跡的位置索引（docs/patches.md 2cs）----
         // renderOneLevel 每畫一個 chunk 的一層，對 8 個鄰居各呼叫一次 renderOneLevel_Blood(IsoChunk,IIIII)：鄰居的
         // floorBloodSplatsFade 與 floorBloodSplats 整份逐筆掃過，只留下本 chunk 外擴 1 格內的。IsoChunk 兩個建構子在
@@ -2200,18 +2369,32 @@ public final class PatchConfig {
         blood.expectedHits = 12;   // head 1＋ArrayList.get 6＋ArrayList.size 3＋BoundedQueue.size 1＋BoundedQueue.get 1
         patches.add(fboCell);
 
+        // ---- W116 同一格超過 8 種檯面高度時 fixPlacedItemRenderOffsets 越界（docs/patches.md 2dx；與伺服器同一刀）----
+        // 客戶端收到伺服器的移除（RemoveTileObject）、自己放東西時都會走到。PZ_Optimization 也換 IsoGridSquare，相容版不裝。
+        String surfaceGuard = "zombie/mdc/SurfaceOffsetGuard";
+        Patcher.ClassPatch gridSquare = new Patcher.ClassPatch("zombie/iso/IsoGridSquare");
+        Patcher.MethodOps surfaceOffsets = gridSquare.method("fixPlacedItemRenderOffsets", "()V");
+        surfaceOffsets.redirects.add(new Patcher.Site(Opcodes.INVOKEINTERFACE, "java/util/List", "size", "()I",
+                surfaceGuard, "size"));
+        surfaceOffsets.fieldGetSwap = new Patcher.FieldGetSwap(Opcodes.GETSTATIC, "zombie/iso/IsoGridSquare",
+                "SURFACE_OFFSETS", "[I", surfaceGuard, "offsets");
+        surfaceOffsets.tailCall = new Patcher.TailCall(surfaceGuard, "after", "(Lzombie/iso/IsoGridSquare;)V");
+        surfaceOffsets.expectedHits = 9;   // javap offset 4 List.size；55、67、87、172、181、192、210 getstatic；RETURN 前 1
+        patches.add(gridSquare);
+
         return patches;
     }
 
     /**
      * client-fixes-compat：client() 裡不碰 PZ_Optimization 這類替換遊戲 class 的 MOD 所換 class 的幾刀——BaseVehicle（W54、W61、
-     * W62、W65）、VehiclePacket（W63）、VirtualVehicle（W108）。它也換的貼圖三個 class、WorldStreamer、AnimationPlayer（W55）、
-     * IsoChunk、RoomDef、FBORenderCutaways（W57、W68）與 FBORenderCell（W84，另含 IsoChunk 建構子）不裝；W68 要鎖住全部呼叫點，所以 IsoBuilding、DataRoot、MetaGridPacket
+     * W62、W65）、VehiclePacket（W63）、VirtualVehicle（W108）、SymbolsRenderData 與 WorldMapBaseSymbol（W117）。它也換的貼圖三個 class、WorldStreamer、AnimationPlayer（W55）、
+     * IsoChunk、RoomDef、FBORenderCutaways（W57、W68）、FBORenderCell（W84，另含 IsoChunk 建構子）與 IsoGridSquare（W116）不裝；W68 要鎖住全部呼叫點，所以 IsoBuilding、DataRoot、MetaGridPacket
      * 也不裝。ClassPatch 直接取自 client(false)，手術與完整版逐位相同。
      */
     public static List<Patcher.ClassPatch> clientCompat() {
         List<String> compat = List.of("zombie/vehicles/BaseVehicle", "zombie/network/packets/vehicle/VehiclePacket",
-                "zombie/vehicles/VirtualVehicle");
+                "zombie/vehicles/VirtualVehicle", "zombie/worldMap/symbols/SymbolsRenderData",
+                "zombie/worldMap/symbols/WorldMapBaseSymbol");
         return client(false).stream().filter(p -> compat.contains(p.internalName)).toList();
     }
 
