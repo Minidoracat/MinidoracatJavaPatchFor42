@@ -2313,6 +2313,32 @@ public final class PatchConfig {
         rebuild.expectedHits = 1;
         patches.add(dataRoot);
 
+        // ---- W117 地圖分享標記的查詢記憶（docs/patches.md 2dy）----
+        // 原版 SymbolsRenderData.renderMain 每畫一次小地圖或世界地圖，對每則標記呼叫 isSymbolVisible→isVisible；分享給陣營或
+        // 安全屋的標記每則呼叫 getPlayerFaction／hasSafehouse 各 1 或 3 次，每次從頭掃全部陣營與安全屋。renderMain 方法頭
+        // headCall MapSymbolMemo.enter（換世代），javap offset 89 的 isSymbolVisible 同形改道（helper 照抄尺寸門檻、在 try/finally
+        // 範圍內呼叫原版 isVisible）；isVisible 內 6 個查詢同形改道：範圍內同一次 renderMain 同名只查一次，範圍外照原版。
+        // offset 101 的 isOnScreen 不動，求值順序與原版相同。-Dmdc.mapSymbolMemo=on|verify|off。PZ_Optimization 不換這兩個 class，
+        // 相容版也裝。
+        String symbolMemo = "zombie/mdc/MapSymbolMemo";
+        String symbolPkg = "zombie/worldMap/symbols/";
+        Patcher.ClassPatch symbolsRender = new Patcher.ClassPatch(symbolPkg + "SymbolsRenderData");
+        Patcher.MethodOps renderMain = symbolsRender.method("renderMain", "(Lzombie/worldMap/UIWorldMap;L" + symbolPkg
+                + "WorldMapSymbols;L" + symbolPkg + "SymbolsLayoutData;Lzombie/worldMap/styles/WorldMapStyle;)V");
+        renderMain.headCall = new Patcher.HeadCall(symbolMemo, "enter", "(L" + symbolPkg + "SymbolsRenderData;)V");
+        renderMain.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, symbolPkg + "WorldMapSymbols", "isSymbolVisible",
+                "(Lzombie/worldMap/UIWorldMap;L" + symbolPkg + "WorldMapBaseSymbol;)Z", symbolMemo, "isSymbolVisible"));
+        renderMain.expectedHits = 2;   // head 1＋offset 89 的 isSymbolVisible 1
+        patches.add(symbolsRender);
+        Patcher.ClassPatch baseSymbol = new Patcher.ClassPatch(symbolPkg + "WorldMapBaseSymbol");
+        Patcher.MethodOps symbolVisible = baseSymbol.method("isVisible", "(Lzombie/worldMap/UIWorldMap;)Z");
+        symbolVisible.redirects.add(new Patcher.Site(Opcodes.INVOKESTATIC, "zombie/characters/Faction", "getPlayerFaction",
+                "(Ljava/lang/String;)Lzombie/characters/Faction;", symbolMemo, "getPlayerFaction"));
+        symbolVisible.redirects.add(new Patcher.Site(Opcodes.INVOKESTATIC, "zombie/iso/areas/SafeHouse", "hasSafehouse",
+                "(Ljava/lang/String;)Lzombie/iso/areas/SafeHouse;", symbolMemo, "hasSafehouse"));
+        symbolVisible.expectedHits = 6;   // javap offset 109、118、128 getPlayerFaction；149、158、168 hasSafehouse
+        patches.add(baseSymbol);
+
         // ---- W84 鄰居 chunk 血跡的位置索引（docs/patches.md 2cs）----
         // renderOneLevel 每畫一個 chunk 的一層，對 8 個鄰居各呼叫一次 renderOneLevel_Blood(IsoChunk,IIIII)：鄰居的
         // floorBloodSplatsFade 與 floorBloodSplats 整份逐筆掃過，只留下本 chunk 外擴 1 格內的。IsoChunk 兩個建構子在
@@ -2361,13 +2387,14 @@ public final class PatchConfig {
 
     /**
      * client-fixes-compat：client() 裡不碰 PZ_Optimization 這類替換遊戲 class 的 MOD 所換 class 的幾刀——BaseVehicle（W54、W61、
-     * W62、W65）、VehiclePacket（W63）、VirtualVehicle（W108）。它也換的貼圖三個 class、WorldStreamer、AnimationPlayer（W55）、
+     * W62、W65）、VehiclePacket（W63）、VirtualVehicle（W108）、SymbolsRenderData 與 WorldMapBaseSymbol（W117）。它也換的貼圖三個 class、WorldStreamer、AnimationPlayer（W55）、
      * IsoChunk、RoomDef、FBORenderCutaways（W57、W68）、FBORenderCell（W84，另含 IsoChunk 建構子）與 IsoGridSquare（W116）不裝；W68 要鎖住全部呼叫點，所以 IsoBuilding、DataRoot、MetaGridPacket
      * 也不裝。ClassPatch 直接取自 client(false)，手術與完整版逐位相同。
      */
     public static List<Patcher.ClassPatch> clientCompat() {
         List<String> compat = List.of("zombie/vehicles/BaseVehicle", "zombie/network/packets/vehicle/VehiclePacket",
-                "zombie/vehicles/VirtualVehicle");
+                "zombie/vehicles/VirtualVehicle", "zombie/worldMap/symbols/SymbolsRenderData",
+                "zombie/worldMap/symbols/WorldMapBaseSymbol");
         return client(false).stream().filter(p -> compat.contains(p.internalName)).toList();
     }
 

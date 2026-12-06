@@ -4294,6 +4294,7 @@ public final class SmokeCheck {
         failed += check("PatchInfo 版本指紋已生成且四個常數非空（client）",
                 patchInfoOk(distJava, "client"));
         failed += vehicleChecks(distJava, jar, compat);
+        failed += mapSymbolMemoChecks(distJava, jar);
         if (!compat) {
             failed += metaGridLockChecks(distJava, jar);
             failed += bloodSplatChecks(distJava, jar);
@@ -4923,7 +4924,7 @@ public final class SmokeCheck {
         return failed;
     }
 
-    /** W100／W101 沒有模型名稱的武器類物品（ItemModelRenderer、ModelManager；相容版只含車輛修補，不裝）。 */
+    /** W100／W101 沒有模型名稱的武器類物品（ItemModelRenderer、ModelManager；相容版不裝）。 */
     static int itemModelNullChecks(Path distJava, Path jar) throws Exception {
         int failed = 0;
         String rendererCls = "zombie/core/skinnedmodel/model/ItemModelRenderer";
@@ -5392,6 +5393,99 @@ public final class SmokeCheck {
         failed += check("W84 手術後：IsoChunk 兩個建構子在 PUTFIELD floorBloodSplats／floorBloodSplatsFade 之前各插 wrapQueue／wrapFade，"
                         + "其餘指令不變；IsoChunk 除了 W57、W68、W84 的四個方法都不變", ctorsPatched && chunkOthersSame);
         return failed;
+    }
+
+    /** W117：helper 依賴的原版本體（42.22.2，去 debug 的 methodText SHA-256）；迴圈本體與兩個查詢變了就要重新核對等價依據。 */
+    static final String[][] MAP_SYMBOL_LOCKED = {
+            {"zombie/worldMap/symbols/SymbolsRenderData", "renderMain", "(Lzombie/worldMap/UIWorldMap;Lzombie/worldMap/symbols/WorldMapSymbols;"
+                    + "Lzombie/worldMap/symbols/SymbolsLayoutData;Lzombie/worldMap/styles/WorldMapStyle;)V",
+                    "4051a82512734b73ced78c23fc6976884d1801897399f0b59cb788ff7a11980e"},
+            {"zombie/worldMap/symbols/WorldMapSymbols", "isSymbolVisible",
+                    "(Lzombie/worldMap/UIWorldMap;Lzombie/worldMap/symbols/WorldMapBaseSymbol;)Z",
+                    "db464b133a0bb38150df4819e128ee2f568e33313c0b93e8fdfdac365091623a"},
+            {"zombie/worldMap/symbols/WorldMapBaseSymbol", "isVisible", "(Lzombie/worldMap/UIWorldMap;)Z",
+                    "e816a971075720b70ad0e32cd37350dc4ffb2a6984b96df0e5a97a8310c6e791"},
+            {"zombie/worldMap/symbols/WorldMapBaseSymbol", "isAuthorLocalPlayer", "()Z",
+                    "2acb43a2e4eafb5c72ba16954169c37ceb66c792b8fa321d398bb195525bd221"},
+            {"zombie/worldMap/symbols/WorldMapBaseSymbol", "isOnScreen", "(Lzombie/worldMap/UIWorldMap;)Z",
+                    "be82fa0a1e30093ca998d7d520960386a224514c0fd9e65208cf34c1a991ce01"},
+            {"zombie/worldMap/symbols/WorldMapBaseSymbol", "widthScaled", "(Lzombie/worldMap/UIWorldMap;)F",
+                    "a4e0ce79487629c645524cf87c0d800f440e11e05d1b7cbcf855a527140729fc"},
+            {"zombie/worldMap/symbols/WorldMapBaseSymbol", "heightScaled", "(Lzombie/worldMap/UIWorldMap;)F",
+                    "af005819c35180a46eef2146fafc905e668ea6082fb8ba05e6d388c6406d6ffa"},
+            {"zombie/worldMap/symbols/WorldMapBaseSymbol", "getDisplayScale", "(Lzombie/worldMap/UIWorldMap;)F",
+                    "197d87d2889670b55bf14718108d1dcba3e0aad33349ad300378e297dfefb7c1"},
+            {"zombie/worldMap/symbols/WorldMapTextSymbol", "isVisible", "(Lzombie/worldMap/UIWorldMap;)Z",
+                    "191300e92ec14addbd1aab0466cef2738cf71c5be47e6b0ae629bc68864eeb35"},
+            {"zombie/worldMap/symbols/WorldMapTextSymbol", "widthScaled", "(Lzombie/worldMap/UIWorldMap;)F",
+                    "9cefb91d0b60cf3e49e1695e53ff4db3d5896897a70c1e54f89c6776f65a7433"},
+            {"zombie/worldMap/symbols/WorldMapTextSymbol", "heightScaled", "(Lzombie/worldMap/UIWorldMap;)F",
+                    "0ad9f81155f19340f2516a3c207a79deaa267faf3602a3088551e0a79214edfa"},
+            {"zombie/worldMap/symbols/WorldMapTextSymbol", "getDisplayScale", "(Lzombie/worldMap/UIWorldMap;)F",
+                    "504cfc7e087dd0dae8c317aeaa8f9e854164a570ad647ed2a1e06d2422451854"},
+            {"zombie/worldMap/symbols/WorldMapTextSymbol", "createCopy", "()Lzombie/worldMap/symbols/WorldMapBaseSymbol;",
+                    "0e3af9e8e916ab24c296445ca5622e6e5e8c75fc2cf15a5eb09a402b11ef02d4"},
+            {"zombie/worldMap/symbols/WorldMapTextureSymbol", "createCopy", "()Lzombie/worldMap/symbols/WorldMapBaseSymbol;",
+                    "7025c1221290e988e0abc246f89fa16257ae981d33244c33ef14d018c3392e06"},
+            {"zombie/worldMap/symbols/SymbolsLayoutData", "initMainThread", "(Lzombie/worldMap/symbols/WorldMapBaseSymbol;"
+                    + "Lzombie/worldMap/symbols/WorldMapBaseSymbol;Lzombie/worldMap/symbols/SymbolsLayoutData;Lzombie/worldMap/styles/WorldMapStyle;)V",
+                    "ef88057c127cb59511cbb088817d29a219198302dd8e2739ee5983cd056893ef"},
+            {"zombie/iso/areas/SafeHouse", "hasSafehouse", "(Ljava/lang/String;)Lzombie/iso/areas/SafeHouse;",
+                    "d2dfa9329e71743938da36ff30b71ef6ad4320b5447648d51ad5a455f549a4e2"},
+            {"zombie/characters/Faction", "getPlayerFaction", "(Ljava/lang/String;)Lzombie/characters/Faction;",
+                    "479a6807e2653a02be3238abc9bb990917077e677dd0afd54fd0df5adc19b3c2"},
+    };
+
+    /**
+     * W117 地圖分享標記的查詢記憶（docs/patches.md 2dy；三個變體都裝）：存在理由（原版迴圈恰一個 isSymbolVisible、一個 isOnScreen，
+     * isVisible 內 3＋3 個查詢）、手術後全文（renderMain 頭部 enter、offset 89 改道；isVisible 6 個同形改道；其餘指令、frames 與
+     * 兩個 class 的其他方法不變）、原版本體 SHA 鎖（含負對照）。
+     */
+    static int mapSymbolMemoChecks(Path distJava, Path jar) throws Exception {
+        int failed = 0;
+        String pkg = "zombie/worldMap/symbols/";
+        String memo = "zombie/mdc/MapSymbolMemo";
+        String ui = "Lzombie/worldMap/UIWorldMap;";
+        String renderDesc = MAP_SYMBOL_LOCKED[0][2];
+        String symVisDesc = "(" + ui + "L" + pkg + "WorldMapBaseSymbol;)Z";
+        String factionDesc = "(Ljava/lang/String;)Lzombie/characters/Faction;";
+        String houseDesc = "(Ljava/lang/String;)Lzombie/iso/areas/SafeHouse;";
+        MethodNode vRender = methodFromJar(jar, pkg + "SymbolsRenderData", "renderMain", renderDesc);
+        MethodNode vVisible = methodFromJar(jar, pkg + "WorldMapBaseSymbol", "isVisible", "(" + ui + ")Z");
+        failed += check("W117 存在理由：原版 renderMain 每則標記呼叫 isSymbolVisible、isOnScreen 各 1 次；isVisible 內 getPlayerFaction 3 次、"
+                        + "hasSafehouse 3 次",
+                countExactCalls(vRender, Opcodes.INVOKEVIRTUAL, pkg + "WorldMapSymbols", "isSymbolVisible", symVisDesc) == 1
+                && countExactCalls(vRender, Opcodes.INVOKEVIRTUAL, pkg + "WorldMapBaseSymbol", "isOnScreen", "(" + ui + ")Z") == 1
+                && countExactCalls(vVisible, Opcodes.INVOKESTATIC, "zombie/characters/Faction", "getPlayerFaction", factionDesc) == 3
+                && countExactCalls(vVisible, Opcodes.INVOKESTATIC, "zombie/iso/areas/SafeHouse", "hasSafehouse", houseDesc) == 3);
+
+        String expectedRender = "    ALOAD 0\n    INVOKESTATIC " + memo + ".enter (L" + pkg + "SymbolsRenderData;)V\n"
+                + methodText(vRender).replace("    INVOKEVIRTUAL " + pkg + "WorldMapSymbols.isSymbolVisible " + symVisDesc + "\n",
+                        "    INVOKESTATIC " + memo + ".isSymbolVisible (L" + pkg + "WorldMapSymbols;" + ui + "L" + pkg + "WorldMapBaseSymbol;)Z\n");
+        String expectedVisible = methodText(vVisible)
+                .replace("    INVOKESTATIC zombie/characters/Faction.getPlayerFaction " + factionDesc + "\n",
+                        "    INVOKESTATIC " + memo + ".getPlayerFaction " + factionDesc + "\n")
+                .replace("    INVOKESTATIC zombie/iso/areas/SafeHouse.hasSafehouse " + houseDesc + "\n",
+                        "    INVOKESTATIC " + memo + ".hasSafehouse " + houseDesc + "\n");
+        failed += check("W117 手術後：renderMain 頭部 enter(this)、isSymbolVisible 改道 MapSymbolMemo（isOnScreen 不動），isVisible 的 3 個 "
+                        + "getPlayerFaction、3 個 hasSafehouse 同形改道，其餘指令與 frames 不變；兩個 class 的其他方法不變",
+                methodText(method(distJava, pkg + "SymbolsRenderData", "renderMain", renderDesc)).equals(expectedRender)
+                && methodText(method(distJava, pkg + "WorldMapBaseSymbol", "isVisible", "(" + ui + ")Z")).equals(expectedVisible)
+                && othersSame(distJava, jar, pkg + "SymbolsRenderData", "renderMain" + renderDesc)
+                && othersSame(distJava, jar, pkg + "WorldMapBaseSymbol", "isVisible(" + ui + ")Z"));
+        failed += shaLocks(jar, "W117", MAP_SYMBOL_LOCKED);
+        return failed;
+    }
+
+    /** 修補後的 class 除了 patched 那一個方法（name+desc），其餘方法的文字與 jar 原版相同。 */
+    static boolean othersSame(Path distJava, Path jar, String cls, String patched) throws Exception {
+        return classNodeFromJar(jar, cls).methods.stream().filter(m -> !(m.name + m.desc).equals(patched)).allMatch(m -> {
+            try {
+                return methodText(m).equals(methodText(method(distJava, cls, m.name, m.desc)));
+            } catch (Exception e) {
+                return false;
+            }
+        });
     }
 
     /** 全 jar 對 owner.name desc 的呼叫點清冊（「class.method desc」，每個呼叫點一筆，排序）。 */

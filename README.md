@@ -21,12 +21,12 @@ Both load as a Java agent; the official `projectzomboid.jar` is not modified. Af
 - **Disconnects near player-built buildings.** Two different bugs disconnect you to the main menu when chunks load while someone builds or demolishes nearby. ([W57](docs/patches.en.md#2bu), [W68](docs/patches.en.md#2cd))
 - **Vehicle teleports.** Driving into an area that has not loaded yet can throw the car tens or hundreds of tiles away, or pull the driver back to an old position, sometimes into water. ([W61](docs/patches.en.md#2by), [W62–W63](docs/patches.en.md#2bz))
 - **Vehicle under the floor.** A collision can push the car under the floor, and the screen goes black. ([W65](docs/patches.en.md#2ca))
-- **Frame rate.** Modded vehicles with moving parts (KI5 and others) are re-animated every frame even when parked, and floor blood after a horde is scanned splat by splat. ([W54](docs/patches.en.md#2br), [W55](docs/patches.en.md#2bs), [W84](docs/patches.en.md#2cs))
+- **Frame rate.** Modded vehicles with moving parts (KI5 and others) are re-animated every frame even when parked; floor blood after a horde is scanned splat by splat; and on a server with many map markers shared with factions or safehouses, an open map searches every faction and safehouse on the server for every marker on every frame. ([W54](docs/patches.en.md#2br), [W55](docs/patches.en.md#2bs), [W84](docs/patches.en.md#2cs), [W117](docs/patches.en.md#2dy))
 - **Error flood from an item without a model**, on the ground or in the hand. ([W100](docs/patches.en.md#2dh), [W101](docs/patches.en.md#2di))
 - **Car doors that will not open** (single player): leave a car with the engine running, walk away and come back, and the doors and hood are out of place. ([W108](docs/patches.en.md#2dp))
 - **Errors from tall furniture stacks.** Once one tile holds more than 8 different surface heights (for example, low crates stacked nine high), placing or removing anything there throws an error and items on the floor keep the wrong height. The server patches fix the server side too. ([W116](docs/patches.en.md#2dx))
 
-There are three variants and the installer recommends one: **standard** (32 GB of RAM or more), **low-memory** (the same fixes with vanilla's texture limit) and **compatible** (the vehicle fixes only, for use next to mods that replace game classes, such as PZ_Optimization). Every client patch is in the [patch catalog](docs/catalog.en.md#client-patches-release-package).
+There are three variants and the installer recommends one: **standard** (32 GB of RAM or more), **low-memory** (the same fixes with vanilla's texture limit) and **compatible** (the vehicle and map marker fixes only, for use next to mods that replace game classes, such as PZ_Optimization). Every client patch is in the [patch catalog](docs/catalog.en.md#client-patches-release-package).
 
 ## Client patches: install
 

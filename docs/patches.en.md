@@ -684,7 +684,7 @@ PZ_Optimization (Workshop 3805285544) also replaces `AnimationPlayer`, `ImageDat
 `WorldStreamer`, `IsoChunk`, `RoomDef` and `FBORenderCutaways` (the version subscribed locally on 2026-10-29 also
 replaces `FBORenderCell`; the 42.22.2 build on GitHub, read on 2026-12-06, also has `IsoGridSquare`), and only one copy of a class can load. A third mutually exclusive variant,
 `client-fixes-compat` (`PatchConfig.clientCompat()`; the Patcher/LoadCheck/SmokeCheck mode is `client-compat`),
-carries only the BaseVehicle, VehiclePacket and VirtualVehicle surgery (W54, W61–W63, W65, W108; the XL tree room fix was retired on
+carries only the BaseVehicle, VehiclePacket, VirtualVehicle, SymbolsRenderData and WorldMapBaseSymbol surgery (W54, W61–W63, W65, W108, W117; the XL tree room fix was retired on
 42.22.2, see [§2bl](#2bl)). Its ClassPatches are taken from `client(false)`, so the surgery is byte-identical to the
 full variants. The texture, streaming, W55, W57, W84, W100, W101 and W116 patches are not in it, and because W68 must lock every call
 site, IsoBuilding, DataRoot and MetaGridPacket are left out too. The agent only transforms classes loaded from the
@@ -6467,7 +6467,7 @@ The trigger was one `Base.FISH_DEV_ITEM` on the ground: a developer item left in
 - Holding such an item: `ModelManager.addEquippedModelInstance` passes the null from `getStaticModel()` to `addStatic`, which throws in `ScriptManager.getItemName(null)` (a different path that does not go through `itemHasModel`). W101 ([2di](#2di)) handles it.
 - Attaching it to the body (back, belt): `ModelManager` and `AttachedModelNames` check the name with `StringUtils.isNullOrWhitespace` first, so vanilla does not fail. Live: 0 exceptions in 8 seconds with it on the back.
 - The server does not stop such an item from being dropped: that is a question of where items come from, outside this patch.
-- `client-fixes-compat`: the compatible variant only has the vehicle fixes and does not include W100.
+- `client-fixes-compat`: the compatible variant does not include W100.
 
 **Gates and verification**:
 - Patcher: 2 patch sites in `ItemModelRenderer.itemHasModel`.
@@ -6508,7 +6508,7 @@ ERROR: General > GameWindow.frameStep> Exception thrown
 **Not handled**:
 - A weapon whose name is an empty or blank string: vanilla does not throw (`getItemName("")` returns normally), so it is left to vanilla.
 - Whether your own client also throws every frame when another player holds such an item: not verified live. `ModelManager.update` runs the same code for every character whose hand models are reset, and W101 patches that code, so it does not matter who holds the item.
-- `client-fixes-compat`: the compatible variant only has the vehicle fixes and does not include W101.
+- `client-fixes-compat`: the compatible variant does not include W101.
 
 **Gates and verification**:
 - Patcher: 1 patch site in `ModelManager.addEquippedModelInstance`.
@@ -7144,6 +7144,65 @@ A `kept` line is not necessarily malicious: a client sending stale clothing stat
 **Deployment**: the manifest gains `zombie/mdc/SurfaceOffsetGuard.class`, and `IsoGridSquare.class` changes (95 patched classes, 316 patch sites, 126 helpers). Client package 0.3.10, standard and lowmem.
 
 **Retirement**: re-evaluate when TIS makes the array grow with the object count or changes the approach, or when the SmokeCheck reason to exist or SHA lock turns red. To remove it: remove the `fixPlacedItemRenderOffsets` MethodOps from the server's `dropSquare` (that ClassPatch is still used by W60/W37 and W66), delete the client's `IsoGridSquare` ClassPatch, and delete both helpers, the `build.ps1` helper list entry and [9zzw/10], the `build-client.ps1` test, the LoadCheck signatures and the W116 SmokeCheck section.
+
+---
+
+<a id="2dy"></a>
+## 2dy. Every shared map marker rescans all factions and safehouses on the server (W117, client, default on; client package 0.3.10)
+
+**Symptom** (our server, 2026-12-06 18:55, client JFR with the world map open): `SymbolsRenderData.renderMain` took 35% of the main thread, of which `WorldMapBaseSymbol.isVisible` was 33.6%, `SafeHouse.hasSafehouse` 25.2% and `Faction.getPlayerFaction` 2.1%; 222 FPS with the map open and 243 with it closed. The server had 644 shared markers from 39 authors; 591 of them are not shared with everyone, so each frame checks a faction or safehouse for them. There were 595 safehouses and 175 factions. MiniMap 0.61.1 can only choose whether the minimap draws markers; the world map needs a Java fix.
+
+**Root cause** (javap against the 42.22.2 jar `3c4a7c5f`):
+- Each time the minimap or world map draws, `renderMain` calls `WorldMapSymbols.isSymbolVisible` for every marker (offset 89): only when the width and height are both at least 10 does it go on to `WorldMapBaseSymbol.isVisible`, and only then to `isOnScreen` (offset 101).
+- For a marker shared with a faction, `isVisible` calls `Faction.getPlayerFaction` 3 times (twice for the local player, once for the author); for one shared with a safehouse it calls `SafeHouse.hasSafehouse` 3 times. Both methods scan every faction (including member lists) or every safehouse (`players.contains`) from the start on each call.
+- The only names are the local player and a few dozen authors, and the answers do not change during one `renderMain`, yet they are computed again thousands of times.
+
+**Surgery**: helper `zombie/mdc/MapSymbolMemo` (public API only).
+- `SymbolsRenderData.renderMain`: `aload_0; invokestatic MapSymbolMemo.enter` at the method head (starts a new generation); the `isSymbolVisible` call at offset 89 is redirected with the same stack shape to `MapSymbolMemo.isSymbolVisible(WorldMapSymbols, UIWorldMap, WorldMapBaseSymbol)`. The helper copies vanilla's size check (the `< 10.0F` form is kept word for word, so a NaN width passes as in vanilla) and then calls vanilla `isVisible` inside a try/finally scope. `expectedHits` 2.
+- `WorldMapBaseSymbol.isVisible`: the 3 `getPlayerFaction` and 3 `hasSafehouse` calls (offsets 109, 118, 128, 149, 158, 168) are redirected with the same stack shape to the helper methods of the same names. `expectedHits` 6.
+- Inside the scope, on the first thread that called `enter`, and for a non-null name, the first lookup of a name in a generation runs vanilla and stores the result (if vanilla throws, the exception propagates and nothing is stored); later lookups return the stored value. Everything else (`hitTest` outside the scope, Lua, other threads) runs vanilla.
+- `isOnScreen` at offset 101 is untouched, so the call order is the same as vanilla. No method-tail hook is used: it would not run when an exception escapes, and the memo would leak outside the loop.
+
+**Why it matches vanilla**: both lookups only read the faction and safehouse lists, so the answer depends only on the name and the current contents of those two lists. The memo lives for one `renderMain` (the method head starts a new generation). Between storing and reading, only the loop body runs (size, visibility and on-screen checks, `createCopy`, `initMainThread`), and none of it changes the two lists; network packets and Lua change them, at other times. So within one loop the stored answer equals a fresh lookup, down to the same object. SmokeCheck pins the loop body and the methods it calls with SHA locks; when one turns red after a game update, this premise has to be checked again.
+
+**Runtime check**: one hit in 1024 runs the vanilla lookup again and compares with `==`; on a mismatch it logs one line to the console (without names) and runs vanilla for the rest of the session.
+
+**Kill switch**: `-Dmdc.mapSymbolMemo=off` (or `0`) runs vanilla everywhere and needs a restart; `verify` repeats the lookup on every hit and returns vanilla's value. The first call logs `[MinidoracatJavaPatch][MapSymbolMemo] active mode=on sampleEvery=1024` to console.txt, then at most one counter line every 5 minutes (`renders`, `hits`, `scans`, `sampled`, `mismatches`, `foreignThread`, `disabled`).
+
+**Measurements** (9950X3D, 2026-12-06, MiniMap's `overlay-cost-mp` scenario):
+- Setup: 2 clients; teammate B shares 1,200 or 644 markers with the faction and safehouse; 596 safehouse blocks with 6.66 members each on average, and 175 factions with 2.09 members each, the same scale as our server on 12-04. MiniMap's minimap gate for shared markers is off, which matches 0.61.1 and earlier.
+- The numbers are the average draw time per frame of the minimap or world map itself (`kids_mean`), 20 seconds per phase. "No shared markers" is the lower bound from the on run with RemoteSymbols turned off.
+- Vanilla = JavaPatch 0.3.1 core + profiler (without this patch); on and off = 0.3.10 core + profiler + standard, with `-Dmdc.mapSymbolMemo=off` added for off.
+
+| Case | Vanilla | off | on | No shared markers |
+|---|---|---|---|---|
+| In a safehouse, minimap, 1,200 markers | 26.1 / 26.4 / 32.6 ms | 41.4 / 32.6 / 32.6 ms | 2.10 ms | 1.67 ms |
+| In a safehouse, world map, 1,200 markers | 25.8 / 25.1 / 31.4 ms | 32.0 / 33.2 / 31.6 ms | 0.62 ms | 0.32 ms |
+| In a safehouse, minimap, 644 markers | 15.3 ms | 17.6 ms | 1.86 ms | — |
+| In a safehouse, world map, 644 markers | 14.0 ms | 16.2 ms | 0.49 ms | — |
+| Not in a safehouse, minimap, 1,200 markers | 12.1 ms | 13.7 ms | 1.96 ms | 1.68 ms |
+| Not in a safehouse, world map, 1,200 markers | 11.0 ms | 12.2 ms | 0.62 ms | 0.34 ms |
+| Not in a safehouse, minimap, 644 markers | 7.3 ms | 7.9 ms | 1.71 ms | — |
+| Not in a safehouse, world map, 644 markers | 6.0 ms | 6.6 ms | 0.45 ms | — |
+
+- With on, the minimap takes 0.3–0.4 ms more than with no shared markers, and the world map 0.3 ms more. With the world map open and 1,200 markers, vanilla ran at 14–17 FPS and off at 13–14 FPS; on ran at 244 FPS, the same as with no shared markers.
+- The two on runs and one verify run (1,200 markers, every hit looked up again) logged no mismatch line, and every run ended `RESULT PASS`.
+- off runs the vanilla lookups with one extra call layer. Vanilla itself shows two states, 26 and 32.6 ms (the MiniMap handoff measured 33.60 ms under the same setup); the three off runs gave 32.6 and 41.4 ms, and when the player is not in a safehouse off took 8–13% longer than vanilla (one run each). Our guess is that the JIT compiles different code: the 32.6 ms state shows up on both sides, and the bare-JVM timing has off equal to vanilla. off is the switch back to vanilla when something goes wrong, so this gap is not addressed.
+
+**Not handled**:
+- Off-screen markers still check visibility before the on-screen test, as in vanilla. Testing on-screen first (size → `isOnScreen` → `isVisible`) would save a little more, but with on the minimap takes only 0.3–0.4 ms more than with no shared markers at all (including the per-marker checks and drawing the on-screen markers), so there is little left to gain and it is not done.
+- `hitTest` and Lua's `isVisible` run vanilla, with no memo.
+- PZ_Optimization: on 2026-12-06 we checked its latest release `b42.22.2-20261128-1554-52286a9f` (`pzopt-3d39148846-classes.zip`, SHA-256 `78127e32…`; its `build-info.properties` records the same game jar, `3c4a7c5f`). `pzopt/overrides/zombie/worldMap/` replaces only `WorldMapVisited` and `streets`, not these two classes, and it does not replace `Faction` or `SafeHouse`, so the compatible variant carries this patch too.
+
+**Guards and verification**:
+- Patcher: 2 sites in `renderMain`, 6 in `isVisible` (one copy per variant).
+- SmokeCheck (standard, lowmem, compat): reason to exist (vanilla `renderMain` has exactly 1 `isSymbolVisible` and 1 `isOnScreen`; `isVisible` has 3 `getPlayerFaction` and 3 `hasSafehouse`); the patched text equals vanilla with the expected replacements, and the other methods of both classes are unchanged; 17 SHA locks on vanilla bodies, each with a negative control: `renderMain`, `isSymbolVisible`, both `isVisible`, `isAuthorLocalPlayer`, `isOnScreen`, `widthScaled`/`heightScaled`/`getDisplayScale` of Base and Text, both `createCopy`, the 4-argument `initMainThread`, `hasSafehouse` and `getPlayerFaction`.
+- LoadCheck: the helper's four signatures.
+- `MapSymbolMemoBehaviorTest` (`build-client.ps1`: once on the vanilla jar, then on, verify and off for each of the three variants): real `UIWorldMap`, `WorldMapRenderer`, `SymbolsRenderData` and markers, with the UI and fonts allocated through Unsafe. The main scenario has 15 frames: two maps drawn in turn (the minimap draws no text), `RemoteSymbols` off, someone leaving a safehouse or joining a faction between frames, the safehouse list reversed, the faction list replaced, a null `username`, a null author, a faction with a null owner making `renderMain` throw an NPE, `IllegalStateException` when not a client, and a second thread drawing the same markers; after each frame every marker's `isVisible` and `hitTest` are checked the vanilla way. The `mapsym-digest` (markers drawn and their layout, exceptions, results outside the loop and scan counts) is identical in all four modes, and the helper does not stay inside the loop scope after an exception. With 300 markers from one author, vanilla, off and verify scan the safehouse list 900 times and on 3 times (once for the local player, once for the author, plus one sample). Negative control: adding the author to a safehouse while the loop runs (which the real game does not do) is seen from the second marker on in vanilla, verify and off, while on keeps the first answer for the whole frame (0/1200 markers drawn), so `mapsym-mut` differs from vanilla; the sample on the next frame finds the mismatch and disables the memo, and on the frame after that all four modes match. The same test times our server's scale (595 safehouses, 175 factions, 644 markers, 39 authors): about 8.7–9.0 ms per vanilla `renderMain` and 0.36–0.39 ms with on (a bare local JVM; printed, not asserted; the test puts the local player in the 401st safehouse and the 101st faction, a heavy setting that does not stand for the real per-frame cost).
+
+**Deployment**: client package 0.3.10, standard, lowmem and compat.
+
+**Retirement**: remove it when TIS caches or indexes these two lookups; when a SHA lock turns red, check the premise again first. To remove it: delete the two ClassPatches in `client()` and the two entries in the `clientCompat()` list, the helper, the compat helper entry and the test in `build-client.ps1`, the LoadCheck signatures and the W117 SmokeCheck section.
 
 ---
 

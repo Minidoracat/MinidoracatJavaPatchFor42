@@ -415,7 +415,7 @@ delegate fatal 均不進 sink/sink nonfatal 不改結果/sink fatal precedence),
 
 **主選單 [5] 調整遊戲記憶體上限（0.3.7 起）**：使用者要求在選單直接看到目前上限與建議值，並能改成建議值、自訂值或恢復預設，安裝時的自動詢問保留。兩個平台主選單的 `[5]` 括號裡顯示目前上限與建議值（認不得時寫「無法判斷」），子選單是 `[1]` 建議值（沒有建議值時不列）、`[2]` 自訂、`[3]` 恢復預設 3072 MB、`[0]` 返回。只改 `-Xmx` 那一條：Windows 用 `New-LauncherBytes -KeepOurs`（自家參數原樣原位，不像安裝時收成一條放最前），Mac 用 `InfoPlist.replace` 就地換值；不需要安裝包或安裝紀錄，沒裝修補也能改，也不建立 `.mdc-patches`。寫入是單檔替換、不經交易：交易一定會寫 state.json（`-NewState $null` 就是刪掉它）。Mac 是原子改名；Windows 的 `ReplaceFile` 失敗時原檔可能已被移走（錯誤 1176／1177），`Publish-File` 重試時會把暫存檔搬上去，[5] 寫入失敗時也會先看 json 還在不在，不在就叫玩家用 Steam 驗證，不說「沒有變更任何檔案」。順序照安裝：拿遊戲目錄鎖、確認遊戲沒在跑、復原未完成交易（journal 記著 json 的前後 SHA，不先復原就改會讓它永遠復原不了），才讀啟動設定。只要求啟動設定可編輯且認得那條 `-Xmx`；classpath 不符（含 PZ_Optimization AOT 快取）與 Mac 的 `plistGate`（WorkingDirectory、JVMClassPath、多餘 jar）是 agent 的前提，不擋調記憶體。自訂值是 MB 整數（只認半形數字）、至少 3072、偵測得到實體記憶體時不得超過它，超過一半時警告但照做（一半是經驗值，沒實測）；三條路都過同一個 `-Xms`／`InitialHeapSize`／`MinHeapSize` 檢查（`Get-MemoryBlocker`／`memoryBlocker`，和 `-MemoryMb` 共用），所以 `-Xms` 大於 3072 時恢復預設以 code 7 拒絕、不動 `-Xms`。恢復預設寫常數 3072，不是安裝前的值（state 不記原值）。目標等於目前值時不寫（`-Xmx3g` 選恢復預設也保留原字面）。Windows 偵測到 PZ_Optimization（AOT 快取或頂層 `-Dpzopt.*`）時多印一行警告：它在遊戲啟動時會自己改寫 json 的 `-Xmx`（2026-10-20 log：`gcHeap=auto … -> 4096 MB … (launcher JSON updated)`）。沒有加 CLI 動作，非互動仍只有 `install -MemoryMb`／`--memory-mb`。測試：`Run-InstallerTests.ps1` 87–93、`MacInstallerTest` 的「主選單 [5]」段（含寫入中斷 code 12、持鎖 code 4、WorkingDirectory 不符仍可改）。
 
-**和其他替換遊戲 class 的 MOD 並存（client 包 0.2.10 起；0.3.0 改為 agent）**：PZ_Optimization（Workshop 3805285544）也替換 `AnimationPlayer`、`ImageData`、`TextureID`、`TextureIDAssetManager`、`WorldStreamer`、`IsoChunk`、`RoomDef`、`FBORenderCutaways`（2026-10-29 本機訂閱的版本另換 `FBORenderCell`；2026-12-06 讀 GitHub 上的 42.22.2 版另有 `IsoGridSquare`），同一個 class 只能載入一份。第三個互斥變體 `client-fixes-compat`（`PatchConfig.clientCompat()`，Patcher／LoadCheck／SmokeCheck 的 mode 是 `client-compat`）只含 BaseVehicle、VehiclePacket、VirtualVehicle 三個 class 的手術（W54、W61–W63、W65、W108；自建房間 XL 樹已在 42.22.2 退役，見 [§2bl](#2bl)），ClassPatch 直接取自 `client(false)`，手術與完整版逐位相同；貼圖、串流、W55、W57、W84、W100、W101、W116 不在內，W68 要鎖住全部呼叫點，所以 IsoBuilding、DataRoot、MetaGridPacket 也不裝。agent 只換從官方 jar 載入的 class：遊戲資料夾裡別人的 class 家族檔案（`X.class` 或 `X$*.class`）蓋掉本包要修補的 class 時，那個 class 的手術不會生效，安裝器以 code 7 拒絕；完整版衝突、相容版不衝突時，互動選單建議相容版，code 7 訊息也指向它，並要求玩家不要只刪列出的檔案。[issue #1](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/1) 的玩家只刪了外層 class，留下的 PZ_Optimization `AnimationPlayer$L_*` 把暫存欄位改成每個實例一份，原版與本包的 `AnimationPlayer` 仍用 `getstatic` 讀，第一次更新角色動畫就丟 `IncompatibleClassChangeError`，主執行緒結束、遊戲直接關閉。其他落在官方 jar package 裡的外來 loose class 只警告：42.22 起它們本身就會 `SecurityException`（Zulu 25 實測）。`ProjectZomboid64.json` 的 classpath 只准 `.` 排在 `projectzomboid.jar` 前面：PZ_Optimization 的 AOT 快取（預設開）把 classpath 換成 `pzopt/aot/pzopt.jar` 並把 loose class 打包進去，安裝會拒絕並說明怎麼關；卸載只要 `vmArgs` 可編輯就照常拿掉自己那一條。`MdcPatchRuntime` 只認 state `schemaVersion` 2：agent jar 路徑與 SHA、helper 所在的 jar、已安裝模組集合要和 `MdcAgent.status()` 回報的 `modules=` 相同，任一不符就 `compatible=false`。
+**和其他替換遊戲 class 的 MOD 並存（client 包 0.2.10 起；0.3.0 改為 agent）**：PZ_Optimization（Workshop 3805285544）也替換 `AnimationPlayer`、`ImageData`、`TextureID`、`TextureIDAssetManager`、`WorldStreamer`、`IsoChunk`、`RoomDef`、`FBORenderCutaways`（2026-10-29 本機訂閱的版本另換 `FBORenderCell`；2026-12-06 讀 GitHub 上的 42.22.2 版另有 `IsoGridSquare`），同一個 class 只能載入一份。第三個互斥變體 `client-fixes-compat`（`PatchConfig.clientCompat()`，Patcher／LoadCheck／SmokeCheck 的 mode 是 `client-compat`）只含 BaseVehicle、VehiclePacket、VirtualVehicle、SymbolsRenderData、WorldMapBaseSymbol 五個 class 的手術（W54、W61–W63、W65、W108、W117；自建房間 XL 樹已在 42.22.2 退役，見 [§2bl](#2bl)），ClassPatch 直接取自 `client(false)`，手術與完整版逐位相同；貼圖、串流、W55、W57、W84、W100、W101、W116 不在內，W68 要鎖住全部呼叫點，所以 IsoBuilding、DataRoot、MetaGridPacket 也不裝。agent 只換從官方 jar 載入的 class：遊戲資料夾裡別人的 class 家族檔案（`X.class` 或 `X$*.class`）蓋掉本包要修補的 class 時，那個 class 的手術不會生效，安裝器以 code 7 拒絕；完整版衝突、相容版不衝突時，互動選單建議相容版，code 7 訊息也指向它，並要求玩家不要只刪列出的檔案。[issue #1](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/1) 的玩家只刪了外層 class，留下的 PZ_Optimization `AnimationPlayer$L_*` 把暫存欄位改成每個實例一份，原版與本包的 `AnimationPlayer` 仍用 `getstatic` 讀，第一次更新角色動畫就丟 `IncompatibleClassChangeError`，主執行緒結束、遊戲直接關閉。其他落在官方 jar package 裡的外來 loose class 只警告：42.22 起它們本身就會 `SecurityException`（Zulu 25 實測）。`ProjectZomboid64.json` 的 classpath 只准 `.` 排在 `projectzomboid.jar` 前面：PZ_Optimization 的 AOT 快取（預設開）把 classpath 換成 `pzopt/aot/pzopt.jar` 並把 loose class 打包進去，安裝會拒絕並說明怎麼關；卸載只要 `vmArgs` 可編輯就照常拿掉自己那一條。`MdcPatchRuntime` 只認 state `schemaVersion` 2：agent jar 路徑與 SHA、helper 所在的 jar、已安裝模組集合要和 `MdcAgent.status()` 回報的 `modules=` 相同，任一不符就 `compatible=false`。
 
 **PZ_Optimization 的 agent 形態（client 包 0.3.8 起）**：42.22 起 PZ_Optimization 改成 Java agent（`-javaagent:pzopt/agent/pzopt-agent.jar`，換掉 `pzopt/overrides/` 底下的 class，不再放 loose class），它的安裝器同樣把自己排在 `vmArgs` 最前面，兩邊都得支援兩種順序。安裝器（Windows `Get-PzoptOverlaps`、Mac `pzoptOverrides()`）在 `pzopt/agent/pzopt-agent.jar` 存在時，把 `pzopt/overrides/` 裡外層名稱落在要裝的模組 `patchedClasses` 的 class 當成衝突（code 7，選單與 quick 改推相容版，profiler 也會撞到 `LuaCaller`）；agent jar 不在（卸載殘留）就不算；status 對已裝的模組做同一個比對，重疊就警告。不看 `-Dpzopt.*`：那是記憶體標記，舊形態也有。在 Java 載入層實測（遊戲 JRE、PZ_Optimization revision 3d39148846、42.22.2 jar）：相容版兩種順序兩邊都啟用；標準版排第一時本包 ARMED，但 PZ_Optimization 也換的 10 個 class 都印 `NOT APPLIED`（`mismatched=10`，其中 `FBORenderCell`、`FBORenderCutaways` 在它的 premain 就載入），W68 只剩半套（`IsoChunk.getRoom` 不經 `MetaGridLock`），所以安裝器擋這個組合；PZ_Optimization 排第一時本包 `DISARMED`（`FBORenderCutaways` 已被載入）。0.3.7 不論變體，排在前面都讓 PZ_Optimization 整個以原版執行，見上面「和別的 Java agent 並存」。
 
@@ -5651,7 +5651,7 @@ ERROR: General > FBORenderCell.renderInternal> Exception thrown
 - 把這種物品拿在手上：`ModelManager.addEquippedModelInstance` 把 `getStaticModel()` 的 null 交給 `addStatic`，在 `ScriptManager.getItemName(null)` 就 NPE（另一條路徑，不經過 `itemHasModel`）。由 W101（[2di](#2di)）處理。
 - 掛在身上（背上、腰上）：`ModelManager` 與 `AttachedModelNames` 先用 `StringUtils.isNullOrWhitespace` 檢查名稱，原版就不會出錯。實機：掛在背上 8 秒 0 筆。
 - 伺服器端不擋這種物品落地：屬於物品來源的管控，不在這一刀。
-- `client-fixes-compat`：相容版只含車輛修補，不含 W100。
+- `client-fixes-compat`：相容版不含 W100。
 
 **守門與驗證**：
 - Patcher：`ItemModelRenderer.itemHasModel` 2 個命中點。
@@ -5692,7 +5692,7 @@ ERROR: General > GameWindow.frameStep> Exception thrown
 **不處理**：
 - 名稱是空字串或空白的武器：原版不會 NPE（`getItemName("")` 正常回傳），照原版。
 - 別的玩家拿著這種物品時，自己的客戶端會不會也每幀丟例外：沒有實機驗證。`ModelManager.update` 對每個要重設手持模型的角色都走同一段，W101 改的是那一段，所以不分是誰拿著。
-- `client-fixes-compat`：相容版只含車輛修補，不含 W101。
+- `client-fixes-compat`：相容版不含 W101。
 
 **守門與驗證**：
 - Patcher：`ModelManager.addEquippedModelInstance` 1 個命中點。
@@ -6328,6 +6328,65 @@ console（`kept`／`logged`、`anomaly` 合計每 10 秒最多 20 行，超過�
 **部署**：manifest 新增 `zombie/mdc/SurfaceOffsetGuard.class`，`IsoGridSquare.class` 換新（95 個 patched class、316 個命中點、126 個 helper）。client 包 0.3.10 的 standard、lowmem。
 
 **退場**：官方讓陣列跟著物件數長大或改掉這個寫法，SmokeCheck 的存在理由或 SHA 鎖轉紅時重估。撤刀：從伺服器 `dropSquare` 移除 `fixPlacedItemRenderOffsets` 的 MethodOps（這個 ClassPatch 仍由 W60／W37、W66 使用），刪 client 的 `IsoGridSquare` ClassPatch；兩份 helper、`build.ps1` 的 helper 清單與 [9zzw/10]、`build-client.ps1` 的測試、LoadCheck 簽名與 SmokeCheck 的 W116 段一起刪。
+
+---
+
+<a id="2dy"></a>
+## 2dy. 地圖分享標記每一則都重掃全服的陣營與安全屋（W117，client，預設 on；client 包 0.3.10）
+
+**症狀**（正式服 2026-12-06 18:55，世界地圖開著時錄 client JFR）：`SymbolsRenderData.renderMain` 佔主執行緒 35%，其中 `WorldMapBaseSymbol.isVisible` 33.6%、`SafeHouse.hasSafehouse` 25.2%、`Faction.getPlayerFaction` 2.1%；開著地圖 222 FPS、關著 243 FPS。伺服器當時有 644 則分享標記、39 位作者，其中 591 則不是分享給所有人、每幀都要查陣營或安全屋；安全屋 595 間、陣營 175 個。MiniMap 0.61.1 只能決定小地圖要不要畫標記，世界地圖這一段要在 Java 修。
+
+**根因**（javap 對 42.22.2 jar `3c4a7c5f`）：
+- `renderMain` 每畫一次小地圖或世界地圖，就對每則標記呼叫 `WorldMapSymbols.isSymbolVisible`（offset 89）：寬高都不小於 10 才接 `WorldMapBaseSymbol.isVisible`，之後才是 `isOnScreen`（offset 101）。
+- 分享給陣營的標記，`isVisible` 呼叫 `Faction.getPlayerFaction` 3 次（自己 2 次、作者 1 次）；分享給安全屋的呼叫 `SafeHouse.hasSafehouse` 3 次。兩個方法每次都從頭線性掃全部陣營（含成員清單）或全部安全屋（`players.contains`）。
+- 名字只有自己和幾十位作者，同一次 `renderMain` 裡答案都一樣，卻被重算上千次。
+
+**手術**：helper `zombie/mdc/MapSymbolMemo`（只用 public API）。
+- `SymbolsRenderData.renderMain`：方法頭 `aload_0; invokestatic MapSymbolMemo.enter`（換世代）；offset 89 的 `isSymbolVisible` 同形改道成 `MapSymbolMemo.isSymbolVisible(WorldMapSymbols, UIWorldMap, WorldMapBaseSymbol)`。helper 先照抄原版的尺寸門檻（`< 10.0F` 的寫法逐字照抄，寬是 NaN 時和原版一樣放行），再在 try/finally 範圍內呼叫原版 `isVisible`。`expectedHits` 2。
+- `WorldMapBaseSymbol.isVisible`：3 個 `getPlayerFaction`、3 個 `hasSafehouse`（offset 109、118、128、149、158、168）同形改道成 helper 的同名方法。`expectedHits` 6。
+- 兩個查詢在範圍內、第一個呼叫 `enter` 的執行緒、名字不是 null 時，同一世代第一次查某個名字照原版算並記下（原版丟例外就照丟、不記），之後回記下的值；其他情況（範圍外的 `hitTest`、Lua、別的執行緒）全部照原版。
+- offset 101 的 `isOnScreen` 不動，呼叫順序和原版相同。不用方法尾的 hook：例外飛出時它不會跑，記憶會漏到迴圈外。
+
+**為什麼和原版相同**：兩個查詢只讀陣營與安全屋清單，答案只取決於名字和兩份清單當下的內容。記憶的壽命是一次 `renderMain`（方法頭換世代），記下到讀出之間只跑迴圈本體（尺寸、可見與畫面內判斷、`createCopy`、`initMainThread`），這些都不改那兩份清單；改清單的是網路封包與 Lua，跑在別的時間點。所以同一次迴圈裡同名查詢的結果和每次重查相同，回傳的是同一個物件。SmokeCheck 用 SHA 鎖住迴圈本體與這些被呼叫的方法，改版轉紅就要重新核對這個前提。
+
+**執行時比對**：每 1024 次命中抽 1 次照原版重查，用 `==` 比對；不同就在 console 記一行（不寫名字），本次啟動之後全部照原版。
+
+**kill switch**：`-Dmdc.mapSymbolMemo=off`（或 `0`）全部照原版，需重啟；`verify` 每次命中都重查、回原版的值。第一次呼叫時在 console.txt 記一行 `[MinidoracatJavaPatch][MapSymbolMemo] active mode=on sampleEvery=1024`，之後最多每 5 分鐘一行計數（`renders`、`hits`、`scans`、`sampled`、`mismatches`、`foreignThread`、`disabled`）。
+
+**量測**（9950X3D，2026-12-06，MiniMap 的 `overlay-cost-mp` 情境）：
+- 條件：2 個客戶端；隊友 B 分享給陣營＋安全屋的標記 1,200 或 644 則；安全屋 596 塊、每塊平均 6.66 人，陣營 175 個、每個平均 2.09 人，同正式服 12-04 的規模。MiniMap 的小地圖分享標記閘門關著，等於 0.61.1 以前。
+- 數字是小地圖或世界地圖本體每幀的平均繪製時間（`kids_mean`），每段 20 秒。「不畫分享標記」是 on 那一輪關掉 RemoteSymbols 的下限。
+- 原版＝JavaPatch 0.3.1 的 core＋profiler（不含這一刀）；on、off＝0.3.10 的 core＋profiler＋standard，off 另加 `-Dmdc.mapSymbolMemo=off`。
+
+| 條件 | 原版 | off | on | 不畫分享標記 |
+|---|---|---|---|---|
+| 自己在安全屋，小地圖，1,200 則 | 26.1／26.4／32.6 ms | 41.4／32.6／32.6 ms | 2.10 ms | 1.67 ms |
+| 自己在安全屋，世界地圖，1,200 則 | 25.8／25.1／31.4 ms | 32.0／33.2／31.6 ms | 0.62 ms | 0.32 ms |
+| 自己在安全屋，小地圖，644 則 | 15.3 ms | 17.6 ms | 1.86 ms | — |
+| 自己在安全屋，世界地圖，644 則 | 14.0 ms | 16.2 ms | 0.49 ms | — |
+| 自己不在安全屋，小地圖，1,200 則 | 12.1 ms | 13.7 ms | 1.96 ms | 1.68 ms |
+| 自己不在安全屋，世界地圖，1,200 則 | 11.0 ms | 12.2 ms | 0.62 ms | 0.34 ms |
+| 自己不在安全屋，小地圖，644 則 | 7.3 ms | 7.9 ms | 1.71 ms | — |
+| 自己不在安全屋，世界地圖，644 則 | 6.0 ms | 6.6 ms | 0.45 ms | — |
+
+- on 的小地圖比不畫分享標記多 0.3–0.4 ms，世界地圖多 0.3 ms。世界地圖開著、1,200 則時，原版 14–17 FPS、off 13–14 FPS，on 244 FPS，和不畫分享標記相同。
+- on 兩輪與 verify 一輪（1,200 則，每次命中都重查）的 console 都沒有 mismatch 行，各輪 `RESULT PASS`。
+- off 照原版查，只多一層呼叫。原版本身就有 26 與 32.6 ms 兩種狀態（MiniMap 交接時同條件量到 33.60 ms），off 三輪落在 32.6 與 41.4 ms；自己不在安全屋的各段，off 比原版多 8–13%（各一輪）。推測是 JIT 編出的程式不同：32.6 ms 的狀態兩邊都出現，本機裸 JVM 的計時 off 也和原版相同。off 是出問題時回原版的開關，這個差距不處理。
+
+**不處理**：
+- 畫面外的標記仍照原版先查一次可見才判斷在不在畫面內。改成先判畫面內（尺寸 → `isOnScreen` → `isVisible`）也省得到，但 on 之後小地圖只比完全不畫分享標記多 0.3–0.4 ms（含逐則判斷與畫出畫面內的標記），再省的空間有限，不做。
+- `hitTest`、Lua 的 `isVisible` 照原版，不快取。
+- PZ_Optimization：2026-12-06 核對它最新的 release `b42.22.2-20261128-1554-52286a9f`（`pzopt-3d39148846-classes.zip`，SHA-256 `78127e32…`，`build-info.properties` 記的遊戲 jar 同為 `3c4a7c5f`）：`pzopt/overrides/zombie/worldMap/` 只換 `WorldMapVisited` 與 `streets`，不換這兩個 class，也不換 `Faction`、`SafeHouse`，所以相容版也裝。
+
+**守門與驗證**：
+- Patcher：`renderMain` 2 個命中點、`isVisible` 6 個（三個變體各一份）。
+- SmokeCheck（standard、lowmem、compat）：存在理由（原版 `renderMain` 恰 1 個 `isSymbolVisible`、1 個 `isOnScreen`；`isVisible` 內 `getPlayerFaction`、`hasSafehouse` 各 3 個）；手術後的文字等於原版做預期的替換，兩個 class 其餘方法不變；17 個原版本體 SHA 鎖，各配負對照：`renderMain`、`isSymbolVisible`、兩個 `isVisible`、`isAuthorLocalPlayer`、`isOnScreen`、Base 與 Text 的 `widthScaled`／`heightScaled`／`getDisplayScale`、兩個 `createCopy`、4 個參數的 `initMainThread`、`hasSafehouse`、`getPlayerFaction`。
+- LoadCheck：helper 四個簽名。
+- `MapSymbolMemoBehaviorTest`（`build-client.ps1`：jar 原版跑一次，三個變體各跑 on、verify、off）：真的 `UIWorldMap`、`WorldMapRenderer`、`SymbolsRenderData` 與標記，UI 與字型用 Unsafe 配置。主情境 15 幀：兩個地圖交錯（小地圖不畫文字）、`RemoteSymbols` 關掉、幀與幀之間有人離開安全屋或加入陣營、安全屋清單反轉、陣營清單換物件、`username` 是 null、作者是 null、陣營 owner 是 null 讓 `renderMain` 丟 NPE、非 client 時丟 `IllegalStateException`、另一條執行緒畫同一份標記；每幀之後照原版查每則 `isVisible` 與 `hitTest`。四種模式的 `mapsym-digest`（畫出的標記與版面、例外、迴圈外的結果與掃描次數）逐位相同，例外之後 helper 不留在迴圈範圍內。同一位作者 300 則標記：原版、off、verify 掃安全屋清單 900 次，on 3 次（自己與作者各 1 次，加 1 次抽樣）。負對照：迴圈進行中把作者加進安全屋（真遊戲不會發生），原版、verify、off 從第 2 則起看得到，on 整幀沿用第一次查到的答案（0／1200 則畫出），`mapsym-mut` 和原版不同；下一幀的抽樣發現不一致並停用，再下一幀四種模式相同。同一個測試以正式服規模（安全屋 595、陣營 175、標記 644、作者 39）計時：每次 `renderMain` 原版約 8.7–9.0 ms、on 約 0.36–0.39 ms（本機裸 JVM，只印不判；測試把自己放在第 401 間安全屋、第 101 個陣營，是偏重的設定，不代表實機每幀成本）。
+
+**部署**：client 包 0.3.10 的 standard、lowmem、compat。
+
+**退場**：官方把這兩個查詢改成快取或索引時撤刀；SHA 鎖轉紅時先重核等價前提。撤刀：刪 `client()` 的兩個 ClassPatch 與 `clientCompat()` 清單的兩項、helper、`build-client.ps1` 的 compat helper 與測試、LoadCheck 的簽名與 SmokeCheck 的 W117 段。
 
 ---
 

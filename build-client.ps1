@@ -94,10 +94,10 @@ $recipes = @(
     @{ id='client-fixes-standard'; mode='client'; name='客戶端修復・標準版（記憶體 32GB 以上）'; nameEn='Client fixes - standard (32 GB RAM or more)'; version="v3.11($sourceRef)"; requires=@('core'); group='client-fixes' },
     @{ id='client-fixes-lowmem'; mode='client-lowmem'; name='客戶端修復・省記憶體版（記憶體 32GB 以下）'; nameEn='Client fixes - low memory (less than 32 GB RAM)'; version="v3.11-lowmem($sourceRef)"; requires=@('core'); group='client-fixes' },
     # 相容版：只裝 PZ_Optimization 這類 MOD 不替換的 class（PatchConfig.clientCompat），helper 只帶這幾刀用到的
-    @{ id='client-fixes-compat'; mode='client-compat'; name='客戶端修復・相容版（只含車輛修補）'; nameEn='Client fixes - compatible (vehicle fixes only)'; version="v3.11-compat($sourceRef)"; requires=@('core'); group='client-fixes';
+    @{ id='client-fixes-compat'; mode='client-compat'; name='客戶端修復・相容版（只含車輛與地圖標記修補）'; nameEn='Client fixes - compatible (vehicle and map marker fixes only)'; version="v3.11-compat($sourceRef)"; requires=@('core'); group='client-fixes';
        helpers=@('zombie/mdc/PatchInfo.class', 'zombie/mdc/VehicleAnimGate.class', 'zombie/mdc/VehicleAnimGate$PoseState.class',
                  'zombie/mdc/VehicleClampGuard.class', 'zombie/mdc/VehicleOrphanGuard.class', 'zombie/vehicles/MdcVehicleSinkGuard.class',
-                 'zombie/mdc/VehicleModelRebind.class') }
+                 'zombie/mdc/VehicleModelRebind.class', 'zombie/mdc/MapSymbolMemo.class', 'zombie/mdc/MapSymbolMemo$Slot.class') }
 )
 $modules = @()
 $moduleManifests = @{}
@@ -171,9 +171,19 @@ if (Test-Path "$R\patcher\tests-client-common") {
 }
 & $JAVAC -encoding UTF-8 -cp "$OUT;$ASM_CP;$DIST\checks\client-fixes-standard;$JAR" -d $OUT @testSources
 Assert-Ok 'javac client behavior tests'
+# W117：在沒有手術的測試 jar 上跑一次原版，三個變體的 on／verify／off 都和它比對
+$symbolVanilla = & $JAVA --enable-native-access=ALL-UNNAMED -cp "$OUT;$TJ" zombie.worldMap.symbols.MapSymbolMemoBehaviorTest vanilla
+$code = $LASTEXITCODE
+$symbolVanilla | ForEach-Object { Write-Host $_ }
+if ($code -ne 0) { throw "MapSymbolMemoBehaviorTest vanilla 失敗 (exit=$code)" }
+$symbolBase = @{}
+foreach ($key in @('mapsym-digest', 'mapsym-mut', 'mapsym-after')) {
+    $symbolBase[$key] = @($symbolVanilla | Where-Object { $_ -like "$key=*" })
+    if ($symbolBase[$key].Count -ne 1) { throw "MapSymbolMemoBehaviorTest vanilla 沒有輸出 $key" }
+}
 foreach ($id in @('client-fixes-standard', 'client-fixes-lowmem', 'client-fixes-compat')) {
     $cp = "$OUT;$DIST\checks\$id;$TJ"
-    # 相容版只有車輛的修補；貼圖、串流、W55、W57、W68、W84、W100 的 class 不在它的 view 裡，只在完整版測
+    # 相容版只有車輛與 W117 的修補；貼圖、串流、W55、W57、W68、W84、W100 的 class 不在它的 view 裡，只在完整版測
     $full = $id -ne 'client-fixes-compat'
     $simpleTests = if ($full) { @('zombie.mdc.TexturePipelineGuardBehaviorTest', 'zombie.core.textures.MinidoracatTextureLeakGuardBehaviorTest', 'zombie.mdc.ChunkStreamObserverBehaviorTest') } else { @() }
     foreach ($test in $simpleTests) {
@@ -232,6 +242,24 @@ foreach ($id in @('client-fixes-standard', 'client-fixes-lowmem', 'client-fixes-
         & $JAVA --enable-native-access=ALL-UNNAMED @jvmArgs -cp $cp zombie.mdc.VehicleModelRebindBehaviorTest $run[0]
         Assert-Ok "VehicleModelRebindBehaviorTest $($run[0]) $id"
     }
+    # W117：on、verify、off 各跑一次（off＝kill switch 實跑）。主情境與之後一幀的摘要必須和原版相同；迴圈進行中改安全屋
+    # 成員的那一幀 verify、off 和原版相同，on 必須不同（負對照：記憶真的生效、測試分得出差別）
+    foreach ($run in @(@('on', @()), @('verify', @('-Dmdc.mapSymbolMemo=verify')), @('off', @('-Dmdc.mapSymbolMemo=off')))) {
+        $jvmArgs = @($run[1])
+        $runOutput = & $JAVA --enable-native-access=ALL-UNNAMED @jvmArgs -cp $cp zombie.worldMap.symbols.MapSymbolMemoBehaviorTest $run[0]
+        $code = $LASTEXITCODE
+        $runOutput | ForEach-Object { Write-Host $_ }
+        if ($code -ne 0) { throw "MapSymbolMemoBehaviorTest $($run[0]) $id 失敗 (exit=$code)" }
+        foreach ($key in @('mapsym-digest', 'mapsym-mut', 'mapsym-after')) {
+            $line = @($runOutput | Where-Object { $_ -like "$key=*" })
+            if ($line.Count -ne 1) { throw "MapSymbolMemoBehaviorTest $($run[0]) $id 沒有輸出 $key" }
+            $want = -not ($key -eq 'mapsym-mut' -and $run[0] -eq 'on')
+            if (($line[0] -eq $symbolBase[$key][0]) -ne $want) {
+                throw "W117 $key $($run[0]) $id $(if ($want) { '與原版不同' } else { '與原版相同（負對照失效）' })：$($line[0]) vs $($symbolBase[$key][0])"
+            }
+        }
+    }
+    Write-Host "  W117 on／verify／off 與原版摘要比對通過（$id）"
     if ($full) {
         # W68：on 與 off 各跑一次（off＝kill switch 實跑，重建與查房間照原版不互斥＝原版負對照）
         foreach ($run in @(@('on', @()), @('off', @('-Dmdc.metaGridLock=off')))) {
@@ -418,6 +446,10 @@ $fixListEn = @"
   chunk is redrawn, the game scans the whole blood list of each of its 8 neighbours to
   find the few splats near the shared edge. The neighbours' splats are now looked up by
   which edge they are near (the picture stays the same).
+- On a server with many map markers shared with factions or safehouses, the frame rate
+  drops while the map is open: for every marker on every frame, the game searches all of
+  the server's factions and safehouses to see whether you share one with the marker's
+  author. Each name is now looked up once per map redraw (the picture stays the same).
 - Single player: leave a car with the engine running and walk away; when you come back
   its doors and hood are out of place and will not open. The door and hood models now
   follow the car's current parts.
@@ -459,16 +491,20 @@ $modulesEn = @"
   for items without a model (vanilla throws an error every frame for such an item on the
   floor or in the hand; it is now drawn as an icon on the floor and shows no model in the
   hand) and the stacked furniture fix (more than 8 surface heights on one tile no longer
-  throw an error; floor items snap to all of them).
+  throw an error; floor items snap to all of them). Both also include a shared map marker
+  speed-up that keeps the picture identical: within one map redraw, each name's faction and
+  safehouse are looked up once instead of once per marker (checked against a fresh lookup
+  now and then; any difference switches it off for the session).
   JVM flags -Dmdc.staleRoomHeal=off, -Dmdc.vehAnimSkip=off,
   -Dmdc.boneReparentFast=off, -Dmdc.vehicleClampGuard=off, -Dmdc.vehicleOrphanUpdate=off,
   -Dmdc.driverRecallGuard=off, -Dmdc.metaGridLock=off, -Dmdc.bloodSplatIndex=off,
-  -Dmdc.vehicleModelRebind=off, -Dmdc.itemModelNullGuard=off, -Dmdc.heldModelNullGuard=off
-  and -Dmdc.surfaceOffsetGuard=off turn them off; -Dmdc.agent=off turns the whole package off (add them to vmArgs in
+  -Dmdc.vehicleModelRebind=off, -Dmdc.itemModelNullGuard=off, -Dmdc.heldModelNullGuard=off,
+  -Dmdc.surfaceOffsetGuard=off and -Dmdc.mapSymbolMemo=off turn them off; -Dmdc.agent=off turns the whole package off (add them to vmArgs in
   ProjectZomboid64.json).
 - Client fixes, compatible version: only the fixes in classes that mods such as
   PZ_Optimization leave alone: the vehicle fixes (unchanged pose skip, teleport, vehicle
-  left on an unloaded chunk, vehicle under the floor, car doors after walking away). The texture, room-disconnect,
+  left on an unloaded chunk, vehicle under the floor, car doors after walking away) and the
+  shared map marker speed-up. The texture, room-disconnect,
   room-table, floor blood, item-without-model, stacked furniture and chunk-streaming fixes are not in it. Choose it only when
   you use such a mod.
 - DevProfiler: performance tool for mod developers; its interface is the separate mod
@@ -487,6 +523,8 @@ $fixListZh = @"
   改成照遊戲原意拉回旁邊已載入的地方。
 - 大戰之後地上滿是血跡、畫面變卡：每重畫一個 chunk，遊戲就把 8 個鄰居的血跡清單整份掃一遍，
   只為了找出靠近交界的那幾筆；改成直接查靠那一邊的血跡（畫面不變）。
+- 伺服器上分享給陣營或安全屋的地圖標記很多時，開著地圖畫面變卡：每一幀對每一則標記，遊戲都把全服的陣營和安全屋找一遍，
+  看你和作者是不是同一個陣營或安全屋；改成每畫一次地圖，每個名字只找一次（畫面不變）。
 - 單機時引擎沒熄火就下車走遠，回來後車門、引擎蓋位置跑掉而且打不開；
   改成讓門與引擎蓋的模型跟著車上現在的零件。
 - 沒有模型的物品放在地上或拿在手上，每幀都跳錯誤；改成地上畫成圖示、手上不掛模型。
@@ -512,13 +550,15 @@ $modulesZh = @"
   兩版也含車門修補：單機時引擎沒熄火下車走遠再回來，門與引擎蓋的模型改綁到車上現在的零件，位置對得上、也打得開。
   兩版也含沒有模型的物品修補（原版這種物品放在地上或拿在手上每幀都跳錯誤；改成地上畫成圖示、手上不掛模型），
   以及疊高家具修補（同一格超過 8 種檯面高度不再跳錯誤，地上物品照所有高度吸附）。
+  兩版也含分享地圖標記加速，畫面與原版相同：畫一次地圖時，每個名字的陣營和安全屋只查一次，不再每則標記各查一次
+  （不定期抽查一次重查，不一致就本次遊戲停用）。
   JVM 參數 -Dmdc.staleRoomHeal=off、-Dmdc.vehAnimSkip=off、-Dmdc.boneReparentFast=off、
   -Dmdc.vehicleClampGuard=off、-Dmdc.vehicleOrphanUpdate=off、-Dmdc.driverRecallGuard=off、
   -Dmdc.metaGridLock=off、-Dmdc.bloodSplatIndex=off、-Dmdc.vehicleModelRebind=off、
-  -Dmdc.itemModelNullGuard=off、-Dmdc.heldModelNullGuard=off、-Dmdc.surfaceOffsetGuard=off 可分別關閉；-Dmdc.agent=off 關掉整包
+  -Dmdc.itemModelNullGuard=off、-Dmdc.heldModelNullGuard=off、-Dmdc.surfaceOffsetGuard=off、-Dmdc.mapSymbolMemo=off 可分別關閉；-Dmdc.agent=off 關掉整包
   （加在 ProjectZomboid64.json 的 vmArgs）。
 - 客戶端修復・相容版：只含 PZ_Optimization 這類 MOD 不替換的 class 裡的修補：車輛修補
-  （靜止姿勢跳過、開車瞬移、車留在已卸載的 chunk、車掉到地板下、下車走遠後車門打不開）；沒有貼圖、自建房斷線、房間表、地上血跡、沒有模型的物品、疊高家具與串流紀錄這幾項。
+  （靜止姿勢跳過、開車瞬移、車留在已卸載的 chunk、車掉到地板下、下車走遠後車門打不開）與分享地圖標記加速；沒有貼圖、自建房斷線、房間表、地上血跡、沒有模型的物品、疊高家具與串流紀錄這幾項。
   只在和這類 MOD 一起用時選它。
 - DevProfiler：效能分析工具，介面需另在遊戲 MOD 管理器啟用 MinidoracatDevProfilerFor42。
   installed 只代表檔案驗證通過；hook observed 才代表本次 JVM 走到該掛點。
@@ -613,7 +653,7 @@ package; the installer warns when it finds them. When one of them replaces a cla
 package patches, the installer stops with code 7 and changes nothing.
 - Do not delete just the files it lists. That mod's other files still need them, and the
   game closes when you join a server.
-- To keep that mod, install the compatible version (vehicle fixes only). The installer
+- To keep that mod, install the compatible version (vehicle and map marker fixes only). The installer
   recommends it when another mod is in the way.
 - PZ_Optimization for 42.22 is a Java agent (pzopt\agent\pzopt-agent.jar, replacing
   the classes in pzopt\overrides). The installer checks those too. The compatible
@@ -740,7 +780,7 @@ $fixListZh
 有些 MOD（例如 PZ_Optimization）會把 .class 檔放進遊戲資料夾。42.22 起這類檔案本身就會讓遊戲丟 SecurityException
 （有沒有裝本包都一樣），安裝器看到時會提醒。它替換的 class 正好是本包要修補的時，安裝器會以 code 7 停止，不改任何檔案。
 - 不要只刪除它列出的檔案。那個 MOD 的其他檔案還需要它們，刪掉後遊戲會在進服時直接關閉。
-- 要保留那個 MOD，就裝相容版（只含車輛的修補）；有別的 MOD 擋著時，安裝器會建議你選它。
+- 要保留那個 MOD，就裝相容版（只含車輛與地圖標記的修補）；有別的 MOD 擋著時，安裝器會建議你選它。
 - 42.22 版的 PZ_Optimization 是 Java agent（pzopt\agent\pzopt-agent.jar，換掉 pzopt\overrides 裡的 class），
   安裝器一樣會檢查。相容版可以和它一起用，啟動順序誰前誰後都可以；0.3.7 以前的本包會讓它以原版執行，請更新。
   先裝完整版、之後才裝 PZ_Optimization 時，本包會自己停用，查狀態時會提醒你改裝相容版。
@@ -923,7 +963,7 @@ SecurityException on their own, with or without this package; the installer warn
 it finds them. When one of them replaces a class this package patches, the installer
 stops with code 7 and changes nothing. Do not delete just the files it lists: that mod's
 other files still need them. To keep that mod, install the compatible version (vehicle
-fixes only); the installer recommends it when another mod is in the way.
+and map marker fixes only); the installer recommends it when another mod is in the way.
 
 SAFETY
 - The installer only works on the exact game version it was built for: it checks the
@@ -1029,7 +1069,7 @@ Steam 更新或「驗證遊戲檔案的完整性」也可能把 Info.plist 換�
 【和其他替換遊戲 class 的 MOD 一起用】
 有些 MOD 會把 .class 檔放進遊戲裡。42.22 起這類檔案本身就會讓遊戲丟 SecurityException（有沒有裝本包都一樣），
 安裝器看到時會提醒。它替換的 class 正好是本包要修補的時，安裝器會以 code 7 停止，不改任何檔案。
-不要只刪除它列出的檔案，那個 MOD 的其他檔案還需要它們。要保留那個 MOD，就裝相容版（只含車輛的修補）；
+不要只刪除它列出的檔案，那個 MOD 的其他檔案還需要它們。要保留那個 MOD，就裝相容版（只含車輛與地圖標記的修補）；
 有別的 MOD 擋著時，安裝器會建議你選它。
 
 【安全驗證】

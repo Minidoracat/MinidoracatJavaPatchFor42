@@ -59,7 +59,7 @@ public final class LoadCheck {
             }
 
 
-            // client-compat 只含 BaseVehicle、VehiclePacket、VirtualVehicle 的修補（PatchConfig.clientCompat），只驗它們的 helper
+            // client-compat 只含 BaseVehicle、VehiclePacket、VirtualVehicle、SymbolsRenderData、WorldMapBaseSymbol 的修補（PatchConfig.clientCompat），只驗它們的 helper
             boolean compat = args.length == 4 && args[3].equals("client-compat");
             boolean clientMode = args.length == 4
                     && (args[3].equals("client") || args[3].equals("client-lowmem") || compat);
@@ -147,6 +147,20 @@ public final class LoadCheck {
                     throw new NoSuchMethodException("VehicleModelRebind.adoptParts signature");
                 }
                 System.out.println("vehicle model rebind OK VehicleModelRebind.adoptParts(BaseVehicle,VehicleParts) 簽名一致");
+                Class<?> symbolMemo = Class.forName("zombie.mdc.MapSymbolMemo", false, cl);
+                Class<?> ui = Class.forName("zombie.worldMap.UIWorldMap", false, cl);
+                for (var sig : new Object[][]{
+                        { "enter", new Class<?>[]{ Class.forName("zombie.worldMap.symbols.SymbolsRenderData", false, cl) }, void.class },
+                        { "isSymbolVisible", new Class<?>[]{ Class.forName("zombie.worldMap.symbols.WorldMapSymbols", false, cl), ui,
+                                Class.forName("zombie.worldMap.symbols.WorldMapBaseSymbol", false, cl) }, boolean.class },
+                        { "getPlayerFaction", new Class<?>[]{ String.class }, Class.forName("zombie.characters.Faction", false, cl) },
+                        { "hasSafehouse", new Class<?>[]{ String.class }, Class.forName("zombie.iso.areas.SafeHouse", false, cl) } }) {
+                    var m = symbolMemo.getDeclaredMethod((String)sig[0], (Class<?>[])sig[1]);
+                    if (m.getReturnType() != sig[2] || (m.getModifiers() & psf) != psf) {
+                        throw new NoSuchMethodException("MapSymbolMemo." + sig[0] + " signature");
+                    }
+                }
+                System.out.println("map symbol memo OK MapSymbolMemo 四個手術簽名一致");
                 if (!compat) {
                     Class<?> gridLock = Class.forName("zombie.mdc.MetaGridLock", false, cl);
                     var lockedRoom = gridLock.getDeclaredMethod("getRoomByID",
