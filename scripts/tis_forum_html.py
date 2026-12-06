@@ -34,7 +34,8 @@ SRC = {
 }
 OUT = ROOT / "docs/report/forum-html"
 
-FIELD_RE = re.compile(r"^(Version|Mode|Server settings|Mods|Save|Crash):\s")
+# 標頭欄位各成一段，粗體 `**Branch:**` 也算：舊版不認粗體，p-5（103679）的標頭在論壇擠成一段
+FIELD_RE = re.compile(r"^(\*\*)?(Branch|Version|Mode|Server settings|Mods|Save|Crash):(\*\*)?\s")
 LIST_RE = re.compile(r"^(\s*)(-|\*|\d+\.)\s+(.*)$")
 UNDERLINE_RE = re.compile(r"^(-{3,}|={3,})$")
 CODEISH_RE = re.compile(r"(^\s*at\s|[{};]\s*$|^\s*[{}]|\s//\s|^\s*\.\.\.)")
