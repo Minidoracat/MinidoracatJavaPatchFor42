@@ -8,7 +8,12 @@
 main() {
     # /bin/bash -c "$(curl ...)" status puts the first word in $0 (also an option such as --lang)
     case "$0" in -* | menu | status | install | uninstall | quick) set -- "$0" "$@" ;; esac
-    [ $# -eq 0 ] && set -- menu
+    HAD_ARGS=
+    if [ $# -eq 0 ]; then
+        set -- menu
+    else
+        HAD_ARGS=1
+    fi
     # same language as the installer: Java takes it from the first preferred language; --lang zh/en wins
     case "$(defaults read -g AppleLanguages 2> /dev/null | sed -n 2p)" in *zh*) ZH=1 ;; *) ZH= ;; esac
     PREV=
@@ -33,6 +38,11 @@ main() {
     [ "$GOT" = "$SHA" ] || fail "下載的檔案不完整或和這一版不符（SHA-256 $GOT，應為 $SHA）。過幾分鐘再試一次。" \
         "The download is incomplete or does not belong to this release (SHA-256 $GOT, expected $SHA). Try again in a few minutes."
     unzip -q "$T/$ZIP" -d "$T/pkg" || fail "解壓失敗。" "Cannot extract the package."
+    if [ ! -t 0 ] && [ -z "$HAD_ARGS" ]; then
+        if ( : < /dev/tty ) 2>/dev/null; then
+            exec < /dev/tty
+        fi
+    fi
     bash "$T/pkg/Install-Patches.command" "$@"
     exit $?
 }

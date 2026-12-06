@@ -36,6 +36,7 @@
         New-Item -ItemType Directory -Path $dir | Out-Null
         $zip = Join-Path $dir $zipName
         Write-Host ((L '下載中：{0}' 'Downloading {0}') -f $zipName)
+        try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
         try { Invoke-WebRequest -UseBasicParsing -Uri "$releases/download/client-v$version/$zipName" -OutFile $zip }
         catch { throw ((L '下載失敗，請檢查網路後再貼一次指令。（{0}）' 'Download failed. Check your connection and paste the command again. ({0})') -f $_.Exception.Message) }
         # .NET instead of Get-FileHash and Expand-Archive: both fail in a Windows PowerShell 5.1 that inherited PowerShell 7's module path

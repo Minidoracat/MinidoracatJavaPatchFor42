@@ -357,6 +357,25 @@ public final class PatchInstallerTest {
         pzopt("zombie/iso/IsoChunk");
         expect(0, "status");
         has("PZ_Optimization also replaces classes the installed patches replace");
+        has("install the compatible version instead");
+        // 只裝 profiler、或同時裝 profiler 與完整版且撞到 LuaCaller：換成相容版也沒用，不建議改裝相容版
+        fresh();
+        expect(0, "install", "--non-interactive", "--modules", "profiler");
+        pzopt("se/krka/kahlua/integration/LuaCaller");
+        expect(0, "status");
+        has("PZ_Optimization also replaces classes the installed patches replace");
+        has("Remove PZ_Optimization first");
+        eq(out.contains("install the compatible version instead"), false, "pzopt profiler conflict must not recommend compat (en)");
+        expect(0, "status", "--lang", "zh");
+        has("PZ_Optimization 也換已安裝的修補要換的 class");
+        has("請先移除 PZ_Optimization");
+        eq(out.contains("改裝相容版"), false, "pzopt profiler conflict must not recommend compat (zh)");
+        fresh();
+        expect(0, "install", "--non-interactive", "--modules", "profiler," + STD);
+        pzopt("se/krka/kahlua/integration/LuaCaller");
+        expect(0, "status");
+        has("Remove PZ_Optimization first");
+        eq(out.contains("install the compatible version instead"), false, "pzopt profiler+std conflict must not recommend compat");
         // profiler 的 LuaCaller 也算
         fresh();
         pzopt("se/krka/kahlua/integration/LuaCaller");
@@ -1123,6 +1142,20 @@ public final class PatchInstallerTest {
         Files.writeString(config, VANILLA_JSON.replace("\"-Xmx3072m\",", "\"-Dpzopt.gcHeap=auto\",\n\t\t\"-Xmx3072m\","));
         expectIn(0, "5\n0\n0\n", "menu", "--ram-gb", "32");
         has("PZ_Optimization was detected");
+
+        // agent 形態的 pzopt（-javaagent 含 pzopt-agent.jar，或遊戲資料夾有 pzopt/agent/pzopt-agent.jar）→ 主選單 [5] 也警告 PZ_Optimization
+        fresh();
+        Files.writeString(config, VANILLA_JSON.replace("\"-Xmx3072m\",", "\"-javaagent:pzopt/agent/pzopt-agent.jar\",\n\t\t\"-Xmx3072m\","));
+        expectIn(0, "5\n0\n0\n", "menu", "--ram-gb", "32");
+        has("PZ_Optimization was detected");
+        fresh();
+        Path pzAgent = root.resolve("pzopt/agent/pzopt-agent.jar");
+        Files.createDirectories(pzAgent.getParent());
+        Files.write(pzAgent, new byte[] {1});
+        expectIn(0, "5\n0\n0\n", "menu", "--ram-gb", "32");
+        has("PZ_Optimization was detected");
+        expectIn(0, "5\n0\n0\n", "menu", "--ram-gb", "32", "--lang", "zh");
+        has("偵測到 PZ_Optimization");
 
         // projectzomboid.jar 前有別的 jar、缺少 projectzomboid.jar、缺少 classpath → 7
         fresh();

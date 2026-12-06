@@ -283,13 +283,19 @@ function Find-SteamGameDir {
         $matches2 = (Select-String -Path $vdf -Pattern '"path"\s+"([^"]+)"' -AllMatches).Matches
         foreach ($m in $matches2) { $roots += $m.Groups[1].Value.Replace('\\', '\') }
     }
+    $fallback = $null
     foreach ($r in $roots) {
         $g = Join-Path $r 'steamapps\common\ProjectZomboid'
         if (Test-Path -LiteralPath (Join-Path $g 'ProjectZomboid64.exe')) {
-            return (Get-Item -LiteralPath $g).FullName
+            $full = (Get-Item -LiteralPath $g).FullName
+            # 優先選同一個收藏庫裡有 appmanifest_108600.acf 的那一份（Steam 目前啟用中的安裝）
+            if (Test-Path -LiteralPath (Join-Path $r 'steamapps\appmanifest_108600.acf') -PathType Leaf) {
+                return $full
+            }
+            if (-not $fallback) { $fallback = $full }
         }
     }
-    return $null
+    return $fallback
 }
 
 function Test-GameDir([string]$dir) {
@@ -546,11 +552,35 @@ function Write-MemoryKeptNote($launcher) {
     Write-Info (L "  遊戲記憶體上限維持 $mb MB：這是遊戲本身的設定，移除修補不會改它。要回到原本的 $VANILLA_MEMORY_MB MB，用 Steam 驗證遊戲檔案的完整性。" "  The game memory limit stays at $mb MB: it is the game's own setting, and removing the patches does not change it. To go back to $VANILLA_MEMORY_MB MB, verify the game files with Steam.")
 }
 
-# 回傳 @{ Problem; Missing; Editable; Pzopt; Text; Bom; Span; VmArgs; Ours; OtherAgents; Xmx; HeapFloor }
+# 回傳 @{ Problem; Missing; Editable; Pzopt; Text; Bom; Span; VmArgs; Ours; OursElsewhere; OtherAgents; Xmx; HeapFloor }
 # Problem 非空＝不能依它安裝；Editable＝頂層 vmArgs 找得到、可以安全改寫（卸載只需要這個）
-# Xmx＝可以調整的那一條頂層 -Xmx（認不得就是 $null）；HeapFloor＝所有初始堆積參數（-Xms 等）
+# OursElsewhere＝非頂層區段（例如 windows.*.vmArgs）裡的本包啟動參數；Xmx＝可以調整的那一條頂層 -Xmx（認不得就是 $null）；HeapFloor＝所有初始堆積參數（-Xms 等）
+function Get-NestedVmArgs($node) {
+    $list = @()
+    if ($node -is [System.Management.Automation.PSCustomObject]) {
+        foreach ($p in $node.PSObject.Properties) {
+            if ($p.Name -ceq 'vmArgs') {
+                foreach ($item in (ConvertTo-Array $p.Value)) {
+                    if ($item -is [string]) { $list += $item }
+                }
+            } else {
+                $list += @(Get-NestedVmArgs $p.Value)
+            }
+        }
+    } elseif ($node -is [array]) {
+        foreach ($item in $node) { $list += @(Get-NestedVmArgs $item) }
+    }
+    return $list
+}
+
+function Assert-NoOursElsewhere($launcher) {
+    if ($null -eq $launcher -or @($launcher.OursElsewhere).Count -eq 0) { return }
+    $list = @($launcher.OursElsewhere) -join ' '
+    Fail $EXIT_CONFLICT (L "ProjectZomboid64.json 的其他區段也有本包的啟動參數（$list），這個安裝器只改頂層的 vmArgs，不會動那裡。請手動刪掉那一條後再執行一次。" "ProjectZomboid64.json has this package's launch option in another section too ($list); this installer only edits the top-level vmArgs and will not touch it there. Delete that entry by hand, then run this again.")
+}
+
 function Read-Launcher([string]$gameRoot) {
-    $r = @{ Problem = $null; Missing = $false; Editable = $false; Pzopt = $false; Text = $null; Bom = $false; Span = $null; VmArgs = @(); Ours = @(); OtherAgents = @(); Xmx = $null; HeapFloor = @() }
+    $r = @{ Problem = $null; Missing = $false; Editable = $false; Pzopt = $false; Text = $null; Bom = $false; Span = $null; VmArgs = @(); Ours = @(); OursElsewhere = @(); OtherAgents = @(); Xmx = $null; HeapFloor = @() }
     Assert-NoReparsePoint $gameRoot $LAUNCHER_REL
     $path = Get-FullTargetPath $gameRoot $LAUNCHER_REL
     $restore = L '請用 Steam 還原它（Project Zomboid → 內容 → 已安裝的檔案 → 驗證遊戲檔案的完整性）後再執行一次。' 'Restore it with Steam (Project Zomboid > Properties > Installed Files > Verify integrity of game files), then run this again.'
@@ -583,11 +613,12 @@ function Read-Launcher([string]$gameRoot) {
     $r.Editable = $true
     $r.VmArgs = @($vm)
     $r.Ours = @($vm | Where-Object { Test-OurAgentArg $_ })
-    $all = @($vm)
-    $win = Get-Prop $json 'windows'
-    if ($win -is [System.Management.Automation.PSCustomObject]) {
-        foreach ($p in $win.PSObject.Properties) { $all += @(ConvertTo-Array (Get-Prop $p.Value 'vmArgs')) }
+    $elsewhere = @()
+    foreach ($p in $json.PSObject.Properties) {
+        if ($p.Name -cne 'vmArgs') { $elsewhere += @(Get-NestedVmArgs $p.Value) }
     }
+    $r.OursElsewhere = @($elsewhere | Where-Object { Test-OurAgentArg $_ })
+    $all = @($vm) + @($elsewhere)
     $r.OtherAgents = @($all | Where-Object { $_ -is [string] -and $_ -match '^-(javaagent|agentlib|agentpath):' -and -not (Test-OurAgentArg $_) })
     # 啟動器把命令列與 windows 區段排在頂層之後，JVM 取最後一條：別處另有一條時改頂層沒有用，不認得就不碰
     $heap = @($all | Where-Object { $_ -is [string] -and $_ -cmatch '^-(Xmx|XX:MaxHeapSize)' })
@@ -1579,6 +1610,7 @@ function Invoke-Install {
         Resume-PendingTransaction $GameRoot
         $launcher = Read-Launcher $GameRoot
         if ($launcher.Problem) { Fail $EXIT_CONFLICT $launcher.Problem }
+        Assert-NoOursElsewhere $launcher
 
         $jarPath = Join-Path $GameRoot 'projectzomboid.jar'
         if (-not (Test-Path -LiteralPath $jarPath -PathType Leaf)) {
@@ -1733,13 +1765,14 @@ function Invoke-Uninstall {
     try {
         Assert-GameNotRunning $GameRoot
         Resume-PendingTransaction $GameRoot
+        $launcher = Read-Launcher $GameRoot
+        Assert-NoOursElsewhere $launcher
 
         $state = Read-State $GameRoot
         if (-not $state -or (Get-StateModuleIds $state).Count -eq 0) {
             $legacy = Assert-NoUnknownLegacy $Manifest $GameRoot
-            # 安裝紀錄不見了（例如 .mdc-patches 被手動刪掉）但啟動設定還留著本包那一條：agent jar 不在時 JVM 起不來，要拿掉
+            # 安裝紀錄不見了（例如 .mdc-patches 被手動刪掉）但啟動設定還留著本包那一條，或 .mdc-patches 裡的檔案還在：清掉
             $orphanWrites = @()
-            $launcher = Read-Launcher $GameRoot
             if ($launcher.Editable) {
                 if ($launcher.Ours.Count -gt 0) {
                     $bytes = New-LauncherBytes $launcher $null
@@ -1750,24 +1783,57 @@ function Invoke-Uninstall {
                 # 讀不出來，或讀得出文字、裡面提到本包的 jar 或載入器卻解析不了：不能確定啟動參數清掉了沒，不回報「沒有東西需要卸載」
                 Fail $EXIT_CONFLICT $launcher.Problem
             }
+            $orphanDeletes = @()
+            $orphanTampered = @()
+            foreach ($key in $PACKAGE_FILES.Keys) {
+                $rel = $PACKAGE_FILES[$key]
+                Assert-NoReparsePoint $GameRoot $rel
+                $full = Get-FullTargetPath $GameRoot $rel
+                if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { continue }
+                $curSha = Get-Sha256 $full
+                $stateSha = if ($state -and -not (Test-LegacyState $state)) { ([string](Get-Prop (Get-Prop $state $key) 'sha256')).ToLowerInvariant() } else { '' }
+                $pkgSha = if ($Manifest) { ([string](Get-Prop (Get-Prop $Manifest $key) 'sha256')).ToLowerInvariant() } else { '' }
+                if (($stateSha -and $curSha -eq $stateSha) -or ($pkgSha -and $curSha -eq $pkgSha)) {
+                    $orphanDeletes += $rel
+                } else {
+                    $orphanTampered += $rel
+                }
+            }
+            if ($orphanTampered.Count -gt 0) {
+                Write-Head (L '自家檔案被變造，已中止（沒有任何檔案被更動）' 'Installed files were modified; stopped (no files were changed)')
+                foreach ($t in $orphanTampered) {
+                    Write-Bad (L "$t 的內容和安裝紀錄、這個安裝包都不同，不會自動刪除。請手動確認並刪除，之後再執行一次「全部移除」拿掉 ProjectZomboid64.json 的啟動參數。" "$t matches neither the install record nor this package, so it will not be deleted automatically. Check it and delete it by hand, then run \"Remove everything\" again to take the launch option out of ProjectZomboid64.json.")
+                }
+                Fail $EXIT_TAMPERED (L '請手動確認上述檔案後再重試。' 'Check the files above manually, then try again.')
+            }
+            $stateDirPath = Join-Path $GameRoot $STATE_DIRNAME
+            $hasStateDir = Test-Path -LiteralPath $stateDirPath -PathType Container
             if ($legacy.Packages.Count -eq 0) {
-                if ($orphanWrites.Count -eq 0) {
+                if ($orphanWrites.Count -eq 0 -and $orphanDeletes.Count -eq 0 -and $null -eq $state -and -not $hasStateDir) {
                     Write-Info (L '目前沒有偵測到本安裝器管理的模組，沒有東西需要卸載。' 'No modules managed by this installer were found; nothing to remove.')
                     return
                 }
                 # 沒有模組可挑，只能整條拿掉：比照舊版包，非互動要明示 -All（先檢查再印計畫）
                 if (-not $RemoveAll -and -not $Interactive) {
-                    Fail $EXIT_USAGE (L '沒有安裝紀錄，但啟動設定還留著本包的啟動參數；只能整個拿掉：請用 -All。' 'There is no install record, but the launch settings still have this package''s launch option. It can only be removed as a whole. Use -All.')
+                    Fail $EXIT_USAGE (L '沒有安裝紀錄，但還留著本包的啟動參數或檔案；只能整個拿掉：請用 -All。' 'There is no install record, but this package''s launch option or files are still present. It can only be removed as a whole. Use -All.')
                 }
                 Write-Head (L '卸載計畫' 'Removal plan')
                 Write-Info (L "  遊戲目錄：$GameRoot" "  Game folder: $GameRoot")
-                Write-Info (L '  沒有安裝紀錄，但 ProjectZomboid64.json 還留著本包的啟動參數：拿掉它' '  There is no install record, but ProjectZomboid64.json still has this package''s launch option: removing it')
+                if ($orphanWrites.Count -gt 0) {
+                    Write-Info (L '  沒有安裝紀錄，但 ProjectZomboid64.json 還留著本包的啟動參數：拿掉它' '  There is no install record, but ProjectZomboid64.json still has this package''s launch option: removing it')
+                }
+                if ($orphanDeletes.Count -gt 0 -or $hasStateDir) {
+                    Write-Info (L "  清除 $STATE_DIRNAME 裡本包的殘留檔案（$($orphanDeletes.Count) 個）" "  Removing remaining package files in $STATE_DIRNAME ($($orphanDeletes.Count) file(s))")
+                }
                 if ($Interactive) {
                     $ans = Read-Host (L '確定要移除嗎？輸入 Y 按 Enter 開始（輸入 N 取消）' 'Remove now? Type Y and press Enter to start (N to cancel)')
                     if ($ans -notmatch '^[Yy]') { Write-Info (L '已取消。' 'Cancelled.'); return }
                 }
-                Invoke-PatchTransaction -GameRoot $GameRoot -Writes $orphanWrites -Deletes @() -NewState $null
-                Write-Good (L '完成：已拿掉本包的啟動參數，遊戲回到原版狀態。' 'Done: this package''s launch option was removed; the game is back to vanilla.')
+                Invoke-PatchTransaction -GameRoot $GameRoot -Writes $orphanWrites -Deletes $orphanDeletes -NewState $null
+                if (Test-Path -LiteralPath $stateDirPath -PathType Container) {
+                    Write-Warn2 (L "$STATE_DIRNAME 裡還有不是本包的檔案，資料夾保留：$stateDirPath" "$STATE_DIRNAME still has files that are not from this package; the folder is kept: $stateDirPath")
+                }
+                Write-Good (L '完成：已全部移除，遊戲回到原版狀態。' 'Done: everything was removed; the game is back to vanilla.')
                 Write-MemoryKeptNote $launcher
                 return
             }
@@ -1776,7 +1842,7 @@ function Invoke-Uninstall {
             if (-not $RemoveAll -and -not $Interactive) {
                 Fail $EXIT_USAGE (L '偵測到舊版包，只能整組移除：請用 -All。' 'An old package was found; it can only be removed as a whole. Use -All.')
             }
-            $deletes = @($legacy.AdoptedPaths.Keys | Sort-Object)
+            $deletes = @(@($legacy.AdoptedPaths.Keys) + @($orphanDeletes) | Sort-Object -Unique)
             foreach ($p in $deletes) { Assert-NoReparsePoint $GameRoot $p }
             Write-Head (L '卸載計畫' 'Removal plan')
             Write-Info (L "  遊戲目錄：$GameRoot" "  Game folder: $GameRoot")
@@ -1787,6 +1853,9 @@ function Invoke-Uninstall {
                 if ($ans -notmatch '^[Yy]') { Write-Info (L '已取消。' 'Cancelled.'); return }
             }
             Invoke-PatchTransaction -GameRoot $GameRoot -Writes $orphanWrites -Deletes $deletes -NewState $null
+            if (Test-Path -LiteralPath $stateDirPath -PathType Container) {
+                Write-Warn2 (L "$STATE_DIRNAME 裡還有不是本包的檔案，資料夾保留：$stateDirPath" "$STATE_DIRNAME still has files that are not from this package; the folder is kept: $stateDirPath")
+            }
             Write-Good (L '完成：已移除舊版包，遊戲回到原版狀態。' 'Done: the old package was removed; the game is back to vanilla.')
             Write-MemoryKeptNote $launcher
             return
@@ -1853,7 +1922,6 @@ function Invoke-Uninstall {
             $tampered = @($lr.Tampered)
         } else {
             # 啟動設定：全部移除就拿掉自己那一條；保留部分模組時只在那一條還在時改成剩下的模組（被 Steam 換回原版就不再補回）
-            $launcher = Read-Launcher $GameRoot
             if ($launcher.Editable) {
                 $arg = $null
                 if ($keep.Count -gt 0 -and $launcher.Ours.Count -gt 0) { $arg = Get-AgentArg @($installed | Where-Object { $keep.Contains($_) }) }
@@ -1945,8 +2013,14 @@ function Invoke-Status {
 
     $state = Read-State $GameRoot
     $ids = @(Get-StateModuleIds $state)
+    if (@($launcher.OursElsewhere).Count -gt 0) {
+        Write-Warn2 ((L 'ProjectZomboid64.json 的其他區段也有本包的啟動參數，這個安裝器不會動那裡；請手動刪掉：' 'ProjectZomboid64.json has this package''s launch option in another section, which this installer does not edit; delete it by hand: ') + (@($launcher.OursElsewhere) -join ' '))
+    }
     if ($ids.Count -eq 0) {
         Write-Info (L '  安裝狀態：未安裝任何模組' '  Install status: no modules installed')
+        if (@($launcher.Ours).Count -gt 0) {
+            Write-Warn2 ((L 'ProjectZomboid64.json 還留著本包的啟動參數，但沒有安裝紀錄：遊戲可能開不起來，請重新安裝或執行「全部移除」。' 'ProjectZomboid64.json still has this package''s launch option, but there is no install record: the game may not start; install again or run "Remove everything". ') + (@($launcher.Ours) -join ' '))
+        }
     } elseif (Test-LegacyState $state) {
         Write-Info (L "  安裝包版本：$(Get-Prop $state 'packageVersion' '(未標示)')（舊版 loose class 安裝）" "  Package version: $(Get-Prop $state 'packageVersion' '(not specified)') (old loose-class install)")
         foreach ($m in (ConvertTo-Array (Get-Prop $state 'modules'))) { Write-Info "    [$(L '舊版' 'Old')] $(Get-ModuleName $m (Get-Prop $m 'id') $Manifest) ($(Get-Prop $m 'id')) $(Get-Prop $m 'version' '')" }
@@ -1995,7 +2069,17 @@ function Invoke-Status {
         $installed = if ($state -and -not (Test-LegacyState $state)) { @(Get-StateModuleIds $state) } else { @() }
         $pzopt = @(if ($installed.Count -gt 0) { Get-PzoptOverlaps $GameRoot (Get-PatchedClassSet $Manifest $installed) })
         if ($pzopt.Count -gt 0) {
-            Write-Warn2 (L "PZ_Optimization 也換已安裝的修補要換的 class（例如 $($pzopt[0])）：兩個一起用時本包會整包不啟用或部分換不上。請重新執行安裝器，改裝相容版（只含車輛與地圖標記的修補，可以和它一起用）。" "PZ_Optimization also replaces classes the installed patches replace (for example $($pzopt[0])): with both, this package stays off or is only partly applied. Run the installer again and install the compatible version instead (vehicle and map marker fixes only; it works with PZ_Optimization).")
+            $hasFullFix = @($installed | Where-Object { $_ -like 'client-fixes-*' -and $_ -ne 'client-fixes-compat' }).Count -gt 0
+            $compatOk = $false
+            if ($hasFullFix -and (Get-Module $Manifest 'client-fixes-compat')) {
+                $swapped = @($installed | ForEach-Object { if ($_ -like 'client-fixes-*') { 'client-fixes-compat' } else { $_ } })
+                if (@(Get-PzoptOverlaps $GameRoot (Get-PatchedClassSet $Manifest $swapped)).Count -eq 0) { $compatOk = $true }
+            }
+            if ($compatOk) {
+                Write-Warn2 (L "PZ_Optimization 也換已安裝的修補要換的 class（例如 $($pzopt[0])）：兩個一起用時本包會整包不啟用或部分換不上。請重新執行安裝器，改裝相容版（只含車輛與地圖標記的修補，可以和它一起用）。" "PZ_Optimization also replaces classes the installed patches replace (for example $($pzopt[0])): with both, this package stays off or is only partly applied. Run the installer again and install the compatible version instead (vehicle and map marker fixes only; it works with PZ_Optimization).")
+            } else {
+                Write-Warn2 (L "PZ_Optimization 也換已安裝的修補要換的 class（例如 $($pzopt[0])）：兩個一起用時本包會整包不啟用或部分換不上。請先移除 PZ_Optimization，或移除衝突的本包模組。" "PZ_Optimization also replaces classes the installed patches replace (for example $($pzopt[0])): with both, this package stays off or is only partly applied. Remove PZ_Optimization first, or remove the conflicting module(s) from this package.")
+            }
         }
         Write-Info (L "  安裝包可提供：$(Get-Prop $Manifest 'packageVersion' '(未標示)')（遊戲 $(Get-Prop $Manifest 'gameVersion' '?')）" "  This package offers: $(Get-Prop $Manifest 'packageVersion' '(not specified)') (game $(Get-Prop $Manifest 'gameVersion' '?'))")
         foreach ($m in (ConvertTo-Array (Get-Prop $Manifest 'modules'))) {
@@ -2054,7 +2138,9 @@ function Invoke-Memory {
         elseif ($RamGb -gt 0) { Write-Info (L "  這台電腦約有 $RamGb GB 記憶體，沒有建議調高的值。" "  This PC has about $RamGb GB RAM; raising the limit is not recommended.") }
         Write-Info (L "  這是遊戲本身的設定：移除修補不會改回；Steam 更新或驗證遊戲檔案後會回到 $VANILLA_MEMORY_MB MB。" "  It is the game's own setting: removing the patches does not change it back; a Steam update or file verification resets it to $VANILLA_MEMORY_MB MB.")
         # 2026-10-20 實測：PZ_Optimization 啟動時會自己改寫這個 json 的 -Xmx（gcHeap=auto）
-        if ($launcher.Pzopt -or @($launcher.VmArgs | Where-Object { $_ -like '-Dpzopt.*' }).Count -gt 0) {
+        $hasPzoptAgent = @($launcher.OtherAgents | Where-Object { $_ -match 'pzopt-agent\.jar' }).Count -gt 0 -or
+            (Test-Path -LiteralPath (Join-Path $GameRoot 'pzopt\agent\pzopt-agent.jar') -PathType Leaf)
+        if ($launcher.Pzopt -or $hasPzoptAgent -or @($launcher.VmArgs | Where-Object { $_ -like '-Dpzopt.*' }).Count -gt 0) {
             Write-Warn2 (L '偵測到 PZ_Optimization：它會在遊戲啟動時自己調整這個值，這裡改的可能被它改回去；請改用它自己的記憶體設定。' 'PZ_Optimization was detected: it adjusts this value itself when the game starts, so a change made here may be undone; use its own memory setting instead.')
         }
         $opts = @('0')

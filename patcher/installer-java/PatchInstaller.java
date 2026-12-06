@@ -1052,9 +1052,23 @@ public final class PatchInstaller {
         if (!loose.isEmpty()) foreignWarning(loose);
         otherAgentsNote(otherAgents(config.allOptions()));
         if (manifest != null) {
-            List<String> pzopt = conflicts(List.of(), ids.stream().filter(id -> manifestModule(id) != null).toList());
-            if (!pzopt.isEmpty()) warn(L("PZ_Optimization 也換已安裝的修補要換的 class（例如 " + pzopt.get(0) + "）：兩個一起用時本包會整包不啟用或部分換不上。請重新執行安裝器，改裝相容版（只含車輛與地圖標記的修補，可以和它一起用）。",
-                    "PZ_Optimization also replaces classes the installed patches replace (for example " + pzopt.get(0) + "): with both, this package stays off or is only partly applied. Run the installer again and install the compatible version instead (vehicle and map marker fixes only; it works with PZ_Optimization)."));
+            List<String> known = ids.stream().filter(id -> manifestModule(id) != null).toList();
+            List<String> pzopt = conflicts(List.of(), known);
+            if (!pzopt.isEmpty()) {
+                boolean hasFullFix = known.stream().anyMatch(id -> id.startsWith("client-fixes-") && !id.equals(COMPAT));
+                boolean compatOk = false;
+                if (hasFullFix && manifestModule(COMPAT) != null) {
+                    List<String> swapped = known.stream().map(id -> id.startsWith("client-fixes-") ? COMPAT : id).toList();
+                    compatOk = conflicts(List.of(), swapped).isEmpty();
+                }
+                if (compatOk) {
+                    warn(L("PZ_Optimization 也換已安裝的修補要換的 class（例如 " + pzopt.get(0) + "）：兩個一起用時本包會整包不啟用或部分換不上。請重新執行安裝器，改裝相容版（只含車輛與地圖標記的修補，可以和它一起用）。",
+                            "PZ_Optimization also replaces classes the installed patches replace (for example " + pzopt.get(0) + "): with both, this package stays off or is only partly applied. Run the installer again and install the compatible version instead (vehicle and map marker fixes only; it works with PZ_Optimization)."));
+                } else {
+                    warn(L("PZ_Optimization 也換已安裝的修補要換的 class（例如 " + pzopt.get(0) + "）：兩個一起用時本包會整包不啟用或部分換不上。請先移除 PZ_Optimization，或移除衝突的本包模組。",
+                            "PZ_Optimization also replaces classes the installed patches replace (for example " + pzopt.get(0) + "): with both, this package stays off or is only partly applied. Remove PZ_Optimization first, or remove the conflicting module(s) from this package."));
+                }
+            }
             info(L("  安裝包可提供：", "  This package offers: ") + Json.str(manifest, "packageVersion", "?") + L("（遊戲 ", " (game ") + Json.str(manifest, "gameVersion", "?") + L("）", ")"));
             for (Map<String, Object> m : manifestModules()) {
                 String id = (String) m.get("id");

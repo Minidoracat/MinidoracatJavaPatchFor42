@@ -709,8 +709,10 @@ Boundaries
   package sees it is skipped ([mdc-agent] NOT APPLIED in the console), and changes another
   agent makes after this package cannot be detected. If a class to patch is already loaded
   when this package starts, the whole package stays off ([mdc-agent] DISARMED).
-- The console shows [mdc-agent] ARMED when the patches are active and [mdc-agent]
-  DISARMED (with the reason) when they switched themselves off.
+- [mdc-agent] ARMED (the patches are active) and [mdc-agent] DISARMED (with the reason; they
+  switched themselves off) are printed to standard output before the game opens console.txt,
+  so they do not appear in Zomboid/console.txt. Zomboid/console.txt shows
+  [MinidoracatPatches] ... compatible=true and one installed= line per module.
 - Old TexPipeline v3.0 packages (42.20.3/42.20.4) are recognized only when every SHA
   matches, even after a game update: installing replaces them, removing deletes them.
   Anything else must be removed with its own uninstaller first.
@@ -726,7 +728,7 @@ Minidoracat Client Patches $PACKAGE_VERSION / PZ $GAME_VERSION
 (English: README-INSTALL.txt)
 
 【這是什麼】
-只改你自己電腦上的遊戲，修四個問題、減輕兩個效能問題。42.22 起遊戲 jar 有簽章，修補改由一個小小的
+只改你自己電腦上的遊戲，修補幾個客戶端問題並減輕效能瓶頸。42.22 起遊戲 jar 有簽章，修補改由一個小小的
 Java agent 在遊戲載入時套上：安裝器把 $AGENT_JAR_NAME 和一個小小的載入器（$LOADER_NAME）放進遊戲資料夾裡的
 .mdc-patches 資料夾，並在 ProjectZomboid64.json 加一條啟動參數（-agentpath:...）。projectzomboid.jar 本身不會被改。
 $fixListZh
@@ -824,7 +826,8 @@ $modulesZh
   其他 Java agent（-javaagent、-agentlib、-agentpath）照樣保留，但不支援和它們修改同一個 class：在本包之前就被改過的 class
   不換（console 印 [mdc-agent] NOT APPLIED）；別的 agent 在本包之後才改的，本包偵測不到。本包啟動時要修補的 class 已經被載入，
   就整包不啟用（印 [mdc-agent] DISARMED）。
-- console 印 [mdc-agent] ARMED＝修補已啟用；[mdc-agent] DISARMED（附原因）＝修補自己停用、照原版跑。
+- [mdc-agent] ARMED＝修補已啟用；[mdc-agent] DISARMED（附原因）＝修補自己停用、照原版跑。這兩行在遊戲開 console.txt 之前就印到標準輸出，
+  不會出現在 Zomboid/console.txt；請看 Zomboid/console.txt 裡的 [MinidoracatPatches] … compatible=true，以及每個模組一行 installed=。
 - 舊 v3.0 包必須整組 SHA 完全吻合才會接管或移除（不受目前遊戲版本影響）；辨識不了時先用舊版 uninstaller。
 - JVM 執行中不得移除修補。交易中斷時，先重跑管理器復原，再開遊戲。
 - 命令列：Install-Patches.bat -Action install -MemoryMb N（N 至少 3072）不詢問、直接把記憶體上限設成 N MB；
@@ -1006,8 +1009,10 @@ Boundaries
   not supported: a class that was changed before this package sees it is skipped
   ([mdc-agent] NOT APPLIED in the console), and changes another agent makes after this
   package cannot be detected.
-- The console (Zomboid/console.txt) shows [mdc-agent] ARMED when the patches are active
-  and [mdc-agent] DISARMED (with the reason) when they switched themselves off.
+- [mdc-agent] ARMED (the patches are active) and [mdc-agent] DISARMED (with the reason; they
+  switched themselves off) are printed to standard output before the game opens console.txt,
+  so they do not appear in Zomboid/console.txt. Zomboid/console.txt shows
+  [MinidoracatPatches] ... compatible=true and one installed= line per module.
 - Never remove patches while the game is running; the installer refuses (code 4).
 - Nothing is uploaded. Profiler captures stay in Zomboid/Lua/MinidoracatDevProfiler/captures/.
 "@
@@ -1016,7 +1021,7 @@ Minidoracat Client Patches $PACKAGE_VERSION macOS 版 / PZ $GAME_VERSION
 (English: README-INSTALL.txt)
 
 【這是什麼】
-只改你自己 Mac 上的遊戲，修四個問題、減輕兩個效能問題。42.22 起遊戲 jar 有簽章，修補改由一個小小的
+只改你自己 Mac 上的遊戲，修補幾個客戶端問題並減輕效能瓶頸。42.22 起遊戲 jar 有簽章，修補改由一個小小的
 Java agent 在遊戲載入時套上：安裝器把 $AGENT_JAR_NAME 放進 Project Zomboid.app/Contents/Java/.mdc-patches，
 並在 Project Zomboid.app/Contents/Info.plist 加一條啟動參數（-javaagent:...）。projectzomboid.jar 本身不會被改。
 $fixListZh
@@ -1101,7 +1106,8 @@ $modulesMacZh
 - 只在 Info.plist 加或拿掉自己那一條 -javaagent（排在 JVMOptions 最前面，比其他 agent 先啟動），以及你同意時改 -Xmx 的值；不改遊戲 JAR。
   其他 Java agent（-javaagent、-agentlib、-agentpath）照樣保留，但不支援和它們修改同一個 class：在本包之前就被改過的 class
   不換（console 印 [mdc-agent] NOT APPLIED）；別的 agent 在本包之後才改的，本包偵測不到。
-- console（Zomboid/console.txt）印 [mdc-agent] ARMED＝修補已啟用；[mdc-agent] DISARMED（附原因）＝修補自己停用、照原版跑。
+- [mdc-agent] ARMED＝修補已啟用；[mdc-agent] DISARMED（附原因）＝修補自己停用、照原版跑。這兩行在遊戲開 console.txt 之前就印到標準輸出，
+  不會出現在 Zomboid/console.txt；請看 Zomboid/console.txt 裡的 [MinidoracatPatches] … compatible=true，以及每個模組一行 installed=。
 - 遊戲執行中不得移除修補，安裝器會拒絕（代碼 4）。
 
 資料僅保存本機：Zomboid/Lua/MinidoracatDevProfiler/captures/。
@@ -1312,7 +1318,7 @@ Minidoracat Client Patches $PACKAGE_VERSION Linux 版 / PZ $GAME_VERSION
 (English: README-INSTALL.txt)
 
 【這是什麼】
-只改你自己電腦上的遊戲，修四個問題、減輕兩個效能問題。42.22 起遊戲 jar 有簽章，修補改由一個小小的
+只改你自己電腦上的遊戲，修補幾個客戶端問題並減輕效能瓶頸。42.22 起遊戲 jar 有簽章，修補改由一個小小的
 Java agent 在遊戲載入時套上：安裝器把 $AGENT_JAR_NAME 放進 projectzomboid/.mdc-patches，
 並在 projectzomboid/ProjectZomboid64.json 頂層 vmArgs 最前面加一條啟動參數（-javaagent:...）。projectzomboid.jar 本身不會被改。
 $fixListZh

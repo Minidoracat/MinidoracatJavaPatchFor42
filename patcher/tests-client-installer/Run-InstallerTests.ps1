@@ -1731,6 +1731,77 @@ try {
     $r = Invoke-Install @('profiler') $PkgV1
     Check ($r.Code -eq 7 -and $r.Out.Contains('pzopt/overrides/se/krka/kahlua/integration/LuaCaller.class')) '結束代碼 7，列出 pzopt 的檔案'
     Check (-not (Test-Path -LiteralPath (GameFile '.mdc-patches')) -and (Test-JsonIsOriginal)) '沒有寫入任何東西'
+
+    Start-Case '100. 沒有安裝紀錄但啟動設定還留著本包參數：status 警告遊戲可能開不起來'
+    Reset-GameDir
+    $r = Invoke-Install @('profiler') $PkgV1
+    Check ($r.Code -eq 0) '前置安裝成功'
+    Remove-Item -LiteralPath (GameFile '.mdc-patches') -Recurse -Force
+    $r = Invoke-Status $PkgV1
+    Check ($r.Code -eq 0 -and $r.Out.Contains('未安裝任何模組') -and $r.Out.Contains('沒有安裝紀錄') -and $r.Out.Contains('遊戲可能開不起來') -and $r.Out.Contains('全部移除')) '中文 status 警告啟動參數殘留且遊戲可能開不起來'
+    $r = Invoke-Status $PkgV1 'en'
+    Check ($r.Code -eq 0 -and $r.Out.Contains('no modules installed') -and $r.Out.Contains('no install record') -and $r.Out.Contains('may not start') -and $r.Out.Contains('Remove everything')) '英文 status 警告啟動參數殘留且遊戲可能開不起來'
+
+    Start-Case '101. 本包參數放在 windows 區段的 vmArgs：安裝／移除拒絕，status 警告'
+    Reset-GameDir
+    $nestedJson = $ORIG_JSON.Replace('"-XX:+UseZGC"', "`"-XX:+UseZGC`",`n`t`t`t`t`"$($ARG_PREFIX)core,profiler`"")
+    Write-TextFile (GameFile $LAUNCHER_REL) $nestedJson
+    $r = Invoke-Install @('profiler') $PkgV1
+    Check ($r.Code -eq 7 -and $r.Out.Contains('其他區段也有本包的啟動參數')) '安裝：代碼 7，說明其他區段也有本包參數'
+    Check ((Get-GameText $LAUNCHER_REL) -ceq $nestedJson -and -not (Test-Path -LiteralPath (GameFile '.mdc-patches'))) '安裝被擋下時啟動設定與目錄都沒有動'
+    $r = Invoke-UninstallAll
+    Check ($r.Code -eq 7 -and $r.Out.Contains('其他區段也有本包的啟動參數') -and (Get-GameText $LAUNCHER_REL) -ceq $nestedJson) '無安裝紀錄下全部移除：代碼 7、不改啟動設定'
+    $r = Invoke-Status $PkgV1
+    Check ($r.Code -eq 0 -and $r.Out.Contains('其他區段也有本包的啟動參數') -and $r.Out.Contains('手動刪掉')) '中文 status 警告其他區段參數並請手動刪掉'
+    $r = Invoke-Status $PkgV1 'en'
+    Check ($r.Code -eq 0 -and $r.Out.Contains('in another section') -and $r.Out.Contains('delete it by hand')) '英文 status 警告其他區段參數並請手動刪掉'
+    Reset-GameDir
+    $r = Invoke-Install @('profiler') $PkgV1
+    Check ($r.Code -eq 0) '正常安裝成功'
+    $installedNested = (Get-GameText $LAUNCHER_REL).Replace('"-XX:+UseZGC"', "`"-XX:+UseZGC`",`n`t`t`t`t`"-javaagent:$AGENT_REL=modules=core`"")
+    Write-TextFile (GameFile $LAUNCHER_REL) $installedNested
+    $r = Invoke-Uninstall @('profiler')
+    Check ($r.Code -eq 7 -and (Get-GameText $LAUNCHER_REL) -ceq $installedNested -and (Test-ModuleSet @('core', 'profiler'))) '部分移除：代碼 7、不動啟動設定與狀態'
+    $r = Invoke-UninstallAll
+    Check ($r.Code -eq 7 -and (Get-GameText $LAUNCHER_REL) -ceq $installedNested -and (Test-GameFile $AGENT_REL)) '全部移除：代碼 7、不刪 agent 與啟動設定'
+
+    Start-Case '102. 沒有安裝紀錄但 .mdc-patches 檔案還在：帶包可清、變造或無包拒刪、保留未知檔案'
+    Reset-GameDir
+    $r = Invoke-Install @('profiler') $PkgV1
+    Check ($r.Code -eq 0) '前置安裝成功'
+    Remove-Item -LiteralPath (GameFile '.mdc-patches/state.json') -Force
+    $r = Invoke-UninstallAll
+    Check ($r.Code -eq 8 -and (Test-GameFile $AGENT_REL) -and (Test-GameFile $LOADER_REL) -and -not (Test-JsonIsOriginal)) '沒帶安裝包無法驗 SHA：代碼 8，不刪檔也不改啟動設定'
+    $r = Invoke-UninstallAll $PkgV1
+    Check ($r.Code -eq 0 -and (Test-JsonIsOriginal) -and -not (Test-Path -LiteralPath (GameFile '.mdc-patches'))) '帶安裝包 SHA 吻合：拿掉參數並清掉 .mdc-patches'
+    Reset-GameDir
+    $r = Invoke-Install @('profiler') $PkgV1
+    Remove-Item -LiteralPath (GameFile '.mdc-patches/state.json') -Force
+    Write-TextFile (GameFile $AGENT_REL) 'tampered'
+    $r = Invoke-UninstallAll $PkgV1
+    Check ($r.Code -eq 8 -and (Test-GameFileIs $AGENT_REL 'tampered') -and (Test-GameFile $LOADER_REL) -and -not (Test-JsonIsOriginal)) 'agent 被變造：代碼 8，全部不動'
+    Reset-GameDir
+    $r = Invoke-Install @('profiler') $PkgV1
+    Remove-Item -LiteralPath (GameFile '.mdc-patches/state.json') -Force
+    Write-TextFile (GameFile '.mdc-patches/user-note.txt') 'keep-me'
+    $r = Invoke-UninstallAll $PkgV1
+    Check ($r.Code -eq 0 -and (Test-JsonIsOriginal) -and -not (Test-GameFile $AGENT_REL) -and -not (Test-GameFile $LOADER_REL) -and (Test-GameFileIs '.mdc-patches/user-note.txt' 'keep-me') -and $r.Out.Contains('不是本包的檔案')) '清掉本包檔案與參數，保留 .mdc-patches 內非本包檔案並警告'
+
+    Start-Case '103. 主選單 [5] 偵測新版 agent 形式 pzopt；只裝 profiler 與 pzopt 撞檔時不誤推相容版'
+    Reset-GameDir
+    Write-TextFile (GameFile 'pzopt/agent/pzopt-agent.jar') 'pzopt-agent'
+    $env:MDC_PATCHES_TEST_RAM_GB = '32'
+    try {
+        $r = & $Menu @('5', '1', 'Y', '', '0')
+        Check ($r.Code -eq 0 -and $r.Out.Contains('偵測到 PZ_Optimization') -and @(Get-TopVmArgs) -ccontains '-Xmx8192m') '只放 pzopt-agent.jar：選單 [5] 仍警告 PZ_Optimization，記憶體照改'
+    } finally { $env:MDC_PATCHES_TEST_RAM_GB = '8' }
+    Reset-GameDir
+    $r = Invoke-Install @('profiler') $PkgV1
+    & $SetPzopt 'se/krka/kahlua/integration/LuaCaller'
+    $r = Invoke-Status $PkgV1
+    Check ($r.Code -eq 0 -and $r.Out.Contains('PZ_Optimization 也換已安裝的修補要換的 class') -and -not $r.Out.Contains('改裝相容版')) '中文 status：只裝 profiler 撞到 pzopt 時不誤建議改裝相容版'
+    $r = Invoke-Status $PkgV1 'en'
+    Check ($r.Code -eq 0 -and $r.Out.Contains('PZ_Optimization also replaces') -and -not $r.Out.Contains('install the compatible version instead')) '英文 status：只裝 profiler 撞到 pzopt 時不誤建議改裝相容版'
 }
 finally {
     Write-Host ''

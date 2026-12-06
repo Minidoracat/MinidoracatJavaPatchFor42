@@ -1,5 +1,6 @@
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
@@ -242,7 +243,15 @@ final class LinuxPlatform implements Platform {
                 break;
             }
         }
-        if (hasPzoptClasspath(j) || pzoptArg) {
+        boolean pzoptAgent = false;
+        for (String a : PatchInstaller.otherAgents(config.allOptions())) {
+            if (a.toLowerCase(Locale.ROOT).contains("pzopt-agent.jar")) {
+                pzoptAgent = true;
+                break;
+            }
+        }
+        if (hasPzoptClasspath(j) || pzoptArg || pzoptAgent
+                || Files.isRegularFile(root.resolve("pzopt/agent/pzopt-agent.jar"), LinkOption.NOFOLLOW_LINKS)) {
             return List.of(zh
                     ? "偵測到 PZ_Optimization：它會在遊戲啟動時自己調整這個值，這裡改的可能被它改回去；請改用它自己的記憶體設定。"
                     : "PZ_Optimization was detected: it adjusts this value itself when the game starts, so a change made here may be undone; use its own memory setting instead.");

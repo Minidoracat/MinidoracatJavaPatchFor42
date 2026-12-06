@@ -30,22 +30,37 @@ is_app() {
 }
 
 APP=""
+FALLBACK_APP=""
 try_app() {
     if [ -z "$APP" ] && is_app "$1"; then APP="$1"; fi
+}
+try_steam_lib() {
+    local cand="$1/steamapps/common/ProjectZomboid/Project Zomboid.app"
+    if [ -z "$APP" ] && is_app "$cand"; then
+        if [ -f "$1/steamapps/appmanifest_108600.acf" ]; then
+            APP="$cand"
+        elif [ -z "$FALLBACK_APP" ]; then
+            FALLBACK_APP="$cand"
+        fi
+    fi
 }
 
 if [ -n "$PZ_APP" ]; then
     try_app "$PZ_APP"
     try_app "$PZ_APP/Project Zomboid.app"
 fi
-try_app "$STEAM/steamapps/common/ProjectZomboid/Project Zomboid.app"
-VDF="$STEAM/steamapps/libraryfolders.vdf"
-if [ -z "$APP" ] && [ -f "$VDF" ]; then
-    while IFS= read -r LIB; do
-        try_app "$LIB/steamapps/common/ProjectZomboid/Project Zomboid.app"
-    done <<EOF
+if [ -z "$APP" ]; then
+    try_steam_lib "$STEAM"
+    VDF="$STEAM/steamapps/libraryfolders.vdf"
+    if [ -z "$APP" ] && [ -f "$VDF" ]; then
+        while IFS= read -r LIB; do
+            [ -z "$LIB" ] && continue
+            try_steam_lib "$LIB"
+        done <<EOF
 $(sed -n 's/^[[:space:]]*"path"[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "$VDF" | sed 's/\\\\/\\/g')
 EOF
+    fi
+    [ -z "$APP" ] && APP="$FALLBACK_APP"
 fi
 
 while [ -z "$APP" ]; do

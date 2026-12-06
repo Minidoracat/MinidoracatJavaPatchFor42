@@ -70,6 +70,7 @@ is_native() {
 }
 
 GAME_DIR=""
+FALLBACK_GAME_DIR=""
 PROTON_DIR=""
 
 try_dir() {
@@ -89,6 +90,30 @@ try_dir() {
     fi
 }
 
+try_steam_lib() {
+    local lib="$1"
+    while [ "${lib%/}" != "$lib" ] && [ "$lib" != "/" ]; do
+        lib="${lib%/}"
+    done
+    [ -z "$lib" ] && return
+    local cand=""
+    local d="$lib/steamapps/common/ProjectZomboid"
+    if is_native "$d"; then
+        cand="$d"
+    elif is_native "$d/projectzomboid"; then
+        cand="$d/projectzomboid"
+    elif [ -z "$PROTON_DIR" ] && [ -f "$d/ProjectZomboid64.exe" ]; then
+        PROTON_DIR="$d"
+    fi
+    if [ -n "$cand" ] && [ -z "$GAME_DIR" ]; then
+        if [ -f "$lib/steamapps/appmanifest_108600.acf" ]; then
+            GAME_DIR="$cand"
+        elif [ -z "$FALLBACK_GAME_DIR" ]; then
+            FALLBACK_GAME_DIR="$cand"
+        fi
+    fi
+}
+
 if [ -n "${PZ_DIR:-}" ]; then
     try_dir "$PZ_DIR"
 fi
@@ -104,17 +129,18 @@ if [ -z "$GAME_DIR" ]; then
         "$HOME/snap/steam/common/.local/share/Steam"
     do
         [ -n "$GAME_DIR" ] && break
-        try_dir "$STEAM_ROOT/steamapps/common/ProjectZomboid"
+        try_steam_lib "$STEAM_ROOT"
         VDF="$STEAM_ROOT/steamapps/libraryfolders.vdf"
         if [ -z "$GAME_DIR" ] && [ -f "$VDF" ]; then
             # 一次還原 \" 與 \\；先存進變數再用 here-string，反斜線不會再被 here-document 處理一次
             LIBS="$(tr -d '\r' < "$VDF" | sed -n 's/^[[:space:]]*"path"[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' | sed 's/\\\(["\\]\)/\1/g')"
             while IFS= read -r LIB; do
                 [ -z "$LIB" ] && continue
-                try_dir "$LIB/steamapps/common/ProjectZomboid"
+                try_steam_lib "$LIB"
             done <<< "$LIBS"
         fi
     done
+    [ -z "$GAME_DIR" ] && GAME_DIR="$FALLBACK_GAME_DIR"
 fi
 
 if [ -z "$GAME_DIR" ] && [ -n "$PROTON_DIR" ]; then
