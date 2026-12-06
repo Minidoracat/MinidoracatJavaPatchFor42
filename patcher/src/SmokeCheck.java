@@ -4174,6 +4174,7 @@ public final class SmokeCheck {
         failed += checkAnimalCuts(jar, distJava);
         failed += checkTeleportWatch(jar, distJava);
         failed += checkSteamIpBan(jar, distJava);
+        failed += surfaceOffsetChecks(distJava, jar, false);
 
         // ---- W74 尋路執行緒觀測（docs/patches.md 2ci）----
         // 存在理由：判讀依賴原版每輪先跑 chunk／格子／載具／請求四個任務佇列（8 個 poll）、再 PathfindNative.update()、
@@ -4296,6 +4297,7 @@ public final class SmokeCheck {
         if (!compat) {
             failed += metaGridLockChecks(distJava, jar);
             failed += bloodSplatChecks(distJava, jar);
+            failed += surfaceOffsetChecks(distJava, jar, true);
         }
         return failed;
     }
@@ -11353,6 +11355,139 @@ public final class SmokeCheck {
                     got.equals(lock[3]) && !mutation.equals("none") && !sha256Hex(methodText(body)).equals(lock[3]));
         }
         return failed;
+    }
+
+    /** W116：42.22.2 原版 IsoGridSquare.fixPlacedItemRenderOffsets() 以 SKIP_DEBUG 讀入的 methodText SHA-256。 */
+    static final String FIX_PLACED_OFFSETS_SHA = "fa04c1fb9fc96d6cfa535d1c4b30d2f90984540b56d5a41f2047ec2e43774dc3";
+    /** W116：helper 不清緩衝，靠這兩個原版方法只看前 count 格（42.22.2 原版本體，同上算法）。 */
+    static final String PZ_ARRAY_CONTAINS_INT_SHA = "af9a2258c06d609e3e76e31c89f7203fa8857b42aa392394460363584e604fd3";
+    static final String PZ_ARRAY_INDEXOF_INT_SHA = "fad2f14b7c80289b0cd6379fcf99d1ce37d7ad573a586a8a12c38d9a62149b1a";
+
+    /**
+     * W116 同一格超過 8 種檯面高度時 fixPlacedItemRenderOffsets 越界（docs/patches.md 2dx），server 與 client 共用：
+     * 存在理由（{@code <clinit>} 的 {@code new int[8]} 與 helper 的 VANILLA_LENGTH 連動；紅＝官方可能已改，先重估撤刀）、
+     * SURFACE_OFFSETS 讀寫普查（含負對照）、原版本體 SHA 鎖（helper 依賴它每次先寫後讀、寫入位置小於物件數、第 9 格只寫正值，
+     * 以及 PZArrayUtil.contains／indexOf 只看前 count 格，所以緩衝不必清零；含負對照）、手術後全文、IsoGridSquare 其餘方法不變、
+     * helper 契約（含日誌 handler 型別鎖負對照）。
+     */
+    static int surfaceOffsetChecks(Path distJava, Path jar, boolean client) throws Exception {
+        int failed = 0;
+        String sq = "zombie/iso/IsoGridSquare";
+        String helper = "zombie/mdc/SurfaceOffsetGuard";
+        String tag = client ? "W116（client）" : "W116";
+        ClassNode vSq = classNodeFromJar(jar, sq);
+        ClassNode hNode = classNode(distJava, helper);
+        Object vanillaLength = hNode.fields.stream().filter(f -> f.name.equals("VANILLA_LENGTH")).map(f -> f.value).findFirst().orElse(null);
+        int puts = 0;
+        boolean intArray = false;
+        for (AbstractInsnNode in : declaredMethod(vSq, "<clinit>", "()V").instructions) {
+            if (isField(in, Opcodes.PUTSTATIC, sq, "SURFACE_OFFSETS", "[I")) {
+                puts++;
+                AbstractInsnNode newArray = prevReal(in);
+                AbstractInsnNode length = newArray == null ? null : prevReal(newArray);
+                intArray = newArray instanceof IntInsnNode na && na.getOpcode() == Opcodes.NEWARRAY && na.operand == Opcodes.T_INT
+                        && length instanceof IntInsnNode li && li.getOpcode() == Opcodes.BIPUSH && Integer.valueOf(li.operand).equals(vanillaLength);
+            }
+        }
+        boolean privateStatic = vSq.fields.stream().anyMatch(f -> f.name.equals("SURFACE_OFFSETS") && f.desc.equals("[I")
+                && f.access == (Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_FINAL));
+        failed += check(tag + " vanilla 前提：SURFACE_OFFSETS 是 private static final int[]，<clinit> 恰一次 bipush " + vanillaLength
+                        + "＋newarray int＋putstatic（helper VANILLA_LENGTH 與它相同）", privateStatic && puts == 1 && intArray);
+
+        List<ClassNode> nest = new ArrayList<>(List.of(vSq));
+        for (String member : vSq.nestMembers == null ? List.<String>of() : vSq.nestMembers) {
+            nest.add(classNodeFromJar(jar, member));
+        }
+        Map<String, Integer> wantTouches = Map.of("GETSTATIC " + sq + ".fixPlacedItemRenderOffsets()V", 7, "PUTSTATIC " + sq + ".<clinit>()V", 1);
+        Map<String, Integer> touches = surfaceOffsetTouches(nest);
+        failed += check(tag + " vanilla 前提：SURFACE_OFFSETS 在 IsoGridSquare 與它的 nest（" + (nest.size() - 1) + " 個）只被 fixPlacedItemRenderOffsets 讀 7 次、"
+                + "<clinit> 寫 1 次（實際 " + touches + "）", touches.equals(wantTouches));
+        ClassNode touchMut = classNodeFromJar(jar, sq);
+        MethodNode removeTile = declaredMethod(touchMut, "RemoveTileObject", "(Lzombie/iso/IsoObject;Z)I");
+        if (removeTile != null) {
+            removeTile.instructions.insert(new FieldInsnNode(Opcodes.GETSTATIC, sq, "SURFACE_OFFSETS", "[I"));
+        }
+        failed += check(tag + " 普查負對照：RemoveTileObject 多讀一次 SURFACE_OFFSETS → 普查變紅",
+                removeTile != null && !surfaceOffsetTouches(List.of(touchMut)).equals(wantTouches));
+
+        failed += shaLocks(jar, tag, new String[][]{
+                {sq, "fixPlacedItemRenderOffsets", "()V", FIX_PLACED_OFFSETS_SHA},
+                {"zombie/util/list/PZArrayUtil", "contains", "([III)Z", PZ_ARRAY_CONTAINS_INT_SHA},
+                {"zombie/util/list/PZArrayUtil", "indexOf", "([III)I", PZ_ARRAY_INDEXOF_INT_SHA}});
+
+        MethodNode vFix = declaredMethod(vSq, "fixPlacedItemRenderOffsets", "()V");
+        MethodNode pFix = method(distJava, sq, "fixPlacedItemRenderOffsets", "()V");
+        String vText = methodText(vFix);
+        String sizeCall = "INVOKEINTERFACE java/util/List.size ()I (itf)\n";
+        String offsetsRead = "GETSTATIC " + sq + ".SURFACE_OFFSETS : [I\n";
+        String ret = "    RETURN\n";
+        String want = vText.replace(sizeCall, "INVOKESTATIC " + helper + ".size (Ljava/util/List;)I\n")
+                .replace(offsetsRead, offsetsRead + "    INVOKESTATIC " + helper + ".offsets ([I)[I\n")
+                .replace(ret, "    ALOAD 0\n    INVOKESTATIC " + helper + ".after (L" + sq + ";)V\n" + ret);
+        failed += check(tag + " 手術後：唯一 List.size 同形改道 size、7 個 getstatic SURFACE_OFFSETS 後各接 offsets、唯一 RETURN 前 aload_0＋after，其餘指令與 frames 不變",
+                occurrences(vText, sizeCall) == 1 && occurrences(vText, offsetsRead) == 7 && occurrences(vText, ret) == 1
+                        && vFix.tryCatchBlocks.isEmpty() && want.equals(methodText(pFix)));
+        ClassNode pSq = classNode(distJava, sq);
+        List<String> skip = new ArrayList<>(List.of("fixPlacedItemRenderOffsets()V"));
+        if (!client) {
+            // 伺服器的同一個 ClassPatch 另有 W60／W37（AddWorldInventoryItem）與 W66（removeGrass），各自的段落驗
+            skip.add("AddWorldInventoryItem(Lzombie/inventory/InventoryItem;FFFZZ)Lzombie/inventory/InventoryItem;");
+            skip.add("removeGrass()Z");
+        }
+        List<String> changed = new ArrayList<>();
+        for (MethodNode v : vSq.methods) {
+            if (skip.contains(v.name + v.desc)) {
+                continue;
+            }
+            MethodNode p = declaredMethod(pSq, v.name, v.desc);
+            if (p == null || !methodText(v).equals(methodText(p))) {
+                changed.add(v.name + v.desc);
+            }
+        }
+        failed += check(tag + " 負對照：IsoGridSquare 其餘方法（含三個呼叫者 AddSpecialObject、AddTileObject、RemoveTileObject 與 <clinit>）不變"
+                + (changed.isEmpty() ? "" : "（變了 " + changed + "）"), changed.isEmpty() && pSq.methods.size() == vSq.methods.size());
+
+        MethodNode hSize = declaredMethod(hNode, "size", "(Ljava/util/List;)I");
+        String logViolations = logHandlerViolations(hNode);
+        failed += check(tag + " helper 契約：size 恰呼叫一次原版 List.size 且不在 try 內；DebugLog.log 在 try 內、handler 恰為 RuntimeException＋LinkageError（Error 穿透）"
+                + logViolations, hSize != null && countExactCalls(hSize, Opcodes.INVOKEINTERFACE, "java/util/List", "size", "()I") == 1
+                && callsInTry(hSize, Opcodes.INVOKEINTERFACE, "java/util/List", "size", "()I") == 0 && logViolations.isEmpty());
+        ClassNode widened = classNode(distJava, helper);
+        ClassNode narrowed = classNode(distJava, helper);
+        MethodNode wAfter = declaredMethod(widened, "after", "(L" + sq + ";)V");
+        MethodNode nAfter = declaredMethod(narrowed, "after", "(L" + sq + ";)V");
+        boolean mutable = wAfter != null && nAfter != null && wAfter.tryCatchBlocks.size() == 2 && nAfter.tryCatchBlocks.size() == 2;
+        if (mutable) {
+            wAfter.tryCatchBlocks.get(0).type = "java/lang/Throwable";
+            nAfter.tryCatchBlocks.removeIf(t -> "java/lang/LinkageError".equals(t.type));
+        }
+        failed += check(tag + " 日誌 handler 型別鎖負對照：after 的 catch 放寬成 Throwable、收窄成只有 RuntimeException 都會紅",
+                mutable && !logHandlerViolations(widened).isEmpty() && !logHandlerViolations(narrowed).isEmpty());
+        return failed;
+    }
+
+    /** SURFACE_OFFSETS 的 GETSTATIC／PUTSTATIC 次數，key＝「opcode 類別.方法描述」。 */
+    static Map<String, Integer> surfaceOffsetTouches(List<ClassNode> classes) {
+        Map<String, Integer> out = new java.util.TreeMap<>();
+        for (ClassNode cn : classes) {
+            for (MethodNode m : cn.methods) {
+                for (AbstractInsnNode in : m.instructions) {
+                    if (in instanceof FieldInsnNode fi && fi.owner.equals("zombie/iso/IsoGridSquare") && fi.name.equals("SURFACE_OFFSETS")) {
+                        out.merge((fi.getOpcode() == Opcodes.GETSTATIC ? "GETSTATIC " : fi.getOpcode() == Opcodes.PUTSTATIC ? "PUTSTATIC " : "OTHER ")
+                                + cn.name + "." + m.name + m.desc, 1, Integer::sum);
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    static int occurrences(String text, String part) {
+        int n = 0;
+        for (int at = text.indexOf(part); at >= 0; at = text.indexOf(part, at + part.length())) {
+            n++;
+        }
+        return n;
     }
 
     /** W91：updateInternal2 恰 2 個 checkIsNearVehicle()，每個都在 checkIsNearWall→pop→aload_0→呼叫→pop→aload_0→updateExt 之間。 */

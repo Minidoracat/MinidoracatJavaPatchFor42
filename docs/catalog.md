@@ -2,7 +2,7 @@
 
 [English](catalog.en.md) | **繁體中文** · [回到 README](../README.zh-TW.md)
 
-本 repo 的所有修補，依類別分表：原版哪裡出錯、修補做什麼、有沒有回報給 TIS。第一欄的連結會開啟那項修補在 [patches.md](patches.md) 的技術說明（附 bytecode 證據的根因、安全論證、檢查、實測結果）。42.22.2 的伺服器修補共 95 個 patched class、307 個命中點、125 個 helper class。
+本 repo 的所有修補，依類別分表：原版哪裡出錯、修補做什麼、有沒有回報給 TIS。第一欄的連結會開啟那項修補在 [patches.md](patches.md) 的技術說明（附 bytecode 證據的根因、安全論證、檢查、實測結果）。42.22.2 的伺服器修補共 95 個 patched class、316 個命中點、126 個 helper class。
 
 
 狀態欄以 42.22.2 的預設值為準。每項伺服器修補都有 `-Dmdc.*` 開關可回原版（見各節）。**TIS** 欄：編號連到我們的論壇回報；「草稿」表示回報已寫好但還沒發；「未回報」表示還沒寫。42.22.2 由官方修掉而退役的修補移到[官方已修](#官方已修)。
@@ -23,6 +23,7 @@
 | W105 非主執行緒的 engine 登記／移除（[2dm](patches.md#2dm)） | 42.22.2 的 `GameEntityManager.UnregisterEntity` 不看是否登記過就呼叫 `engine.removeEntity`，拖車裡有動物的車在 `ServerPlayersVehicles` 執行緒載入時，就在那條執行緒寫 engine 的待處理佇列與非執行緒安全的操作物件池。池的 `free` 先放回再 reset，兩條執行緒交錯時佇列留下 entity 為 null 的移除，之後每個 tick 都在 `GameEntityManager.Update` 拋 `key cannot be null`、略過那個 tick 剩下的工作（搬物品與各種動作全部卡住，直到重啟；本服一次）。 | 非主執行緒的 engine 加入／移除排進 FIFO，主執行緒在自己呼叫 engine 之前、每個 tick `engine.update()` 之前、`Save` 之前依序執行；只延後 engine 那一步，ID 表照原版即時處理。 | [#103601](https://theindiestone.com/forums/topic/103601-42222-mp-dedicated-loading-a-trailer-with-animals-writes-the-entity-engine-from-the-serverplayersvehicles-thread-a-null-pending-remove-then-breaks-every-server-tick/) |
 | W106 待處理佇列單筆壞資料不再卡死主迴圈（[2dn](patches.md#2dn)） | `EngineEntityManager.processPendingOperations` 在清空佇列之前拋例外，一筆壞資料（entity 為 null、已登記又被加入、listener 拋例外）就一直留著、每個 tick 重拋。 | entity 為 null 的那筆略過並記錄；單筆拋 `RuntimeException` 時收好那個 entity 的旗標、記錄後繼續，迴圈照原版清空佇列。`Error` 照常外拋。 | [#103601](https://theindiestone.com/forums/topic/103601-42222-mp-dedicated-loading-a-trailer-with-animals-writes-the-entity-engine-from-the-serverplayersvehicles-thread-a-null-pending-remove-then-breaks-every-server-tick/) |
 | W107 背景載車時的拖車動物（[2do](patches.md#2do)） | 車在 `ServerPlayersVehicles` 執行緒載入時，在那條執行緒把存檔裡的動物放進拖車：把動物移出世界（engine、cell 清單、雞舍、動物區域），並寫主迴圈在用的動物同步表。這是 W105 背景呼叫的已知來源。 | `BaseVehicle.load` 的兩個 `addAnimalInTrailer` 在非主執行緒時排隊，在主執行緒、那個 chunk 的 `processMain` 開頭（車加進世界之前）執行，結果與原版相同。 | [#103601](https://theindiestone.com/forums/topic/103601-42222-mp-dedicated-loading-a-trailer-with-animals-writes-the-entity-engine-from-the-serverplayersvehicles-thread-a-null-pending-remove-then-breaks-every-server-tick/) |
+| W116 同一格超過 8 種檯面高度（[2dx](patches.md#2dx)） | `IsoGridSquare.fixPlacedItemRenderOffsets` 用固定 8 格的 static 陣列收集格子上不同的檯面高度，矮箱等家具疊到第 9 層以上就丟 `ArrayIndexOutOfBoundsException`。之後在那格加或移任何物件都會丟，呼叫者後面的碰撞、尋路、LOS、`IsoRegions` 更新與 `OnTileRemoved` 事件都被跳過，地上物品的高度也沒更新（本服 66 次、17 格）。 | 這個方法改用每條執行緒一份、跟著物件數長大的緩衝，演算法照原版：8 種以內的結果與原版逐位相同，超過 8 種時吸附到全部高度，並記一行 log。client 包也有同一刀。 | 未回報 |
 
 ## 資料完整性：chunk、動物與車輛遺失
 
@@ -151,6 +152,7 @@
 | W100 沒有模型的武器類物品每次重畫都丟例外（[2dh](patches.md#2dh)） | `ItemModelRenderer.itemHasModel` 對武器直接查 `getModelScript(item.getStaticModel())`，不檢查名稱。沒有 `WorldStaticModel`、`StaticModel`、`WeaponSprite` 的武器類物品（原版留下的開發用物品 `Base.FISH_DEV_ITEM`）名稱是 null，`ScriptBucketCollection.getScript` 丟 `NullPointerException`。地上只要有一件，視野內有它的每位玩家每次重畫都丟一次，錯誤數字一直跳（玩家 log 83 秒 401 筆）。 | 名稱是 null 時當成「沒有模型」，照原版對其他沒有模型的物品的做法改畫圖示；其餘照原版。 | [#103597](https://theindiestone.com/forums/topic/103597-42222-sp-basefish_dev_item-has-no-model-on-the-floor-or-in-the-hand-it-throws-a-nullpointerexception-every-frame/) |
 | W101 沒有模型的武器類物品拿在手上每幀丟例外（[2di](patches.md#2di)） | `ModelManager.addEquippedModelInstance` 把武器的 `getStaticModel()` 不經檢查交給 `addStatic`；和 W100 同一種物品名稱是 null，`ScriptManager.getItemName` 丟例外。`GameWindow.frameStep` 接住，那一幀後面的更新沒有執行，下一幀再來一次（原版實測 8 秒 1959 筆）。 | 沒有模型名稱的武器改走原版的非武器分支：手上不掛模型，和其他沒有模型的物品相同；其餘照原版。 | [#103597](https://theindiestone.com/forums/topic/103597-42222-sp-basefish_dev_item-has-no-model-on-the-floor-or-in-the-hand-it-throws-a-nullpointerexception-every-frame/) |
 | W108 引擎沒熄火就下車走遠，回來後車門打不開（[2dp](patches.md#2dp)） | 單機：引擎發動中（推測警報響或警笛開著也一樣）下車走遠，車改由 meta 模擬；走回來時遊戲新建一台車，先照它自己的零件建好門與引擎蓋的模型，`VirtualVehicle.removeFromMeta` 才用 `adoptParts` 換上 meta 期間的零件。模型仍綁著被換掉的舊零件：車門、引擎蓋的位置跑掉，而且打不開。 | 收養後把每個零件模型改綁到車上現在同一個 id 的零件，模型不增減、不重建；其餘照原版。多人遊戲不會走到這條路。 | [#99519](https://theindiestone.com/forums/topic/99519-42202-vehicle-state-reloading-with-engine-on/) |
+| W116 疊高的家具一動就跳錯誤（[2dx](patches.md#2dx)） | 同一格疊出超過 8 種檯面高度後，客戶端收到伺服器移除物件或自己放物件時，`IsoGridSquare.fixPlacedItemRenderOffsets` 丟 `ArrayIndexOutOfBoundsException`：地上物品的高度沒更新，後面的碰撞與 LOS 更新也被跳過。 | 與伺服器同一刀，在標準版與省記憶體版。相容版不裝，因為 PZ_Optimization 也換 `IsoGridSquare`。 | 未回報 |
 
 ## Native 防護（Linux dedicated server）
 

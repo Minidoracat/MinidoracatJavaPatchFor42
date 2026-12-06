@@ -1794,6 +1794,18 @@ public final class PatchConfig {
                 "sendToRelative", "(Lzombie/network/PacketTypes$PacketType;FF[Ljava/lang/Object;)V",
                 zoneGuard, "sendToRelative"));
         grassSync.expectedHits = 2;
+        // ---- W116 同一格超過 8 種檯面高度時 fixPlacedItemRenderOffsets 越界（docs/patches.md 2dx）----
+        // 原版把不同的檯面高度寫進 private static final int[8] SURFACE_OFFSETS，第 9 種就 AIOOBE，AddSpecialObject／AddTileObject／
+        // RemoveTileObject 的後段（LOS、燈光、碰撞、尋路、IsoRegions、OnTileRemoved）跟著沒跑。唯一的 List.size 改道備好長度 ≥ 物件數的
+        // 本執行緒緩衝，7 個 getstatic SURFACE_OFFSETS 換成它，RETURN 前只做觀測。-Dmdc.surfaceOffsetGuard=off 回原版。
+        String surfaceGuard = "zombie/mdc/SurfaceOffsetGuard";
+        Patcher.MethodOps surfaceOffsets = dropSquare.method("fixPlacedItemRenderOffsets", "()V");
+        surfaceOffsets.redirects.add(new Patcher.Site(Opcodes.INVOKEINTERFACE, "java/util/List", "size", "()I",
+                surfaceGuard, "size"));
+        surfaceOffsets.fieldGetSwap = new Patcher.FieldGetSwap(Opcodes.GETSTATIC, "zombie/iso/IsoGridSquare",
+                "SURFACE_OFFSETS", "[I", surfaceGuard, "offsets");
+        surfaceOffsets.tailCall = new Patcher.TailCall(surfaceGuard, "after", "(Lzombie/iso/IsoGridSquare;)V");
+        surfaceOffsets.expectedHits = 9;   // javap offset 4 List.size；55、67、87、172、181、192、210 getstatic；RETURN 前 1
         Patcher.ClassPatch metaGrid = new Patcher.ClassPatch("zombie/iso/IsoMetaGrid");
         Patcher.MethodOps metaGridLoad = metaGrid.method("load", "(Ljava/nio/ByteBuffer;)V");
         metaGridLoad.redirects.add(new Patcher.Site(Opcodes.INVOKESTATIC, "zombie/iso/areas/DesignationZone",
@@ -2331,13 +2343,26 @@ public final class PatchConfig {
         blood.expectedHits = 12;   // head 1＋ArrayList.get 6＋ArrayList.size 3＋BoundedQueue.size 1＋BoundedQueue.get 1
         patches.add(fboCell);
 
+        // ---- W116 同一格超過 8 種檯面高度時 fixPlacedItemRenderOffsets 越界（docs/patches.md 2dx；與伺服器同一刀）----
+        // 客戶端收到伺服器的移除（RemoveTileObject）、自己放東西時都會走到。PZ_Optimization 也換 IsoGridSquare，相容版不裝。
+        String surfaceGuard = "zombie/mdc/SurfaceOffsetGuard";
+        Patcher.ClassPatch gridSquare = new Patcher.ClassPatch("zombie/iso/IsoGridSquare");
+        Patcher.MethodOps surfaceOffsets = gridSquare.method("fixPlacedItemRenderOffsets", "()V");
+        surfaceOffsets.redirects.add(new Patcher.Site(Opcodes.INVOKEINTERFACE, "java/util/List", "size", "()I",
+                surfaceGuard, "size"));
+        surfaceOffsets.fieldGetSwap = new Patcher.FieldGetSwap(Opcodes.GETSTATIC, "zombie/iso/IsoGridSquare",
+                "SURFACE_OFFSETS", "[I", surfaceGuard, "offsets");
+        surfaceOffsets.tailCall = new Patcher.TailCall(surfaceGuard, "after", "(Lzombie/iso/IsoGridSquare;)V");
+        surfaceOffsets.expectedHits = 9;   // javap offset 4 List.size；55、67、87、172、181、192、210 getstatic；RETURN 前 1
+        patches.add(gridSquare);
+
         return patches;
     }
 
     /**
      * client-fixes-compat：client() 裡不碰 PZ_Optimization 這類替換遊戲 class 的 MOD 所換 class 的幾刀——BaseVehicle（W54、W61、
      * W62、W65）、VehiclePacket（W63）、VirtualVehicle（W108）。它也換的貼圖三個 class、WorldStreamer、AnimationPlayer（W55）、
-     * IsoChunk、RoomDef、FBORenderCutaways（W57、W68）與 FBORenderCell（W84，另含 IsoChunk 建構子）不裝；W68 要鎖住全部呼叫點，所以 IsoBuilding、DataRoot、MetaGridPacket
+     * IsoChunk、RoomDef、FBORenderCutaways（W57、W68）、FBORenderCell（W84，另含 IsoChunk 建構子）與 IsoGridSquare（W116）不裝；W68 要鎖住全部呼叫點，所以 IsoBuilding、DataRoot、MetaGridPacket
      * 也不裝。ClassPatch 直接取自 client(false)，手術與完整版逐位相同。
      */
     public static List<Patcher.ClassPatch> clientCompat() {

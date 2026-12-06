@@ -201,6 +201,7 @@ $helperEntries = @(
     'zombie/network/packets/vehicle/MdcUnseatedVehicleWatch$Episode.class',
     'zombie/network/packets/vehicle/MdcUnseatedVehicleWatch$Origin.class',
     'zombie/network/packets/vehicle/MdcUnseatedVehicleWatch$Request.class',
+    'zombie/mdc/SurfaceOffsetGuard.class',
     'zombie/mdc/PatchInfo.class'
 )
 $manifestLines = foreach ($entry in $helperEntries) {
@@ -1187,6 +1188,22 @@ java -Xverify:all -cp "$R\work\out;$TJ" zombie.network.packets.ClothingStateGuar
 Assert-Ok "ClothingStateGuardTest（vanilla，jar 原版負對照）"
 java -Xverify:all -cp $csgCp zombie.network.packets.ClothingStateGuardTest logthrow
 Assert-Ok "ClothingStateGuardTest（logthrow on，日誌拋例外時保護照做、Error 照常外拋）"
+
+Write-Host "[9zzw/10] 同一格超過 8 種檯面高度驗證（W116）：真 fixPlacedItemRenderOffsets；1 種、8 種、0 物件、只有地上物品、extendedPlacement、高度不是由低到高與參考實作逐位相同；9 種與 13 種 on 不丟例外且結果等於陣列無上限的參考實作、越界次數照實計，緩衝長大後再跑 8 種不誤報；console 的 W116 行內容正確，前 20 次逐筆、之後每 100 次一行；連續 25 次走限頻分支；隨機 2000 格逐位比對；兩條執行緒交錯 on 各用各的緩衝；off（kill switch）與 jar 原版丟 Index 8 越界、物品高度不動、共用陣列被另一格蓋掉、不記 W116 行（負對照）；日誌串流丟 RuntimeException 時照常跑完、丟 OutOfMemoryError 時照常外拋（logthrow）；三種模式 8 種以內的 surface-digest 相同..."
+$sogDigests = @{}
+foreach ($run in @(@('on', @(), "$R\work\out;$R\dist\java;$TJ"), @('off', @('-Dmdc.surfaceOffsetGuard=off'), "$R\work\out;$R\dist\java;$TJ"), @('vanilla', @(), "$R\work\out;$TJ"), @('logthrow', @(), "$R\work\out;$R\dist\java;$TJ"))) {
+    $jvmArgs = @($run[1])
+    # 原版負對照比對越界訊息；不關 fast throw 的話 C2 編譯後丟沒有訊息的預配例外
+    $runOutput = java -Xverify:all -XX:-OmitStackTraceInFastThrow @jvmArgs -cp $run[2] zombie.mdc.SurfaceOffsetGuardTest $run[0]
+    $code = $LASTEXITCODE
+    $runOutput | ForEach-Object { Write-Host $_ }
+    if ($code -ne 0) { throw "SurfaceOffsetGuardTest $($run[0]) 失敗 (exit=$code)" }
+    $sogDigests[$run[0]] = @($runOutput | Where-Object { $_ -like 'surface-digest=*' })
+}
+if ($sogDigests['on'].Count -ne 1 -or $sogDigests['on'][0] -ne $sogDigests['off'][0] -or $sogDigests['on'][0] -ne $sogDigests['vanilla'][0]) {
+    throw "W116 surface-digest on／off／vanilla 不一致：$($sogDigests['on']) / $($sogDigests['off']) / $($sogDigests['vanilla'])"
+}
+Write-Host "  W116 on／off／vanilla surface-digest 相同"
 
 Write-Host "[10/10] entity removal 尺度 benchmark（時間只報告，不設機器相依閾值）..."
 java -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.FastIdentityArrayRemovalBenchmark

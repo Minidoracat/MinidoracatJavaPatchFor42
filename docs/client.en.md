@@ -74,7 +74,7 @@ package (the one that only came with `uninstall.bat`).
 | Module | Purpose |
 |---|---|
 | `core` | Shared Lua bridge, installation fingerprint check and startup status; installed automatically |
-| `client-fixes-standard` | Texture leak fixes, 4 GiB texture wait limit, chunk streaming log, player-built room disconnect fixes (two), vehicle animation speed-ups, vehicle teleport fixes (three), vehicle-under-the-floor fix, floor blood speed-up, fix for ground items without a model, fix for car doors that will not open after walking away with the engine running (32 GB RAM or more) |
+| `client-fixes-standard` | Texture leak fixes, 4 GiB texture wait limit, chunk streaming log, player-built room disconnect fixes (two), vehicle animation speed-ups, vehicle teleport fixes (three), vehicle-under-the-floor fix, floor blood speed-up, fix for ground items without a model, fix for car doors that will not open after walking away with the engine running, fix for errors when placing or removing things on a tile with furniture stacked too high (32 GB RAM or more) |
 | `client-fixes-lowmem` | The same fixes with the vanilla 50 MiB texture limit; excludes the other variants |
 | `client-fixes-compat` | Only the vehicle fixes (vehicle animation speed-up, the three teleport fixes, vehicle under the floor, car doors that will not open after walking away with the engine running), for use next to mods that replace the other classes (for example PZ_Optimization); excludes the other variants |
 | `profiler` | DevProfiler for mod developers (Java → Lua call timing, CSV/JFR export); its UI is the separate mod `MinidoracatDevProfilerFor42` |

@@ -24,6 +24,7 @@ Both load as a Java agent; the official `projectzomboid.jar` is not modified. Af
 - **Frame rate.** Modded vehicles with moving parts (KI5 and others) are re-animated every frame even when parked, and floor blood after a horde is scanned splat by splat. ([W54](docs/patches.en.md#2br), [W55](docs/patches.en.md#2bs), [W84](docs/patches.en.md#2cs))
 - **Error flood from an item without a model**, on the ground or in the hand. ([W100](docs/patches.en.md#2dh), [W101](docs/patches.en.md#2di))
 - **Car doors that will not open** (single player): leave a car with the engine running, walk away and come back, and the doors and hood are out of place. ([W108](docs/patches.en.md#2dp))
+- **Errors from tall furniture stacks.** Once one tile holds more than 8 different surface heights (for example, low crates stacked nine high), placing or removing anything there throws an error and items on the floor keep the wrong height. The server patches fix the server side too. ([W116](docs/patches.en.md#2dx))
 
 There are three variants and the installer recommends one: **standard** (32 GB of RAM or more), **low-memory** (the same fixes with vanilla's texture limit) and **compatible** (the vehicle fixes only, for use next to mods that replace game classes, such as PZ_Optimization). Every client patch is in the [patch catalog](docs/catalog.en.md#client-patches-release-package).
 

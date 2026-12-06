@@ -191,6 +191,17 @@ public final class LoadCheck {
                     }
                     System.out.println("item model null guard OK ItemModelNullGuard.getModelScript(ScriptManager,String)、"
                             + "tryCastTo(Object,Class) 簽名一致");
+                    Class<?> surfaceGuard = Class.forName("zombie.mdc.SurfaceOffsetGuard", false, cl);
+                    for (var sig : new Object[][]{
+                            { "size", new Class<?>[]{ java.util.List.class }, int.class },
+                            { "offsets", new Class<?>[]{ int[].class }, int[].class },
+                            { "after", new Class<?>[]{ Class.forName("zombie.iso.IsoGridSquare", false, cl) }, void.class } }) {
+                        var m = surfaceGuard.getDeclaredMethod((String)sig[0], (Class<?>[])sig[1]);
+                        if (m.getReturnType() != sig[2] || (m.getModifiers() & psf) != psf) {
+                            throw new NoSuchMethodException("SurfaceOffsetGuard." + sig[0] + " signature");
+                        }
+                    }
+                    System.out.println("surface offset guard OK SurfaceOffsetGuard.size(List)、offsets(int[])、after(IsoGridSquare) 簽名一致");
                 }
                 System.out.println("全部 " + lines.size() + " 個 class 連結驗證通過");
                 return;

@@ -11,7 +11,7 @@ if (-not (Test-Path -LiteralPath $JAVAC)) { throw '找不到 JDK 25' }
 $JAR = Join-Path $R 'work/projectzomboid.jar'
 if (-not (Test-Path -LiteralPath $JAR)) { throw '缺 work/projectzomboid.jar' }
 $GAME_VERSION = '42.22.2'
-$PACKAGE_VERSION = '0.3.8'
+$PACKAGE_VERSION = '0.3.10'
 $DIST = Join-Path $R 'dist-client-modular'
 $OUT = Join-Path $R 'work/out-client-modular'
 $GEN = Join-Path $R 'work/gen-client-modular'
@@ -91,10 +91,10 @@ Write-Host '[3/8] 產生各模組 payload 與逐方法守門'
 $recipes = @(
     @{ id='core'; mode='client-core'; name='核心元件（自動安裝）'; nameEn='Core components (installed automatically)'; version=$coreVersion; requires=@() },
     @{ id='profiler'; mode='client-profiler'; name='DevProfiler 效能分析工具（模組開發者用）'; nameEn='DevProfiler performance tool (for mod developers)'; version=$coreVersion; requires=@('core') },
-    @{ id='client-fixes-standard'; mode='client'; name='客戶端修復・標準版（記憶體 32GB 以上）'; nameEn='Client fixes - standard (32 GB RAM or more)'; version="v3.10($sourceRef)"; requires=@('core'); group='client-fixes' },
-    @{ id='client-fixes-lowmem'; mode='client-lowmem'; name='客戶端修復・省記憶體版（記憶體 32GB 以下）'; nameEn='Client fixes - low memory (less than 32 GB RAM)'; version="v3.10-lowmem($sourceRef)"; requires=@('core'); group='client-fixes' },
+    @{ id='client-fixes-standard'; mode='client'; name='客戶端修復・標準版（記憶體 32GB 以上）'; nameEn='Client fixes - standard (32 GB RAM or more)'; version="v3.11($sourceRef)"; requires=@('core'); group='client-fixes' },
+    @{ id='client-fixes-lowmem'; mode='client-lowmem'; name='客戶端修復・省記憶體版（記憶體 32GB 以下）'; nameEn='Client fixes - low memory (less than 32 GB RAM)'; version="v3.11-lowmem($sourceRef)"; requires=@('core'); group='client-fixes' },
     # 相容版：只裝 PZ_Optimization 這類 MOD 不替換的 class（PatchConfig.clientCompat），helper 只帶這幾刀用到的
-    @{ id='client-fixes-compat'; mode='client-compat'; name='客戶端修復・相容版（只含車輛修補）'; nameEn='Client fixes - compatible (vehicle fixes only)'; version="v3.10-compat($sourceRef)"; requires=@('core'); group='client-fixes';
+    @{ id='client-fixes-compat'; mode='client-compat'; name='客戶端修復・相容版（只含車輛修補）'; nameEn='Client fixes - compatible (vehicle fixes only)'; version="v3.11-compat($sourceRef)"; requires=@('core'); group='client-fixes';
        helpers=@('zombie/mdc/PatchInfo.class', 'zombie/mdc/VehicleAnimGate.class', 'zombie/mdc/VehicleAnimGate$PoseState.class',
                  'zombie/mdc/VehicleClampGuard.class', 'zombie/mdc/VehicleOrphanGuard.class', 'zombie/vehicles/MdcVehicleSinkGuard.class',
                  'zombie/mdc/VehicleModelRebind.class') }
@@ -164,6 +164,8 @@ foreach ($recipe in $recipes) {
 Write-Host '[5/8] 執行新核心與既有 client 修復行為測試（測試 jar）'
 $testSources = @((Get-ChildItem "$R\patcher\tests-client" -Recurse -Filter '*.java').FullName)
 $testSources += @((Get-ChildItem "$R\patcher\tests-profiler" -Recurse -Filter '*.java').FullName)
+# W116 的行為測試和伺服器 build.ps1 共用一份（兩邊 helper 同名、同欄位）
+$testSources += "$R\patcher\tests\surface-offset-guard\zombie\mdc\SurfaceOffsetGuardTest.java"
 if (Test-Path "$R\patcher\tests-client-common") {
     $testSources += @((Get-ChildItem "$R\patcher\tests-client-common" -Recurse -Filter '*.java').FullName)
 }
@@ -258,6 +260,21 @@ foreach ($id in @('client-fixes-standard', 'client-fixes-lowmem', 'client-fixes-
             throw "W84 blood-digest on／verify／off 不一致 $id：$($bloodDigests['on']) / $($bloodDigests['verify']) / $($bloodDigests['off'])"
         }
         Write-Host "  W84 on／verify／off blood-digest 相同（$id）"
+        # W116：on、off、logthrow 各跑一次（off＝kill switch 實跑，第 9 種高度照原版丟 Index 8 越界＝原版負對照；logthrow＝日誌丟例外時照常跑完、Error 照常外拋），on 與 off 8 種以內的 surface-digest 必須相同
+        $surfaceDigests = @{}
+        foreach ($run in @(@('on', @()), @('off', @('-Dmdc.surfaceOffsetGuard=off')), @('logthrow', @()))) {
+            $jvmArgs = @($run[1])
+            # 原版負對照比對越界訊息；不關 fast throw 的話 C2 編譯後丟沒有訊息的預配例外
+            $runOutput = & $JAVA --enable-native-access=ALL-UNNAMED -Xverify:all -XX:-OmitStackTraceInFastThrow @jvmArgs -cp $cp zombie.mdc.SurfaceOffsetGuardTest $run[0]
+            $code = $LASTEXITCODE
+            $runOutput | ForEach-Object { Write-Host $_ }
+            if ($code -ne 0) { throw "SurfaceOffsetGuardTest $($run[0]) $id 失敗 (exit=$code)" }
+            $surfaceDigests[$run[0]] = @($runOutput | Where-Object { $_ -like 'surface-digest=*' })
+        }
+        if ($surfaceDigests['on'].Count -ne 1 -or $surfaceDigests['on'][0] -ne $surfaceDigests['off'][0]) {
+            throw "W116 surface-digest on／off 不一致 $id：$($surfaceDigests['on']) / $($surfaceDigests['off'])"
+        }
+        Write-Host "  W116 on／off surface-digest 相同（$id）"
     }
 }
 $profilerTests = @(Get-ChildItem "$R\patcher\tests-profiler" -Recurse -Filter '*Test.java')
@@ -404,6 +421,11 @@ $fixListEn = @"
 - Single player: leave a car with the engine running and walk away; when you come back
   its doors and hood are out of place and will not open. The door and hood models now
   follow the car's current parts.
+- An item without a model throws an error every frame, on the floor or in your hand. It
+  is now drawn as an icon on the floor and shows no model in your hand.
+- Stacked furniture: once one tile holds more than 8 different surface heights (for
+  example low crates stacked nine high), placing or removing anything there throws an
+  error and floor items keep the wrong height. All the heights are now used.
 If you have never seen these problems, you do not need this package.
 "@
 $modulesEn = @"
@@ -433,16 +455,21 @@ $modulesEn = @"
   whole lists (checked against a full scan now and then; any difference switches it off
   for the session). Both also include the car door fix: in single player, after you walk away
   from a car with the engine running and come back, the door and hood models are rebound
-  to the car's current parts so they line up and open again.
+  to the car's current parts so they line up and open again. Both also include the fix
+  for items without a model (vanilla throws an error every frame for such an item on the
+  floor or in the hand; it is now drawn as an icon on the floor and shows no model in the
+  hand) and the stacked furniture fix (more than 8 surface heights on one tile no longer
+  throw an error; floor items snap to all of them).
   JVM flags -Dmdc.staleRoomHeal=off, -Dmdc.vehAnimSkip=off,
   -Dmdc.boneReparentFast=off, -Dmdc.vehicleClampGuard=off, -Dmdc.vehicleOrphanUpdate=off,
-  -Dmdc.driverRecallGuard=off, -Dmdc.metaGridLock=off, -Dmdc.bloodSplatIndex=off and
-  -Dmdc.vehicleModelRebind=off turn them off; -Dmdc.agent=off turns the whole package off (add them to vmArgs in
+  -Dmdc.driverRecallGuard=off, -Dmdc.metaGridLock=off, -Dmdc.bloodSplatIndex=off,
+  -Dmdc.vehicleModelRebind=off, -Dmdc.itemModelNullGuard=off, -Dmdc.heldModelNullGuard=off
+  and -Dmdc.surfaceOffsetGuard=off turn them off; -Dmdc.agent=off turns the whole package off (add them to vmArgs in
   ProjectZomboid64.json).
 - Client fixes, compatible version: only the fixes in classes that mods such as
   PZ_Optimization leave alone: the vehicle fixes (unchanged pose skip, teleport, vehicle
   left on an unloaded chunk, vehicle under the floor, car doors after walking away). The texture, room-disconnect,
-  room-table, floor blood and chunk-streaming fixes are not in it. Choose it only when
+  room-table, floor blood, item-without-model, stacked furniture and chunk-streaming fixes are not in it. Choose it only when
   you use such a mod.
 - DevProfiler: performance tool for mod developers; its interface is the separate mod
   MinidoracatDevProfilerFor42. "installed" means the files verified; "hook observed" means
@@ -462,6 +489,9 @@ $fixListZh = @"
   只為了找出靠近交界的那幾筆；改成直接查靠那一邊的血跡（畫面不變）。
 - 單機時引擎沒熄火就下車走遠，回來後車門、引擎蓋位置跑掉而且打不開；
   改成讓門與引擎蓋的模型跟著車上現在的零件。
+- 沒有模型的物品放在地上或拿在手上，每幀都跳錯誤；改成地上畫成圖示、手上不掛模型。
+- 同一格疊出超過 8 種檯面高度（例如矮箱疊到第 9 層）後，在那格放上或拿走東西都跳錯誤、地上物品高度沒更新；
+  改成所有高度都照算。
 沒遇過這些問題的人可以不用裝。
 "@
 $modulesZh = @"
@@ -480,12 +510,15 @@ $modulesZh = @"
   兩版也含地上血跡加速，畫面與原版相同：畫一個 chunk 時，鄰居的血跡只看靠交界那一邊的，不再整份掃過
   （不定期抽查一次整份掃描，不一致就本次遊戲停用）。
   兩版也含車門修補：單機時引擎沒熄火下車走遠再回來，門與引擎蓋的模型改綁到車上現在的零件，位置對得上、也打得開。
+  兩版也含沒有模型的物品修補（原版這種物品放在地上或拿在手上每幀都跳錯誤；改成地上畫成圖示、手上不掛模型），
+  以及疊高家具修補（同一格超過 8 種檯面高度不再跳錯誤，地上物品照所有高度吸附）。
   JVM 參數 -Dmdc.staleRoomHeal=off、-Dmdc.vehAnimSkip=off、-Dmdc.boneReparentFast=off、
   -Dmdc.vehicleClampGuard=off、-Dmdc.vehicleOrphanUpdate=off、-Dmdc.driverRecallGuard=off、
-  -Dmdc.metaGridLock=off、-Dmdc.bloodSplatIndex=off、-Dmdc.vehicleModelRebind=off 可分別關閉；-Dmdc.agent=off 關掉整包
+  -Dmdc.metaGridLock=off、-Dmdc.bloodSplatIndex=off、-Dmdc.vehicleModelRebind=off、
+  -Dmdc.itemModelNullGuard=off、-Dmdc.heldModelNullGuard=off、-Dmdc.surfaceOffsetGuard=off 可分別關閉；-Dmdc.agent=off 關掉整包
   （加在 ProjectZomboid64.json 的 vmArgs）。
 - 客戶端修復・相容版：只含 PZ_Optimization 這類 MOD 不替換的 class 裡的修補：車輛修補
-  （靜止姿勢跳過、開車瞬移、車留在已卸載的 chunk、車掉到地板下、下車走遠後車門打不開）；沒有貼圖、自建房斷線、房間表、地上血跡與串流紀錄這幾項。
+  （靜止姿勢跳過、開車瞬移、車留在已卸載的 chunk、車掉到地板下、下車走遠後車門打不開）；沒有貼圖、自建房斷線、房間表、地上血跡、沒有模型的物品、疊高家具與串流紀錄這幾項。
   只在和這類 MOD 一起用時選它。
 - DevProfiler：效能分析工具，介面需另在遊戲 MOD 管理器啟用 MinidoracatDevProfilerFor42。
   installed 只代表檔案驗證通過；hook observed 才代表本次 JVM 走到該掛點。
