@@ -476,14 +476,15 @@ public final class PatchConfig {
         Patcher.ClassPatch itemCont = new Patcher.ClassPatch("zombie/inventory/ItemContainer");
         // ---- W41 跨執行緒 processItems 寫入改道主執行緒（docs/patches.md 2bd）----
         // ServerPlayersVehicles 執行緒載入車輛時經 BaseVehicle.setCurrentKey → AddItem 直接寫主執行緒的
-        // IsoCell.processItems（ArrayList）；AddItem 兩個多載內唯一的 addToProcessItems 1:1 改道，
+        // IsoCell.processItems（ArrayList）；42.23 起 AddItem 兩個多載改呼叫 InventoryItem.addToProcessItems()V
+        // （原版內含 IsoWorld.instance.currentCell null 檢查後呼叫 IsoCell.addToProcessItems），1:1 改道，
         // 非主執行緒時排入佇列，由 ProcessItems 頭部在主執行緒補登記。
         for (String addDesc : new String[]{
                 "(Lzombie/inventory/InventoryItem;)Lzombie/inventory/InventoryItem;",
                 "(Ljava/lang/String;)Lzombie/inventory/InventoryItem;"}) {
             Patcher.MethodOps addItem = itemCont.method("AddItem", addDesc);
             addItem.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
-                    "zombie/iso/IsoCell", "addToProcessItems", "(Lzombie/inventory/InventoryItem;)V",
+                    "zombie/inventory/InventoryItem", "addToProcessItems", "()V",
                     "zombie/mdc/ProcessItemsGuard", "addToProcessItems"));
             addItem.expectedHits = 1;
         }
@@ -733,8 +734,9 @@ public final class PatchConfig {
         // action.rawget("character") == player.getPlayer()（nil 也拒）。復活：git checkout 3f79700 -- patcher/src/PatchConfig.java
         // patcher/game/zombie/core/MdcTimedActionProbe.java patcher/tests/timed-action-probe（SmokeCheck／build.ps1 對應段一併取回）。
         Patcher.ClassPatch packetDispatch = new Patcher.ClassPatch("zombie/network/PacketTypes$PacketType");
+        // 42.23：onServerPacket 多收 ZomboidNetData.time（long）
         Patcher.MethodOps dispatch = packetDispatch.method("onServerPacket",
-                "(Lzombie/core/network/ByteBufferReader;Lzombie/core/raknet/UdpConnection;)V");
+                "(Lzombie/core/network/ByteBufferReader;Lzombie/core/raknet/UdpConnection;J)V");
         dispatch.redirects.add(new Patcher.Site(Opcodes.INVOKEINTERFACE,
                 "zombie/network/packets/INetworkPacket", "processServer",
                 "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V",
@@ -1022,11 +1024,12 @@ public final class PatchConfig {
         // 詳見 docs/patches.md 2ap；復活：git checkout 8d2bee8 -- <檔案>。
 
         // W29：動物同步接收驗證；在既有 GameServer ClassPatch 上整包攔截，不改共用 wire 類別。
+        // 42.23：PacketType.onServerPacket 多收 ZomboidNetData.time（long）
         Patcher.MethodOps animalIngress = gameServer.method("mainLoopDealWithNetData",
                 "(Lzombie/network/ZomboidNetData;)V");
         animalIngress.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
                 "zombie/network/PacketTypes$PacketType", "onServerPacket",
-                "(Lzombie/core/network/ByteBufferReader;Lzombie/core/raknet/UdpConnection;)V",
+                "(Lzombie/core/network/ByteBufferReader;Lzombie/core/raknet/UdpConnection;J)V",
                 "zombie/mdc/AnimalUpdateGuard", "onServerPacket"));
         animalIngress.expectedHits = 1;
 
@@ -1095,27 +1098,11 @@ public final class PatchConfig {
                 spriteGuard, "getGridSquare"));
         spriteIngress.expectedHits = 2;   // begin＋getGridSquare
 
-        // W82：燈具設定同步驗證（docs/patches.md 2cq）。SyncCustomLightSettingsPacket.parse 頭部 begin(connection)（slot 2），
-        // 唯一 GETFIELD activated（javap offset 35，緊接 setActivated，parse 裡第一個 helper 呼叫）改道 activated(packet)：
-        // 先判連線上有沒有玩家在燈的水平每軸 MAX_RANGE 內（不比樓層），附近只接受 true→false、不在附近一律把封包欄位改回伺服器值（之後轉發與
-        // switchLight 都讀它）；九個 IsoLightSwitch setter（setBulbItemRaw 兩處）1:1 改道同名 helper，只接受附近的連線把燈泡改成
-        // null，其他欄位保留伺服器值。kill switch -Dmdc.lightSettingsCheck=0|off（距離一起關）。
-        String lightGuard = "zombie/network/packets/MdcLightSettingsGuard";
-        String lightSwitch = "zombie/iso/objects/IsoLightSwitch";
-        Patcher.ClassPatch lightSettings = new Patcher.ClassPatch("zombie/network/packets/SyncCustomLightSettingsPacket");
-        Patcher.MethodOps lightParse = lightSettings.method("parse",
-                "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V");
-        lightParse.headCall = new Patcher.HeadCall(lightGuard, "begin", "(Lzombie/network/IConnection;)V", new int[]{2});
-        lightParse.fieldGetRedirects.add(new Patcher.FieldGetRedirect(
-                "zombie/network/packets/SyncCustomLightSettingsPacket", "activated", "Z", lightGuard, "activated"));
-        for (String[] setter : new String[][]{{"setCanBeModified", "(Z)V"}, {"setUseBatteryDirect", "(Z)V"},
-                {"setHasBattery", "(Z)V"}, {"setBulbItemRaw", "(Ljava/lang/String;)V"}, {"setPower", "(F)V"},
-                {"setDelta", "(F)V"}, {"setPrimaryR", "(F)V"}, {"setPrimaryG", "(F)V"}, {"setPrimaryB", "(F)V"}}) {
-            lightParse.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, lightSwitch, setter[0], setter[1],
-                    lightGuard, setter[0]));
-        }
-        lightParse.expectedHits = 12;   // begin＋activated＋九個 setter（setBulbItemRaw 兩處）
-        patches.add(lightSettings);
+        // 退役（2026-12-07，42.23.0-RC2 官方已修）：W82 燈具設定同步驗證（docs/patches.md 2cq）。
+        // 42.23 把 SyncCustomLightSettingsPacket.parse 改為只讀進封包欄位、不寫入 IsoLightSwitch；processServer 改為
+        // 只允許 bulbItem == null && !ls.lightRoom && ls.hasLightBulb()，驗連線玩家到燈的 2D 距離 ≤ relevantRange*8*1.2
+        // （超距觸發 AntiCheat.HitLongDistance），且只呼叫 ls.setBulbItemRaw(null) 後轉發。其餘欄位完全不從客戶端採用。
+        // 復活：git checkout b217c7f -- patcher/game/zombie/network/packets/MdcLightSettingsGuard.java patcher/tests/light-settings-guard
 
         // W102：物品資料同步驗證（docs/patches.md 2dj）。SyncItemFieldsPacket.processServer 頭部（slots 0、2）由 W112 的
         // MdcItemStatsGuard.fieldsBegin 進入，它第一行呼叫 MdcItemModDataGuard.begin：封包帶 modData 時，把封包那份表裡的保留鍵換成
@@ -1233,18 +1220,12 @@ public final class PatchConfig {
         containerModDataServer.expectedHits = 1;
         patches.add(containerModDataPacket);
 
-        // W103：穿戴同步驗證（docs/patches.md 2dk）。SyncClothingPacket.processServer 頭部 begin(packet, connection)（slots 0、2）：
-        // 封包列的穿戴物在伺服器那位玩家的背包裡找不到時記一行（不看穿戴欄；顯示用物品——傷口與繃帶的模型、原版化妝品——只累計，記 bodyModels 行），
-        // enforce 整包判斷完才從封包的清單拿掉；原版 process 與轉發照跑。
-        // -Dmdc.wornItemGuard=observe|enforce|off，預設 observe。
-        // W115（docs/patches.md 2dw）：同一個 ClassPatch，parse 頭部 clothingParse(b, connection)（slots 1、2），parseClothing 裡唯一的
+        // 退役（2026-12-07，42.23.0-RC2 官方已修）：W103 穿戴同步驗證（docs/patches.md 2dk）。
+        // 42.23 的 SyncClothingPacket.process 在 InventoryItemFactory.CreateItem 前補上 GameClient.client 守衛（伺服器不再憑空建出
+        // 背包裡沒有的物品）、lambda$process$0 保護伺服器端管理的傷口與繃帶模型，processServer 轉發前也補呼 this.set(player)。
+        // W115（docs/patches.md 2dw）：parse 頭部 clothingParse(b, connection)（slots 1、2），parseClothing 裡唯一的
         // ItemContainer.getItemWithID 改道 clothingItem（on 時回傳 null，讓原版讀完位元組但不改衣物補丁）。
         Patcher.ClassPatch clothingSync = new Patcher.ClassPatch("zombie/network/packets/SyncClothingPacket");
-        Patcher.MethodOps clothingSyncServer = clothingSync.method("processServer",
-                "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V");
-        clothingSyncServer.headCall = new Patcher.HeadCall("zombie/network/packets/MdcWornItemGuard", "begin",
-                "(Lzombie/network/packets/SyncClothingPacket;Lzombie/core/raknet/UdpConnection;)V", new int[]{0, 2});
-        clothingSyncServer.expectedHits = 1;
         Patcher.MethodOps clothingSyncParse = clothingSync.method("parse",
                 "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V");
         clothingSyncParse.headCall = new Patcher.HeadCall(clothingStateGuard, "clothingParse",
@@ -1430,15 +1411,9 @@ public final class PatchConfig {
         dropOps.fieldGetRedirects.add(new Patcher.FieldGetRedirect("zombie/iso/IsoGridSquare", "y", "I", spawnGuard, "dropY"));
         dropOps.expectedHits += 2;
 
-        // W38：doMeta 每隻動物只補算一次（docs/patches.md 2ba）。42.21 原版以索引走訪 zone.animals、補算中 setDZone 把動物移到
-        // 清單尾端而重複／漏算；42.22.2 原版改走 getAnimalsInZone() 的 HashSet 複本（不再重排），但幼體迴圈寫成
-        // `for (i < size) for (animal : set) if (isBaby) updateStatsAway(hours)`，每隻幼體被補算「動物總數」次。頭部 begin、
-        // 唯一 RETURN 前 end 標出一次 doMeta，W32 的 updateStatsAwayZone 在同一次 doMeta 內第二次遇到同一隻就略過。
-        String metaSnap = "zombie/mdc/AnimalMetaSnapshot";
-        String zoneDesc = "(Lzombie/iso/areas/DesignationZoneAnimal;)V";
-        zoneMeta.headCall = new Patcher.HeadCall(metaSnap, "begin", zoneDesc);
-        zoneMeta.tailCall = new Patcher.TailCall(metaSnap, "end", zoneDesc);
-        zoneMeta.expectedHits = 2 + 1 + 1;   // W32 redirect 2＋head＋tail（單一 RETURN）
+        // 退役（2026-12-07，42.23.0-RC2 官方已修）：W38 doMeta 每隻動物只補算一次（docs/patches.md 2ba）。
+        // 42.23 已移除幼體迴圈外層多餘的 `for (i < set.size())`，doMeta 對 getAnimalsInZone() 複本只走一輪成體、一輪幼體。
+        // 復活：git checkout b217c7f -- patcher/game/zombie/mdc/AnimalMetaSnapshot.java patcher/tests/animal-meta
 
         // W39：動物死亡帳本（純觀測，docs/patches.md 2bb）。OnDeath 頭部記錄死亡當下狀態與來源。
         Patcher.MethodOps onDeath = animal.method("OnDeath", "()V");
@@ -1933,14 +1908,10 @@ public final class PatchConfig {
         playerNearVehicle.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/characters/IsoPlayer", "checkIsNearVehicle",
                 "()Z", "zombie/mdc/NearVehicleSneakGate", "checkIsNearVehicle"));
         playerNearVehicle.expectedHits = 2;
-        // ---- W94 伺服器跳過 setBodyPartsLastState（docs/patches.md 2dc；併在 W83 的 IsoPlayer ClassPatch）----
-        // postupdateInternal 唯一的 invokevirtual BodyDamage.setBodyPartsLastState()V（javap offset 97，42.21 是 121；前面 aload_0→getBodyDamage，
-        // 後面 return）同形改道 BodyLastStateGate：伺服器上這份狀態唯一的讀者 Bandages.update 開頭就回傳，on 時跳過。
-        // -Dmdc.bodyLastStateSkip=2|observe（預設）／1|on／0|off。
-        Patcher.MethodOps playerPostupdate = isoPlayer.method("postupdateInternal", "()V");
-        playerPostupdate.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/characters/BodyDamage/BodyDamage",
-                "setBodyPartsLastState", "()V", "zombie/mdc/BodyLastStateGate", "setBodyPartsLastState"));
-        playerPostupdate.expectedHits = 1;
+        // 退役（2026-12-07，42.23.0-RC2 前提失效）：W94 伺服器跳過 setBodyPartsLastState（docs/patches.md 2dc）。
+        // 42.23 把 IsoGameCharacter$Bandages.update 開頭的早退從 GameServer.server 改成 GameClient.client：
+        // 專用伺服器現在會執行 Bandages.update 並讀取 BodyDamage.getBodyPartsLastState，跳過 setBodyPartsLastState 不再是 no-op。
+        // 復活：git checkout b217c7f -- patcher/game/zombie/mdc/BodyLastStateGate.java patcher/tests/body-last-state-gate
         patches.add(isoPlayer);
 
         // ---- W85 只把動物附近的載具送進 native 尋路（docs/patches.md 2ct；BaseVehicle 三個方法併在上面 W3-4 的 ClassPatch）----
@@ -1969,28 +1940,11 @@ public final class PatchConfig {
         startFrame.expectedHits = 1;
         patches.add(scheduler);
 
-        // ---- W90 車輛聲音網路相關性預篩（docs/patches.md 2cy）----
-        // Manager.update 唯一的 getfield UdpEngine.connections（offset 3）換成 helper（一輪開始：篩出 vehicleId != -1 且聲音半徑 > 0
-        // 的車）；getVehiclesRelevantToConnection 唯一的 IsoCell.getVehicles()（offset 12）改道回傳篩好的清單；updateConnection 唯一的
-        // Connection.getUdpConnection()（offset 17）改道記下這一輪的連線（比對用）。helper 在 zombie/vehicleNetworkSound/server 才呼叫得到
-        // package-private 的 isRelevant。Manager 原本沒有 ClassPatch。-Dmdc.vehicleSoundPrefilter=2|observe（預設）／1|on／0|off。
-        String soundPkg = "zombie/vehicleNetworkSound/server/";
-        String soundPre = soundPkg + "MdcVehicleSoundPrefilter";
-        Patcher.ClassPatch soundManager = new Patcher.ClassPatch(soundPkg + "Manager");
-        Patcher.MethodOps soundUpdate = soundManager.method("update", "()V");
-        soundUpdate.fieldGetRedirects.add(new Patcher.FieldGetRedirect("zombie/core/raknet/UdpEngine", "connections",
-                "Ljava/util/List;", soundPre, "connections"));
-        soundUpdate.expectedHits = 1;
-        Patcher.MethodOps soundConn = soundManager.method("updateConnection", "(Lzombie/core/raknet/UdpConnection;)V");
-        soundConn.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, soundPkg + "Connection", "getUdpConnection",
-                "()Lzombie/core/raknet/UdpConnection;", soundPre, "getUdpConnection"));
-        soundConn.expectedHits = 1;
-        Patcher.MethodOps soundRelevant = soundManager.method("getVehiclesRelevantToConnection",
-                "(L" + soundPkg + "Connection;Ljava/util/Set;)V");
-        soundRelevant.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/iso/IsoCell", "getVehicles",
-                "()Ljava/util/Set;", soundPre, "getVehicles"));
-        soundRelevant.expectedHits = 1;
-        patches.add(soundManager);
+        // 退役（2026-12-07，42.23.0-RC2 官方已修）：W90 車輛聲音網路相關性預篩（docs/patches.md 2cy）。
+        // 42.23 在 zombie.vehicleNetworkSound.server.Manager 新增 activeVehicles（TObjectIntHashMap）與 initActiveVehicles()：
+        // 每輪 update() 先掃一次全細胞車輛算出聲音半徑（calculateVehicleSoundRadius）、只留 radius > 0 且 vehicleId != -1 者，
+        // getVehiclesRelevantToConnection 只走 activeVehicles 並呼叫 Connection.isRelevant(BaseVehicle, float)。
+        // 復活：git checkout b217c7f -- patcher/game/zombie/vehicleNetworkSound/server/MdcVehicleSoundPrefilter.java patcher/tests/vehicle-sound-prefilter
 
         // ---- W95 F1 液體容器探針（docs/patches.md 2dd）＋ W111 沒下雨時跳過集雨容器（2ds）----
         // updateSimulation 唯一的 invokevirtual EntityBucket.getEntities()（javap offset 19，前面 aload_0→getfield fluidContainerEntities，
@@ -2029,8 +1983,9 @@ public final class PatchConfig {
         // -Dmdc.teleportWatch=2|observe（預設）／1|kick／0|off；-Dmdc.teleportWatchSpeed（預設 150）、-Dmdc.teleportWatchGraceSec（預設 60）。
         String tpWatch = "zombie/mdc/TeleportWatch";
         Patcher.ClassPatch antiCheatSpeed = new Patcher.ClassPatch("zombie/network/anticheats/AntiCheatSpeed");
+        // 42.23：AntiCheatSpeed.validate 回傳型別改為 Result（原本 String）；頭部仍先呼叫 resetMovable()
         Patcher.MethodOps speedValidate = antiCheatSpeed.method("validate",
-                "(Lzombie/core/raknet/UdpConnection;Lzombie/network/packets/INetworkPacket;)Ljava/lang/String;");
+                "(Lzombie/core/raknet/UdpConnection;Lzombie/network/packets/INetworkPacket;)Lzombie/network/anticheats/Result;");
         speedValidate.headCall = new Patcher.HeadCall(tpWatch, "begin",
                 "(Lzombie/core/raknet/UdpConnection;Lzombie/network/packets/INetworkPacket;)V", new int[]{1, 2});
         speedValidate.expectedHits = 1;
@@ -2112,7 +2067,8 @@ public final class PatchConfig {
                 "getBytesAllocated", "()J", "zombie/mdc/TexturePipelineGuard",
                 lowmem ? "bytesAllocatedObservedLowMem" : "bytesAllocatedObserved"));
         if (!lowmem) {
-            wait.consts.add(new Patcher.ConstChange(52428800L, 4294967296L));
+            // 42.23：原版門檻由 50MB（52428800L）調整為 64MB（67108864L）
+            wait.consts.add(new Patcher.ConstChange(67108864L, 4294967296L));
         }
         wait.expectedHits = lowmem ? 1 : 2;
         patches.add(tex);
@@ -2224,14 +2180,9 @@ public final class PatchConfig {
         vehicleUpdate.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
                 "zombie/vehicles/BaseVehicle", "setWorldTransform", "(Lzombie/core/physics/Transform;)V",
                 "zombie/mdc/VehicleClampGuard", "setWorldTransform"));
-        // ---- W62 車掛在已卸載 chunk 上時 update 每幀提早結束（docs/patches.md 2bz）----
-        // update() 開頭 this.chunk.vehicles.contains(this)（javap offset 57）為真且 chunk.refs 空時呼叫 removeFromWorld 後 return；
-        // 車上有本機乘客時 removeFromWorld 提早 return，整個 update 每幀被跳過。方法內 4 個 ArrayList.contains 全部 1:1 改道
-        // VehicleOrphanGuard.contains：只在這個情況回 false（走原版「chunk 已回收」分支：送 VehicleRequest(2) 後往下跑），
-        // 其餘呼叫回傳原值（另 3 個是 animals.contains 與兩個 assert，SmokeCheck 鎖住位置與數量）。
-        vehicleUpdate.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
-                "java/util/ArrayList", "contains", "(Ljava/lang/Object;)Z",
-                "zombie/mdc/VehicleOrphanGuard", "contains"));
+        // 退役（2026-12-07，42.23.0-RC2 官方已修）：W62 車掛在已卸載 chunk 上時 update 每幀提早結束（docs/patches.md 2bz）。
+        // 42.23 的 BaseVehicle.update 開頭在 chunk.refs.isEmpty() 時先清 chunk=null／setCurrent(null)，並只在
+        // chunk == null && !isLocalPlayerInVehicle() 時才 removeFromWorld()＋return；IsoChunk.removeFromWorld 亦補清 v.chunk=null。
         // ---- W65 本機模擬的車掉到地板下時拉回地面（docs/patches.md 2ca）----
         // update() 從物理回寫 x、y 並把 z 設成所在樓層後，唯一的 updateTransform()（javap offset 1951）1:1 改道
         // MdcVehicleSinkGuard（放在 zombie.vehicles 才能呼叫 protected 的 updateTransform）：車由本機模擬、原點在樓層地板下
@@ -2239,32 +2190,16 @@ public final class PatchConfig {
         vehicleUpdate.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
                 "zombie/vehicles/BaseVehicle", "updateTransform", "()V",
                 "zombie/vehicles/MdcVehicleSinkGuard", "updateTransform"));
-        vehicleUpdate.expectedHits = 6;   // W61 setWorldTransform 1＋W62 contains 4＋W65 updateTransform 1
+        vehicleUpdate.expectedHits = 2;   // W61 setWorldTransform 1＋W65 updateTransform 1
         patches.add(vehicle);
 
-        // ---- W108 車在 meta 期間收養零件後門與引擎蓋模型綁著舊零件（docs/patches.md 2dp）----
-        // 引擎運轉／警報／警笛時車進 meta，玩家回來時 chunk 新建的 BaseVehicle 已照自己的零件建好 models，removeFromMeta 才用
-        // adoptParts（javap offset 17，全 jar 唯一呼叫點）換上 meta 期間的零件，ModelInfo.part 仍指舊零件，門開不了、姿勢錯。
-        // 1:1 改道 VehicleModelRebind.adoptParts：先照原版收養，再把每個 ModelInfo.part 改指同 id 的現在零件。
-        Patcher.ClassPatch virtualVehicle = new Patcher.ClassPatch("zombie/vehicles/VirtualVehicle");
-        Patcher.MethodOps fromMeta = virtualVehicle.method("removeFromMeta", "(Lzombie/vehicles/BaseVehicle;)V");
-        fromMeta.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
-                "zombie/vehicles/BaseVehicle", "adoptParts", "(Lzombie/vehicles/VehicleParts;)V",
-                "zombie/mdc/VehicleModelRebind", "adoptParts"));
-        fromMeta.expectedHits = 1;
-        patches.add(virtualVehicle);
+        // 退役（2026-12-07，42.23.0-RC2 官方已修）：W108 車在 meta 期間收養零件後門與引擎蓋模型綁著舊零件（docs/patches.md 2dp）。
+        // 42.23 的 BaseVehicle.adoptParts 尾段已自行遍歷 this.models 把每個 ModelInfo.part 重綁為 this.parts.getPartById(part.getId())。
+        // 復活：git checkout b217c7f -- patcher/game-client/zombie/mdc/VehicleModelRebind.java patcher/tests-client/zombie/mdc/VehicleModelRebindBehaviorTest.java
 
-        // ---- W63 doRemove 把本機模擬的車的駕駛移到伺服器舊位置（docs/patches.md 2bz）----
-        // VehiclePacket.doRemove 在客戶端沒有伺服器位置的格子、車上有本機玩家時 player.setPosition(伺服器 x, y, 0)
-        // （javap offset 75，方法內唯一）。1:1 改道 VehicleOrphanGuard.setPosition：車由本機模擬（Local／LocalCollide）時不移動，
-        // 其餘照原版。VehicleUpdatePacket 與 VehicleFullUpdatePacket 都走這個繼承來的方法。
-        Patcher.ClassPatch vehiclePacket = new Patcher.ClassPatch("zombie/network/packets/vehicle/VehiclePacket");
-        Patcher.MethodOps doRemove = vehiclePacket.method("doRemove", "(Lzombie/network/IConnection;)Z");
-        doRemove.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
-                "zombie/characters/IsoPlayer", "setPosition", "(FFF)V",
-                "zombie/mdc/VehicleOrphanGuard", "setPosition"));
-        doRemove.expectedHits = 1;
-        patches.add(vehiclePacket);
+        // 退役（2026-12-07，42.23.0-RC2 官方已修）：W63 doRemove 把本機模擬的車的駕駛移到伺服器舊位置（docs/patches.md 2bz）。
+        // 42.23 的 VehiclePacket.doRemove 在 square == null 分支開頭先檢查 vehicle.isNetPlayerAuthorization(Local || LocalCollide)
+        // 就直接 return false，不再移動駕駛。復活：git checkout b217c7f -- patcher/game-client/zombie/mdc/VehicleOrphanGuard.java patcher/tests-client/zombie/mdc/VehicleOrphanGuardBehaviorTest.java
 
         // ---- W55 isBoneReparented 快速路徑（docs/patches.md 2bs）----
         // updateMultiTrackBoneTransformsInternal 每根骨頭呼叫一次 isBoneReparented（javap offset 115，全 jar 唯一
@@ -2453,8 +2388,8 @@ public final class PatchConfig {
      * 也不裝。ClassPatch 直接取自 client(false)，手術與完整版逐位相同。
      */
     public static List<Patcher.ClassPatch> clientCompat() {
-        List<String> compat = List.of("zombie/vehicles/BaseVehicle", "zombie/network/packets/vehicle/VehiclePacket",
-                "zombie/vehicles/VirtualVehicle", "zombie/worldMap/symbols/SymbolsRenderData",
+        List<String> compat = List.of("zombie/vehicles/BaseVehicle",
+                "zombie/worldMap/symbols/SymbolsRenderData",
                 "zombie/worldMap/symbols/WorldMapBaseSymbol", "zombie/inventory/InventoryItem");
         return client(false).stream().filter(p -> compat.contains(p.internalName)).toList();
     }

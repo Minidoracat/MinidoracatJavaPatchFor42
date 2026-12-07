@@ -44,7 +44,6 @@ public final class VehicleSinkRestoreTest {
     static IsoChunk chunk;
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         boolean on = args.length == 0 || args[0].equals("on");
         world();
         VehicleScript m911 = script(0.7667F, -0.7333F, 0.6F, 0.3667F, 0.5778F, true);

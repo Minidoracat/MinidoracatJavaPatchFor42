@@ -53,7 +53,6 @@ public final class MdcAnimalProbesTest {
     static boolean oom;
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         String mode = args[0];
         if (mode.equals("logthrow")) {
             logThrow();

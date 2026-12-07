@@ -30,7 +30,6 @@ public final class AnimalRelevancyHoistTest {
     private static int failed;
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         String mode = args[0];
         int want = mode.equals("off") ? AnimalRelevancyGate.HOIST_OFF : mode.equals("on") ? AnimalRelevancyGate.HOIST_ON
                 : AnimalRelevancyGate.HOIST_OBSERVE;

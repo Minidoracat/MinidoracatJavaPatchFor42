@@ -348,7 +348,9 @@ public final class MdcProfiler {
         Source known = capture.byPrototype.get(prototype);
         if (known != null) return known;
         if (capture.skipped.containsKey(prototype)) return null;
-        String file = prototype.filename != null ? prototype.filename : prototype.file != null ? prototype.file : "<unknown>";
+        se.krka.kahlua.vm.ChunkOrigin origin = prototype.origin;
+        String file = origin != null && origin.filename() != null ? origin.filename()
+                : origin != null && origin.file() != null ? origin.file() : "<unknown>";
         String name = prototype.name == null ? "" : prototype.name;
         boolean internal = contains(file, "MinidoracatDevProfiler");
         boolean skipInternal = internal && !contains(capture.filter, "DevProfiler");

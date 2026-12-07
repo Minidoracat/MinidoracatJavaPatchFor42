@@ -68,7 +68,6 @@ public final class NetTimedActionGuardTest {
     private static int failed;
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         String mode = args.length > 0 ? args[0] : "both";
         boolean wantGuard = !"guard-off".equals(mode);
         boolean wantArgs = !"args-off".equals(mode);
@@ -83,6 +82,13 @@ public final class NetTimedActionGuardTest {
 
         GameServer.server = true;
         LuaManager.env = table();
+        // 42.23 起 NetTimedAction.parse 先以 LuaManager.getLuaClassDerivedFrom(type, "ISBaseTimedAction") 驗證動作類別
+        KahluaTable baseTimedAction = table();
+        LuaManager.env.rawset("ISBaseTimedAction", baseTimedAction);
+        KahluaTable testActionCls = table();
+        testActionCls.rawset("SuperType", baseTimedAction);
+        testActionCls.setMetatable(baseTimedAction);
+        LuaManager.env.rawset(ACTION_TYPE, testActionCls);
         LuaManager.caller = CALLER;
         zombie.characters.IsoPlayer player = testPlayer();
 

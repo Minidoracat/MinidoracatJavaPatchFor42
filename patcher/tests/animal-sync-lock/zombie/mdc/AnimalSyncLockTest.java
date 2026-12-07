@@ -63,7 +63,6 @@ public final class AnimalSyncLockTest {
         // G2：從乾淨狀態驗證「mainThread == null → 背景執行緒 → 主執行緒」心跳輸出與首次標記
         ByteArrayOutputStream logBuf = null;
         if (expectOn) {
-            RandStandard.INSTANCE.init();
             GameServer.server = true;
             logBuf = new ByteArrayOutputStream();
             DebugType.General.setLogSeverity(LogSeverity.All);

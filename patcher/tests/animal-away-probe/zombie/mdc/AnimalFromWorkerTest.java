@@ -73,7 +73,6 @@ public final class AnimalFromWorkerTest {
             expect("旗標與 argv 相符", Probe.own() == own && Probe.defer() == defer);
         }
 
-        zombie.core.random.RandStandard.INSTANCE.init();
         GameTime gt = (GameTime) alloc(GameTime.class);
         gt.setCalender(PZCalendar.getInstance());
         gt.setYear(2026);

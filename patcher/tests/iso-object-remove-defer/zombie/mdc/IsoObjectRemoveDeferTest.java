@@ -62,7 +62,6 @@ public final class IsoObjectRemoveDeferTest {
     }
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         String arg = args.length > 0 ? args[0] : "";
         boolean on = switch (arg) {
             case "on" -> true;

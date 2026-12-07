@@ -10,7 +10,7 @@ $JAVAC = Join-Path $JDK 'bin/javac.exe'
 if (-not (Test-Path -LiteralPath $JAVAC)) { throw '找不到 JDK 25' }
 $JAR = Join-Path $R 'work/projectzomboid.jar'
 if (-not (Test-Path -LiteralPath $JAR)) { throw '缺 work/projectzomboid.jar' }
-$GAME_VERSION = '42.22.2'
+$GAME_VERSION = '42.23.0-RC2'
 $PACKAGE_VERSION = '0.3.11'
 $DIST = Join-Path $R 'dist-client-modular'
 $OUT = Join-Path $R 'work/out-client-modular'
@@ -96,8 +96,8 @@ $recipes = @(
     # 相容版：只裝 PZ_Optimization 這類 MOD 不替換的 class（PatchConfig.clientCompat），helper 只帶這幾刀用到的
     @{ id='client-fixes-compat'; mode='client-compat'; name='客戶端修復・相容版（只含車輛、地圖標記與搬屍體修補）'; nameEn='Client fixes - compatible (vehicle, map marker and corpse-carrying fixes only)'; version="v3.12-compat($sourceRef)"; requires=@('core'); group='client-fixes';
        helpers=@('zombie/mdc/PatchInfo.class', 'zombie/mdc/VehicleAnimGate.class', 'zombie/mdc/VehicleAnimGate$PoseState.class',
-                 'zombie/mdc/VehicleClampGuard.class', 'zombie/mdc/VehicleOrphanGuard.class', 'zombie/vehicles/MdcVehicleSinkGuard.class',
-                 'zombie/mdc/VehicleModelRebind.class', 'zombie/mdc/MapSymbolMemo.class', 'zombie/mdc/MapSymbolMemo$Slot.class',
+                 'zombie/mdc/VehicleClampGuard.class', 'zombie/vehicles/MdcVehicleSinkGuard.class',
+                 'zombie/mdc/MapSymbolMemo.class', 'zombie/mdc/MapSymbolMemo$Slot.class',
                  'zombie/mdc/CorpseItemBuffer.class') }
 )
 $modules = @()
@@ -230,24 +230,14 @@ foreach ($id in @('client-fixes-standard', 'client-fixes-lowmem', 'client-fixes-
         & $JAVA --enable-native-access=ALL-UNNAMED @jvmArgs -cp $cp zombie.mdc.VehicleClampGuardBehaviorTest $run[0]
         Assert-Ok "VehicleClampGuardBehaviorTest $($run[0]) $id"
     }
-    # W62／W63：on、只關 W62、只關 W63 各跑一次（關掉的那一把必須與原版相同，另一把照常）
-    foreach ($run in @(@('on', @()), @('updateOff', @('-Dmdc.vehicleOrphanUpdate=off')), @('recallOff', @('-Dmdc.driverRecallGuard=off')))) {
-        $jvmArgs = @($run[1])
-        & $JAVA --enable-native-access=ALL-UNNAMED @jvmArgs -cp $cp zombie.mdc.VehicleOrphanGuardBehaviorTest $run[0]
-        Assert-Ok "VehicleOrphanGuardBehaviorTest $($run[0]) $id"
-    }
+    # W62／W63（VehicleOrphanGuardBehaviorTest）已於 42.23.0-RC2 退役（官方已修）
     # W65：on 與 off 各跑一次（off＝kill switch 實跑，車照原版留在地板下、翻覆的也不扶正＝原版負對照）
     foreach ($run in @(@('on', @()), @('off', @('-Dmdc.vehicleSinkGuard=off')))) {
         $jvmArgs = @($run[1])
         & $JAVA --enable-native-access=ALL-UNNAMED @jvmArgs -cp $cp zombie.vehicles.MdcVehicleSinkGuardBehaviorTest $run[0]
         Assert-Ok "MdcVehicleSinkGuardBehaviorTest $($run[0]) $id"
     }
-    # W108：on 與 off 各跑一次（off＝kill switch 實跑，收養後 ModelInfo.part 仍指舊零件＝原版負對照）
-    foreach ($run in @(@('on', @()), @('off', @('-Dmdc.vehicleModelRebind=off')))) {
-        $jvmArgs = @($run[1])
-        & $JAVA --enable-native-access=ALL-UNNAMED @jvmArgs -cp $cp zombie.mdc.VehicleModelRebindBehaviorTest $run[0]
-        Assert-Ok "VehicleModelRebindBehaviorTest $($run[0]) $id"
-    }
+    # W108（VehicleModelRebindBehaviorTest）已於 42.23.0-RC2 退役（官方已修）
     # W117：on、verify、off 各跑一次（off＝kill switch 實跑）。主情境與之後一幀的摘要必須和原版相同；迴圈進行中改安全屋
     # 成員的那一幀 verify、off 和原版相同，on 必須不同（負對照：記憶真的生效、測試分得出差別）
     foreach ($run in @(@('on', @()), @('verify', @('-Dmdc.mapSymbolMemo=verify')), @('off', @('-Dmdc.mapSymbolMemo=off')))) {

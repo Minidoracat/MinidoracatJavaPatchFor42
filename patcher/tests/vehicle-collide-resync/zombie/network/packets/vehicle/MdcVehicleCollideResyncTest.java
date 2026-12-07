@@ -23,7 +23,6 @@ public final class MdcVehicleCollideResyncTest {
     public static void main(String[] args) throws Exception {
         // setNetPlayerAuthorization 讀 GameClient.client → ServerOptions 靜態初始化需要已播種的全域 Rand；
         // helper 的 beat 經 DebugLog 格式化鏈，需要 GameServer.server。
-        zombie.core.random.RandStandard.INSTANCE.init();
         zombie.network.GameServer.server = true;
         boolean on = args.length == 0 || args[0].equals("on");
         check("啟用狀態與參數一致", MdcVehicleCollideResync.ENABLED == on);

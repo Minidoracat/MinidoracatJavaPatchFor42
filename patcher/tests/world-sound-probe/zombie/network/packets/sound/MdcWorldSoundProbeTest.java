@@ -78,7 +78,6 @@ public final class MdcWorldSoundProbeTest {
 
     public static void main(String[] args) throws Exception {
         // DebugLog 格式化鏈（IsoWorld 幀號／server 時間戳）在裸 JVM 的前置條件。
-        zombie.core.random.RandStandard.INSTANCE.init();
         zombie.network.GameServer.server = true;
 
         String mode = args.length > 0 ? args[0] : "observe";
