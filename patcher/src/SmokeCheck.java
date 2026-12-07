@@ -4177,7 +4177,7 @@ public final class SmokeCheck {
         failed += surfaceOffsetChecks(distJava, jar, false);
         failed += checkAnimalSyncLock(jar, distJava);
         failed += checkZoneNetMemo(jar, distJava);
-        failed += checkCorpseItemBuffer(jar, distJava);
+        failed += checkCorpseItemBuffer(jar, distJava, false);
 
         // ---- W74 尋路執行緒觀測（docs/patches.md 2ci）----
         // 存在理由：判讀依賴原版每輪先跑 chunk／格子／載具／請求四個任務佇列（8 個 poll）、再 PathfindNative.update()、
@@ -4289,8 +4289,9 @@ public final class SmokeCheck {
     }
 
     /**
-     * Client patch 驗證。相容版（client-compat，PatchConfig.clientCompat）只含 BaseVehicle、VehiclePacket 的修補，
-     * 所以只跑車輛那幾段；PZ_Optimization 也換的 class（貼圖、WorldStreamer、AnimationPlayer、IsoChunk 等）只在完整版驗。
+     * Client patch 驗證。相容版（client-compat，PatchConfig.clientCompat）只含 BaseVehicle、VehiclePacket、VirtualVehicle、
+     * SymbolsRenderData、WorldMapBaseSymbol、InventoryItem 的修補；PZ_Optimization 也換的 class（貼圖、WorldStreamer、
+     * AnimationPlayer、IsoChunk 等）只在完整版驗。
      */
     static int clientChecks(Path distJava, Path jar, boolean lowmem, boolean compat) throws Exception {
         int failed = compat ? 0 : textureAndStreamChecks(distJava, jar, lowmem);
@@ -4298,6 +4299,7 @@ public final class SmokeCheck {
                 patchInfoOk(distJava, "client"));
         failed += vehicleChecks(distJava, jar, compat);
         failed += mapSymbolMemoChecks(distJava, jar);
+        failed += checkCorpseItemBuffer(jar, distJava, true);
         if (!compat) {
             failed += metaGridLockChecks(distJava, jar);
             failed += bloodSplatChecks(distJava, jar);
@@ -12161,13 +12163,269 @@ public final class SmokeCheck {
             {"zombie/inventory/InventoryItem", "storeInByteData", "(Lzombie/iso/IsoObject;)V",
                     "84772e2e946d173b82a30f7dac1de47dc7f6838e8a8ff5402cb7773e7c4bb725"},
     };
+    static final String[][] CORPSE_BUFFER_CLIENT_LOCKED = {
+            {"zombie/network/PZNetKahluaTableImpl", "saveInventoryItem",
+                    "(Ljava/nio/ByteBuffer;Lzombie/inventory/InventoryItem;)V",
+                    "3c136ef871a1d6f675691f8ea68c28745996678c9572c65ad9f21744180a92f2"},
+            {"zombie/core/NetTimedAction", "set",
+                    "(Lzombie/characters/IsoPlayer;Lse/krka/kahlua/vm/KahluaTable;)V",
+                    "b6a8db8d27b4e7acfa4ccf4308e75616af7eccdf539789b80df95fac5fa7675d"},
+            {"zombie/ai/states/GrappledThrownIntoContainerState", "OnAnimEvent_DepositInContainer",
+                    "(Lzombie/characters/IsoGameCharacter;)V",
+                    "b4b17224b4c52da915a3c0c5a8b2e4eda253cc5bd497482a9b173ef1307abe9f"},
+            {"zombie/iso/objects/IsoDeadBody", "getItem", "()Lzombie/inventory/InventoryItem;",
+                    "a5750143ecdb792c83d15171c5fb48ac09c6aca4a81980c00996b1c56fd9182a"},
+            // 抬屍請求的參數是 IsoDeadBody：getValueByte 判成型別 16，save 的 case 16 只寫 getObjectID()
+            {"zombie/network/PZNetKahluaTableImpl", "save", "(Ljava/nio/ByteBuffer;BLjava/lang/Object;)V",
+                    "cbe003fc86b18abecec415216698a022465ff59bd4f3c49627a533282bd68756"},
+            {"zombie/network/PZNetKahluaTableImpl", "getValueByte", "(Ljava/lang/Object;)B",
+                    "0705e5d33fad2a6f02c818b0f4310a2ef65b40a66feaf079bd1a63b678e44319"},
+            // IItemProvider.getItem() 的 13 個介面呼叫點只處理地上物品：清單只從 square.getWorldObjects() 來，這個前提靠這三個本體
+            {"zombie/iso/ISWorldObjectContextMenuLogic", "getWorldObjectsInRadius",
+                    "(IIILse/krka/kahlua/vm/KahluaTable;FLse/krka/kahlua/vm/KahluaTable;)V",
+                    "f575fe1a16be423a631791c530e41b566ef273f6ade7d427d961cb8cd314727a"},
+            {"zombie/iso/ISWorldObjectContextMenuLogic", "handleInteraction",
+                    "(IIZLzombie/ui/ISUIWrapper/ISContextMenuWrapper;Lse/krka/kahlua/vm/KahluaTable;Lzombie/characters/IsoPlayer;"
+                            + "Lzombie/inventory/ItemContainer;)Z",
+                    "9c578a1556457a666e857a2ba08e1d22a04928db857bbe816ff0f1da9dd8fdde"},
+            {"zombie/iso/ISWorldObjectContextMenuLogic", "handleGrabWorldItem",
+                    "(Lse/krka/kahlua/vm/KahluaTable;IIZLzombie/ui/ISUIWrapper/ISContextMenuWrapper;Lse/krka/kahlua/vm/KahluaTable;"
+                            + "Lzombie/characters/IsoPlayer;Lzombie/inventory/ItemContainer;)Z",
+                    "22f886576417a3094f81cc75d6c76e503e6960e86210d6ef2c31dcc20434afd5"},
+            // 送出鏈剩下的兩環，以及「連線的 client 不跑 complete()」的根據
+            {"zombie/core/NetTimedAction", "write", "(Lzombie/core/network/ByteBufferWriter;)V",
+                    "104861bc5c960b12beb7d1734eb5b69ea9e567217bc199ad61cccbb5eaeb4f2b"},
+            {"zombie/network/PZNetKahluaTableImpl", "save", "(Ljava/nio/ByteBuffer;)V",
+                    "88973d9c51306d58ff552e037ff08c8ccc0f9640fa569d13828bb4ed2f9028a3"},
+            {"zombie/characters/CharacterTimedActions/LuaTimedActionNew", "complete", "()V",
+                    "53431a9907679ef55649600a8016973e581a3e3c3c7a34881886d6b6314f355a"},
+    };
 
-    /** W120 屍體物品暫存緩衝（docs/patches.md 2ec）。 */
-    static int checkCorpseItemBuffer(Path jar, Path distJava) throws Exception {
+    /** sub 是否就是 sup，或沿父類別與介面往上到得了 sup（只看 jar 內類別）。 */
+    static boolean isSubtype(JarIndex idx, String sub, String sup) {
+        java.util.ArrayDeque<String> todo = new java.util.ArrayDeque<>(List.of(sub));
+        Set<String> seen = new java.util.HashSet<>();
+        while (!todo.isEmpty()) {
+            String name = todo.poll();
+            if (name.equals(sup)) {
+                return true;
+            }
+            ClassNode cn = idx.classes().get(name);
+            if (cn != null && seen.add(name)) {
+                if (cn.superName != null) {
+                    todo.add(cn.superName);
+                }
+                todo.addAll(cn.interfaces);
+            }
+        }
+        return false;
+    }
+
+    /** 沿父類別鏈找第一個宣告 name desc 的類別（不看介面：類別的方法優先於介面的）。 */
+    static String implClass(JarIndex idx, String cls, String name, String desc) {
+        for (ClassNode cn = idx.classes().get(cls); cn != null; cn = cn.superName == null ? null : idx.classes().get(cn.superName)) {
+            if (declaredMethod(cn, name, desc) != null) {
+                return cn.name;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * owner.name desc 這個呼叫執行期到不到得了 target（類別）宣告的方法。owner 沿父類別鏈解析到 target 就算（owner 是 target 或沒覆寫的子類別）；
+     * 動態分派（dynamic：INVOKEVIRTUAL／INVOKEINTERFACE）另看接收者：target 與沒覆寫它的子類別裡，有一個是 owner 的子型別就算
+     * （owner 是 target 的父類別／介面，或只有那個子類別才實作的介面）。
+     */
+    static boolean reaches(JarIndex idx, String target, String name, String desc, boolean dynamic, String owner, String callName, String callDesc) {
+        if (!callName.equals(name) || !callDesc.equals(desc)) {
+            return false;
+        }
+        if (target.equals(implClass(idx, owner, name, desc))) {
+            return true;
+        }
+        java.util.ArrayDeque<String> receivers = new java.util.ArrayDeque<>();
+        if (dynamic) {
+            receivers.add(target);
+        }
+        while (!receivers.isEmpty()) {
+            String recv = receivers.poll();
+            if (target.equals(implClass(idx, recv, name, desc))) {   // 覆寫了的子類別（與它底下的）分派不到 target
+                if (isSubtype(idx, recv, owner)) {
+                    return true;
+                }
+                receivers.addAll(idx.subtypes().getOrDefault(recv, List.of()));
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 掃描 classes 內可能執行到 target.name desc 的呼叫點（「class.method desc」，每個呼叫點一筆，排序）：invoke 指令，以及
+     * invokedynamic 引數與 ldc 載入的方法 handle。反射與 Lua 的呼叫不在 bytecode 裡，看不到。
+     */
+    static List<String> callersIn(JarIndex idx, java.util.Collection<ClassNode> classes, String target, String name, String desc) {
+        List<String> callers = new ArrayList<>();
+        for (ClassNode cn : classes) {
+            for (MethodNode m : cn.methods) {
+                for (AbstractInsnNode in : m.instructions) {
+                    int hits = 0;
+                    if (in instanceof MethodInsnNode mi) {
+                        boolean dynamic = mi.getOpcode() == Opcodes.INVOKEVIRTUAL || mi.getOpcode() == Opcodes.INVOKEINTERFACE;
+                        hits = reaches(idx, target, name, desc, dynamic, mi.owner, mi.name, mi.desc) ? 1 : 0;
+                    }
+                    Object[] consts = in instanceof InvokeDynamicInsnNode indy ? indy.bsmArgs
+                            : in instanceof LdcInsnNode ldc ? new Object[]{ldc.cst} : new Object[0];
+                    for (Object c : consts) {
+                        if (c instanceof Handle h && reaches(idx, target, name, desc,
+                                h.getTag() == Opcodes.H_INVOKEVIRTUAL || h.getTag() == Opcodes.H_INVOKEINTERFACE,
+                                h.getOwner(), h.getName(), h.getDesc())) {
+                            hits++;
+                        }
+                    }
+                    for (; hits > 0; hits--) {
+                        callers.add(cn.name + "." + m.name + m.desc);
+                    }
+                }
+            }
+        }
+        java.util.Collections.sort(callers);
+        return callers;
+    }
+
+    /**
+     * 普查負對照：hostCls 多一個引用 owner.name desc 的探針方法（mdcCensusProbe）時，普查在 hostCls 裡看到的呼叫者。
+     * opcode 是 invoke 指令；LDC／INVOKEDYNAMIC 表示改用方法 handle（H_INVOKEVIRTUAL）引用。探針只給普查掃，不載入。
+     */
+    static List<String> censusWithProbe(JarIndex idx, Path jar, String hostCls, int opcode, String owner, String target, String name, String desc)
+            throws Exception {
+        ClassNode host = classNodeFromJar(jar, hostCls);
+        MethodNode probe = new MethodNode(Opcodes.ACC_PRIVATE, "mdcCensusProbe", "()V", null, null);
+        Handle handle = new Handle(Opcodes.H_INVOKEVIRTUAL, owner, name, desc, false);
+        probe.instructions.add(switch (opcode) {
+            case Opcodes.LDC -> new LdcInsnNode(handle);
+            case Opcodes.INVOKEDYNAMIC -> new InvokeDynamicInsnNode("mdcProbe", "()V", handle, handle);
+            default -> new MethodInsnNode(opcode, owner, name, desc, opcode == Opcodes.INVOKEINTERFACE);
+        });
+        probe.instructions.add(new InsnNode(Opcodes.RETURN));
+        host.methods.add(probe);
+        return callersIn(idx, List.of(host), target, name, desc);
+    }
+
+    /** 存取 InventoryItem.tempBuffer（GETSTATIC／PUTSTATIC）的方法集合。 */
+    static Set<String> tempBufferUsers(java.util.Collection<ClassNode> classes, String itemCls) {
+        Set<String> users = new java.util.TreeSet<>();
+        for (ClassNode cn : classes) {
+            for (MethodNode m : cn.methods) {
+                for (AbstractInsnNode in : m.instructions) {
+                    if (in instanceof FieldInsnNode fi && fi.owner.equals(itemCls) && fi.name.equals("tempBuffer")) {
+                        users.add(cn.name + "." + m.name + m.desc);
+                    }
+                }
+            }
+        }
+        return users;
+    }
+
+    /** W120 屍體物品暫存緩衝（docs/patches.md 2ec），server 與 client 共用。 */
+    static int checkCorpseItemBuffer(Path jar, Path distJava, boolean client) throws Exception {
         int failed = 0;
         String itemCls = "zombie/inventory/InventoryItem";
         String helper = "zombie/mdc/CorpseItemBuffer";
-        failed += shaLocks(jar, "W120", CORPSE_BUFFER_LOCKED);
+        String tag = client ? "W120（client）" : "W120";
+        failed += shaLocks(jar, tag, CORPSE_BUFFER_LOCKED);
+        JarIndex idx = JarIndex.load(jar);
+        String probe = ".mdcCensusProbe()V";
+        Set<String> bufUsers = tempBufferUsers(idx.classes().values(), itemCls);
+        failed += check(tag + " 普查：存取 InventoryItem.tempBuffer 的方法恰為 <clinit>、storeInByteData 與 createCloneItem（debug 複製物品）（實際 "
+                + bufUsers + "）", bufUsers.equals(Set.of(itemCls + ".<clinit>()V", itemCls + ".createCloneItem()L" + itemCls + ";",
+                        itemCls + ".storeInByteData(Lzombie/iso/IsoObject;)V")));
+        ClassNode bufProbe = classNodeFromJar(jar, itemCls);
+        MethodNode bufProbeM = new MethodNode(Opcodes.ACC_PRIVATE, "mdcCensusProbe", "()V", null, null);
+        bufProbeM.instructions.add(new FieldInsnNode(Opcodes.GETSTATIC, itemCls, "tempBuffer", "Ljava/nio/ByteBuffer;"));
+        bufProbeM.instructions.add(new InsnNode(Opcodes.RETURN));
+        bufProbe.methods.add(bufProbeM);
+        failed += check(tag + " 普查負對照：多一個讀 tempBuffer 的方法 → 普查變紅",
+                tempBufferUsers(List.of(bufProbe), itemCls).contains(itemCls + probe));
+        if (client) {
+            failed += shaLocks(jar, tag, CORPSE_BUFFER_CLIENT_LOCKED);
+            String storeDesc = "(Lzombie/iso/IsoObject;)V";
+            String foodCls = "zombie/inventory/types/Food";
+            List<String> storeWant = List.of(
+                    itemCls + ".createAndStoreDefaultDeadBody(Lzombie/iso/IsoGridSquare;)Lzombie/iso/objects/IsoDeadBody;",
+                    "zombie/iso/objects/IsoDeadBody.getItem()Lzombie/inventory/InventoryItem;");
+            List<String> storeCallers = callersIn(idx, idx.classes().values(), itemCls, "storeInByteData", storeDesc);
+            failed += check(tag + " 普查：InventoryItem.storeInByteData 呼叫者恰為 createAndStoreDefaultDeadBody 與 IsoDeadBody.getItem（實際 "
+                    + storeCallers + "）", storeCallers.equals(storeWant));
+            failed += check(tag + " 普查負對照：多一個 storeInByteData 呼叫者（owner 寫 InventoryItem，或寫子類別 Food 的繼承呼叫）→ 普查變紅",
+                    censusWithProbe(idx, jar, itemCls, Opcodes.INVOKEVIRTUAL, itemCls, itemCls, "storeInByteData", storeDesc).contains(itemCls + probe)
+                            && censusWithProbe(idx, jar, foodCls, Opcodes.INVOKEVIRTUAL, foodCls, itemCls, "storeInByteData", storeDesc)
+                                    .contains(foodCls + probe));
+            // 只有子類別才實作的介面（方法本體繼承自 InventoryItem）：jar 裡沒有現成的例子，用合成的型別索引驗
+            ClassNode probeItf = new ClassNode();
+            probeItf.name = "mdc/CensusProbeItf";
+            probeItf.access = Opcodes.ACC_PUBLIC | Opcodes.ACC_INTERFACE | Opcodes.ACC_ABSTRACT;
+            probeItf.superName = "java/lang/Object";
+            probeItf.methods.add(new MethodNode(Opcodes.ACC_PUBLIC | Opcodes.ACC_ABSTRACT, "storeInByteData", storeDesc, null, null));
+            ClassNode probeSub = new ClassNode();
+            probeSub.name = "mdc/CensusProbeSub";
+            probeSub.superName = itemCls;
+            probeSub.interfaces.add(probeItf.name);
+            Map<String, ClassNode> synthClasses = new HashMap<>(idx.classes());
+            synthClasses.put(probeItf.name, probeItf);
+            synthClasses.put(probeSub.name, probeSub);
+            Map<String, List<String>> synthSubs = new HashMap<>(idx.subtypes());
+            List<String> itemSubs = new ArrayList<>(synthSubs.getOrDefault(itemCls, List.of()));
+            itemSubs.add(probeSub.name);
+            synthSubs.put(itemCls, itemSubs);
+            JarIndex synth = new JarIndex(synthClasses, synthSubs);
+            boolean viaSubItf = reaches(synth, itemCls, "storeInByteData", storeDesc, true, probeItf.name, "storeInByteData", storeDesc);
+            probeSub.methods.add(new MethodNode(Opcodes.ACC_PUBLIC, "storeInByteData", storeDesc, null, null));
+            failed += check(tag + " 普查負對照：只有子類別才實作的介面（方法繼承自 InventoryItem）也算呼叫者；那個子類別覆寫後不算",
+                    viaSubItf && !reaches(synth, itemCls, "storeInByteData", storeDesc, true, probeItf.name, "storeInByteData", storeDesc));
+
+            String deadBodyCls = "zombie/iso/objects/IsoDeadBody";
+            String charCls = "zombie/characters/IsoGameCharacter";
+            String menuCls = "zombie/iso/ISWorldObjectContextMenuLogic";
+            String getItemDesc = "()Lzombie/inventory/InventoryItem;";
+            String becomeDesc = "(Lzombie/inventory/ItemContainer;Lzombie/characters/IsoGameCharacter;)Lzombie/inventory/InventoryItem;";
+            String becomeBodyDesc = "(Z)Lzombie/inventory/InventoryItem;";
+            String menuArgs = "Lzombie/ui/ISUIWrapper/ISContextMenuWrapper;Lse/krka/kahlua/vm/KahluaTable;Lzombie/characters/IsoPlayer;"
+                    + "Lzombie/inventory/ItemContainer;)Z";
+            // IItemProvider.getItem() 的介面呼叫執行期可能分派到 IsoDeadBody：ISWorldObjectContextMenuLogic 的 13 個呼叫點只處理
+            // square.getWorldObjects() 收的地上物品（IsoWorldInventoryObject），列為基線；前提由上面三個本體的 SHA 鎖守著
+            List<String> getItemWant = new ArrayList<>(List.of(
+                    charCls + ".becomeCorpseItem" + becomeDesc,
+                    "zombie/core/Transaction.updateItem(Lzombie/core/Transaction$TransactionEntry;)Z",
+                    deadBodyCls + ".becomeCorpseItem" + becomeBodyDesc));
+            getItemWant.addAll(java.util.Collections.nCopies(11, menuCls + ".handleGrabWorldItem(Lse/krka/kahlua/vm/KahluaTable;IIZ" + menuArgs));
+            getItemWant.addAll(java.util.Collections.nCopies(2, menuCls + ".handleInteraction(IIZ" + menuArgs));
+            java.util.Collections.sort(getItemWant);
+            List<String> getItemCallers = callersIn(idx, idx.classes().values(), deadBodyCls, "getItem", getItemDesc);
+            failed += check(tag + " 普查：可能執行到 IsoDeadBody.getItem() 的 Java 呼叫點恰為三個屍體方法＋ISWorldObjectContextMenuLogic 的 13 個 IItemProvider 介面呼叫"
+                    + (getItemCallers.equals(getItemWant) ? "" : "（實際 " + getItemCallers + "）"), getItemCallers.equals(getItemWant));
+            failed += check(tag + " 普查負對照：多一個 getItem 呼叫者（owner 寫 IsoDeadBody、經 IItemProvider 介面、ldc 或 invokedynamic 的方法 handle）→ 普查變紅",
+                    censusWithProbe(idx, jar, deadBodyCls, Opcodes.INVOKEVIRTUAL, deadBodyCls, deadBodyCls, "getItem", getItemDesc)
+                            .contains(deadBodyCls + probe)
+                            && censusWithProbe(idx, jar, deadBodyCls, Opcodes.INVOKEINTERFACE, "zombie/iso/IItemProvider", deadBodyCls, "getItem",
+                                    getItemDesc).contains(deadBodyCls + probe)
+                            && censusWithProbe(idx, jar, deadBodyCls, Opcodes.LDC, deadBodyCls, deadBodyCls, "getItem", getItemDesc)
+                                    .contains(deadBodyCls + probe)
+                            && censusWithProbe(idx, jar, deadBodyCls, Opcodes.INVOKEDYNAMIC, deadBodyCls, deadBodyCls, "getItem", getItemDesc)
+                                    .contains(deadBodyCls + probe));
+
+            List<String> becomeCallers = callersIn(idx, idx.classes().values(), charCls, "becomeCorpseItem", becomeDesc);
+            List<String> becomeBodyCallers = callersIn(idx, idx.classes().values(), deadBodyCls, "becomeCorpseItem", becomeBodyDesc);
+            failed += check(tag + " 普查：becomeCorpseItem 的呼叫者恰為 OnAnimEvent_DepositInContainer（IsoGameCharacter 版）與 IsoGameCharacter.becomeCorpseItem"
+                    + "（IsoDeadBody 版）（實際 " + becomeCallers + "／" + becomeBodyCallers + "）",
+                    becomeCallers.equals(List.of(
+                            "zombie/ai/states/GrappledThrownIntoContainerState.OnAnimEvent_DepositInContainer(Lzombie/characters/IsoGameCharacter;)V"))
+                            && becomeBodyCallers.equals(List.of(charCls + ".becomeCorpseItem" + becomeDesc)));
+            failed += check(tag + " 普查負對照：多一個 becomeCorpseItem 呼叫者（兩個多載各一）→ 普查變紅",
+                    censusWithProbe(idx, jar, charCls, Opcodes.INVOKEVIRTUAL, charCls, charCls, "becomeCorpseItem", becomeDesc)
+                            .contains(charCls + probe)
+                            && censusWithProbe(idx, jar, deadBodyCls, Opcodes.INVOKEVIRTUAL, deadBodyCls, deadBodyCls, "becomeCorpseItem",
+                                    becomeBodyDesc).contains(deadBodyCls + probe));
+        }
 
         MethodNode vClinit = methodFromJar(jar, itemCls, "<clinit>", "()V");
         int putCount = 0;
@@ -12181,17 +12439,17 @@ public final class SmokeCheck {
                         && size instanceof IntInsnNode si && si.getOpcode() == Opcodes.SIPUSH && si.operand == 20_000;
             }
         }
-        failed += check("W120 vanilla 前提：InventoryItem.<clinit> 恰 1 次 sipush 20000 → ByteBuffer.allocate → putstatic tempBuffer",
+        failed += check(tag + " vanilla 前提：InventoryItem.<clinit> 恰 1 次 sipush 20000 → ByteBuffer.allocate → putstatic tempBuffer",
                 putCount == 1 && seqOk);
 
         MethodNode pClinit = method(distJava, itemCls, "<clinit>", "()V");
         String putInsn = "PUTSTATIC " + itemCls + ".tempBuffer : Ljava/nio/ByteBuffer;";
         String wrapCall = "INVOKESTATIC " + helper + ".tempBuffer (Ljava/nio/ByteBuffer;)Ljava/nio/ByteBuffer;";
         String wantClinit = methodText(vClinit).replace(putInsn, wrapCall + "\n    " + putInsn);
-        failed += check("W120 手術後：<clinit> 恰 1 個 CorpseItemBuffer.tempBuffer 插在 putstatic tempBuffer 之前，其餘指令與 frames 不變",
+        failed += check(tag + " 手術後：<clinit> 恰 1 個 CorpseItemBuffer.tempBuffer 插在 putstatic tempBuffer 之前，其餘指令與 frames 不變",
                 countExactCalls(pClinit, Opcodes.INVOKESTATIC, helper, "tempBuffer", "(Ljava/nio/ByteBuffer;)Ljava/nio/ByteBuffer;") == 1
                         && wantClinit.equals(methodText(pClinit)));
-        failed += check("W120 負對照：原版 <clinit> 跑手術後斷言必失敗",
+        failed += check(tag + " 負對照：原版 <clinit> 跑手術後斷言必失敗",
                 !wantClinit.equals(methodText(vClinit)));
 
         MethodNode vStore = methodFromJar(jar, itemCls, "storeInByteData", "(Lzombie/iso/IsoObject;)V");
@@ -12199,11 +12457,11 @@ public final class SmokeCheck {
         String ret = "    RETURN\n";
         String wantStore = methodText(vStore).replace(ret,
                 "    ALOAD 0\n    INVOKESTATIC " + helper + ".afterStore (L" + itemCls + ";)V\n" + ret);
-        failed += check("W120 手術後：storeInByteData 唯一 RETURN 前恰插 aload_0＋CorpseItemBuffer.afterStore，其餘指令與 frames 不變",
+        failed += check(tag + " 手術後：storeInByteData 唯一 RETURN 前恰插 aload_0＋CorpseItemBuffer.afterStore，其餘指令與 frames 不變",
                 occurrences(methodText(vStore), ret) == 1
                         && countExactCalls(pStore, Opcodes.INVOKESTATIC, helper, "afterStore", "(L" + itemCls + ";)V") == 1
                         && wantStore.equals(methodText(pStore)));
-        failed += check("W120 負對照：原版 storeInByteData 跑手術後斷言必失敗",
+        failed += check(tag + " 負對照：原版 storeInByteData 跑手術後斷言必失敗",
                 !wantStore.equals(methodText(vStore)));
 
         ClassNode vCls = classNodeFromJar(jar, itemCls);
@@ -12219,7 +12477,7 @@ public final class SmokeCheck {
                 changed.add(vm.name + vm.desc);
             }
         }
-        failed += check("W120 負對照：InventoryItem 其餘方法不變" + (changed.isEmpty() ? "" : "（變了 " + changed + "）"),
+        failed += check(tag + " 負對照：InventoryItem 其餘方法不變" + (changed.isEmpty() ? "" : "（變了 " + changed + "）"),
                 changed.isEmpty() && pCls.methods.size() == vCls.methods.size());
 
         ClassNode hNode = classNode(distJava, helper);
@@ -12237,7 +12495,7 @@ public final class SmokeCheck {
             }
         }
         String logViolations = logHandlerViolations(hNode);
-        failed += check("W120 helper 契約：CorpseItemBuffer.<clinit> 不碰任何 zombie/* 遊戲類別；DebugLog.log 在 try 內且 handler 恰為 RuntimeException＋LinkageError"
+        failed += check(tag + " helper 契約：CorpseItemBuffer.<clinit> 不碰任何 zombie/* 遊戲類別；DebugLog.log 在 try 內且 handler 恰為 RuntimeException＋LinkageError"
                 + logViolations, cleanClinit && logViolations.isEmpty());
         ClassNode widened = classNode(distJava, helper);
         ClassNode narrowed = classNode(distJava, helper);
@@ -12248,7 +12506,7 @@ public final class SmokeCheck {
             wAfter.tryCatchBlocks.get(0).type = "java/lang/Throwable";
             nAfter.tryCatchBlocks.removeIf(t -> "java/lang/LinkageError".equals(t.type));
         }
-        failed += check("W120 日誌 handler 型別鎖負對照：afterStore 放寬成 Throwable、收窄成只有 RuntimeException 都會紅",
+        failed += check(tag + " 日誌 handler 型別鎖負對照：afterStore 的 catch 放寬成 Throwable、收窄成只有 RuntimeException 都會紅",
                 mutable && !logHandlerViolations(widened).isEmpty() && !logHandlerViolations(narrowed).isEmpty());
         return failed;
     }

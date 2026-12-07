@@ -816,7 +816,7 @@ $script:ModuleNamesEn = @{
     'profiler'              = 'DevProfiler (for mod developers)'
     'client-fixes-standard' = 'Client fixes - standard (32 GB RAM or more)'
     'client-fixes-lowmem'   = 'Client fixes - low memory (less than 32 GB RAM)'
-    'client-fixes-compat'   = 'Client fixes - compatible (vehicle and map marker fixes only)'
+    'client-fixes-compat'   = 'Client fixes - compatible (vehicle, map marker and corpse-carrying fixes only)'
 }
 
 function Get-ModuleName($mod, [string]$id, $manifest = $null) {
@@ -1570,7 +1570,7 @@ function Get-QuickTargets($manifest, [string]$packageDir, [string]$gameRoot, [st
     if (-not $variant) { $variant = if ((Get-RamGb) -ge 32) { 'client-fixes-standard' } else { 'client-fixes-lowmem' } }
     if (@(Get-CompatAdvice $manifest $packageDir $gameRoot @($variant)).Count -gt 0) {
         $variant = 'client-fixes-compat'
-        Write-Info (L '遊戲資料夾裡已有其他 MOD 替換的遊戲 class，改裝相容版（只含車輛與地圖標記的修補）。' 'Another mod already replaces game classes; installing the compatible version (vehicle and map marker fixes only).')
+        Write-Info (L '遊戲資料夾裡已有其他 MOD 替換的遊戲 class，改裝相容版（只含車輛、地圖標記與搬屍體的修補）。' 'Another mod already replaces game classes; installing the compatible version (vehicle, map marker and corpse-carrying fixes only).')
     }
     return @($variant)
 }
@@ -1681,7 +1681,7 @@ function Invoke-Install {
             foreach ($c in $plan.Conflicts) { Write-Bad $c.Text }
             $why = L '遊戲資料夾裡有不是本安裝器裝的 class 檔（直接放在遊戲資料夾，或在 PZ_Optimization 的 pzopt/overrides 裡），通常來自另一個替換遊戲 class 的 MOD（例如 PZ_Optimization）。不要只刪除上面列出的檔案：那個 MOD 的其他檔案還需要它們，刪掉後遊戲會在進服時直接關閉。' 'The game folder has class files this installer did not install (directly in the game folder, or in PZ_Optimization''s pzopt/overrides), usually from another mod that replaces game classes (for example PZ_Optimization). Do not delete just the files listed above: that mod''s other files still need them, and the game closes when you join a server. '
             if (Test-CompatFits $Manifest $PackageDir $GameRoot $installed $Requested $state $legacy $jarPackages) {
-                Fail $EXIT_CONFLICT ($why + (L '要和它一起用，請改裝相容版（只含車輛與地圖標記的修補，不換這些 class）：在安裝選單選相容版，或用 -Modules client-fixes-compat。要完整版，請先用那個 MOD 自己的卸載器把它完整移除。若是舊版 Minidoracat patch，請用舊版的 uninstall.bat 移除。' 'To use both, install the compatible version instead (vehicle and map marker fixes only; it does not replace these classes): choose it in the install menu, or use -Modules client-fixes-compat. For the full version, first remove that mod completely with its own uninstaller. If they are from an old Minidoracat patch, remove them with that version''s uninstall.bat.'))
+                Fail $EXIT_CONFLICT ($why + (L '要和它一起用，請改裝相容版（只含車輛、地圖標記與搬屍體的修補，不換這些 class）：在安裝選單選相容版，或用 -Modules client-fixes-compat。要完整版，請先用那個 MOD 自己的卸載器把它完整移除。若是舊版 Minidoracat patch，請用舊版的 uninstall.bat 移除。' 'To use both, install the compatible version instead (vehicle, map marker and corpse-carrying fixes only; it does not replace these classes): choose it in the install menu, or use -Modules client-fixes-compat. For the full version, first remove that mod completely with its own uninstaller. If they are from an old Minidoracat patch, remove them with that version''s uninstall.bat.'))
             }
             Fail $EXIT_CONFLICT ($why + (L '請先用那個 MOD 自己的卸載器把它完整移除後再安裝，或保留它、不裝本包。若是舊版 Minidoracat patch，請用舊版的 uninstall.bat 移除。' 'Remove that mod completely with its own uninstaller, then install again; or keep it and do not install this package. If they are from an old Minidoracat patch, remove them with that version''s uninstall.bat.'))
         }
@@ -2076,7 +2076,7 @@ function Invoke-Status {
                 if (@(Get-PzoptOverlaps $GameRoot (Get-PatchedClassSet $Manifest $swapped)).Count -eq 0) { $compatOk = $true }
             }
             if ($compatOk) {
-                Write-Warn2 (L "PZ_Optimization 也換已安裝的修補要換的 class（例如 $($pzopt[0])）：兩個一起用時本包會整包不啟用或部分換不上。請重新執行安裝器，改裝相容版（只含車輛與地圖標記的修補，可以和它一起用）。" "PZ_Optimization also replaces classes the installed patches replace (for example $($pzopt[0])): with both, this package stays off or is only partly applied. Run the installer again and install the compatible version instead (vehicle and map marker fixes only; it works with PZ_Optimization).")
+                Write-Warn2 (L "PZ_Optimization 也換已安裝的修補要換的 class（例如 $($pzopt[0])）：兩個一起用時本包會整包不啟用或部分換不上。請重新執行安裝器，改裝相容版（只含車輛、地圖標記與搬屍體的修補，可以和它一起用）。" "PZ_Optimization also replaces classes the installed patches replace (for example $($pzopt[0])): with both, this package stays off or is only partly applied. Run the installer again and install the compatible version instead (vehicle, map marker and corpse-carrying fixes only; it works with PZ_Optimization).")
             } else {
                 Write-Warn2 (L "PZ_Optimization 也換已安裝的修補要換的 class（例如 $($pzopt[0])）：兩個一起用時本包會整包不啟用或部分換不上。請先移除 PZ_Optimization，或移除衝突的本包模組。" "PZ_Optimization also replaces classes the installed patches replace (for example $($pzopt[0])): with both, this package stays off or is only partly applied. Remove PZ_Optimization first, or remove the conflicting module(s) from this package.")
             }
@@ -2228,7 +2228,7 @@ function Select-InstallModules($Manifest, [string]$PackageDir, [string]$GameRoot
         $i = 0
         foreach ($v in $variants) {
             $i++
-            $text = if ($v -eq 'client-fixes-standard') { L '標準版（電腦記憶體 32GB 以上）' 'Standard (32 GB RAM or more)' } elseif ($v -eq 'client-fixes-lowmem') { L '省記憶體版（電腦記憶體 32GB 以下）' 'Low-memory (less than 32 GB RAM)' } elseif ($v -eq 'client-fixes-compat') { L '相容版：只含車輛與地圖標記的修補（遊戲資料夾裡已有其他 MOD 替換的遊戲 class 時選這個，例如 PZ_Optimization）' 'Compatible: vehicle and map marker fixes only (choose this if another mod, such as PZ_Optimization, already replaces game classes in the game folder)' } else { Get-ModuleLabel $Manifest $v }
+            $text = if ($v -eq 'client-fixes-standard') { L '標準版（電腦記憶體 32GB 以上）' 'Standard (32 GB RAM or more)' } elseif ($v -eq 'client-fixes-lowmem') { L '省記憶體版（電腦記憶體 32GB 以下）' 'Low-memory (less than 32 GB RAM)' } elseif ($v -eq 'client-fixes-compat') { L '相容版：只含車輛、地圖標記與搬屍體的修補（遊戲資料夾裡已有其他 MOD 替換的遊戲 class 時選這個，例如 PZ_Optimization）' 'Compatible: vehicle, map marker and corpse-carrying fixes only (choose this if another mod, such as PZ_Optimization, already replaces game classes in the game folder)' } else { Get-ModuleLabel $Manifest $v }
             Write-Info "  [$i] $text"
             $vopts += "$i"
             if ($v -eq 'client-fixes-compat') { $compatPick = "$i" }

@@ -12,8 +12,8 @@ import zombie.inventory.InventoryItem;
  * W120 屍體物品暫存緩衝擴大至 64 KB（2026-12-07；docs/patches.md 2ec）。
  *
  * <p>原版 {@code InventoryItem.<clinit>} 配置靜態 {@code tempBuffer = ByteBuffer.allocate(20000)}。
- * 當屍體容器內塞滿帶 ModData 的物品時，{@code storeInByteData(IsoObject)} 呼叫 {@code corpse.save(tempBuffer, false)}
- * 超過 20,000 bytes 便拋出 {@code BufferOverflowException}，伺服器端 {@code ISGrabCorpseAction} 重建失敗而無法抬起。
+ * 屍體身上的物品資料超過 20,000 bytes 時，{@code storeInByteData(IsoObject)} 的 {@code corpse.save(tempBuffer, false)}
+ * 拋出 {@code BufferOverflowException}：抬起、放下照常，但 {@code becomeCorpseItem} 放進車廂或容器會失敗（屍體落回地上）。
  *
  * <p><b>注意</b>：{@link #tempBuffer(ByteBuffer)} 在 {@code InventoryItem.<clinit>} 執行，因此本類別的靜態初始化
  * 只能讀取 {@code System.getProperty}，絕不可觸及 {@code DebugLog} 或任何遊戲類別，避免類別初始化死鎖或失敗。

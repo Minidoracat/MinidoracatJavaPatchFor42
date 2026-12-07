@@ -59,7 +59,7 @@ public final class LoadCheck {
             }
 
 
-            // client-compat 只含 BaseVehicle、VehiclePacket、VirtualVehicle、SymbolsRenderData、WorldMapBaseSymbol 的修補（PatchConfig.clientCompat），只驗它們的 helper
+            // client-compat 只含 BaseVehicle、VehiclePacket、VirtualVehicle、SymbolsRenderData、WorldMapBaseSymbol、InventoryItem 的修補（PatchConfig.clientCompat），只驗它們的 helper
             boolean compat = args.length == 4 && args[3].equals("client-compat");
             boolean clientMode = args.length == 4
                     && (args[3].equals("client") || args[3].equals("client-lowmem") || compat);
@@ -161,6 +161,17 @@ public final class LoadCheck {
                     }
                 }
                 System.out.println("map symbol memo OK MapSymbolMemo 四個手術簽名一致");
+                Class<?> corpseBuffer = Class.forName("zombie.mdc.CorpseItemBuffer", false, cl);
+                var corpseTempBuffer = corpseBuffer.getDeclaredMethod("tempBuffer", java.nio.ByteBuffer.class);
+                var corpseAfterStore = corpseBuffer.getDeclaredMethod("afterStore",
+                        Class.forName("zombie.inventory.InventoryItem", false, cl));
+                if (corpseTempBuffer.getReturnType() != java.nio.ByteBuffer.class
+                        || (corpseTempBuffer.getModifiers() & psf) != psf
+                        || corpseAfterStore.getReturnType() != void.class
+                        || (corpseAfterStore.getModifiers() & psf) != psf) {
+                    throw new NoSuchMethodException("CorpseItemBuffer signature");
+                }
+                System.out.println("corpse item buffer OK CorpseItemBuffer.tempBuffer(ByteBuffer)、afterStore(InventoryItem) 簽名一致");
                 if (!compat) {
                     Class<?> gridLock = Class.forName("zombie.mdc.MetaGridLock", false, cl);
                     var lockedRoom = gridLock.getDeclaredMethod("getRoomByID",

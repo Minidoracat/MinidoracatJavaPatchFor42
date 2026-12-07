@@ -2426,19 +2426,36 @@ public final class PatchConfig {
         surfaceOffsets.expectedHits = 9;   // javap offset 4 List.size；55、67、87、172、181、192、210 getstatic；RETURN 前 1
         patches.add(gridSquare);
 
+        // ---- W120 屍體物品暫存緩衝擴大至 64 KB（docs/patches.md 2ec；與伺服器同一刀）----
+        // InventoryItem.<clinit>（offset 16–22）配置 20,000 bytes 的靜態 tempBuffer，超過就讓 storeInByteData 拋
+        // BufferOverflowException。在 PUTSTATIC tempBuffer 之前用 FieldPutWrap 換成 65,536 bytes，並在 storeInByteData
+        // 唯一 RETURN（offset 174）前加 TailCall 記錄超過 20,006 bytes 的案件。-Dmdc.corpseItemBuffer=off。
+        // PZ_Optimization 不換 InventoryItem，相容版也裝。
+        String corpseBuf = "zombie/mdc/CorpseItemBuffer";
+        Patcher.ClassPatch invItem = new Patcher.ClassPatch("zombie/inventory/InventoryItem");
+        Patcher.MethodOps invClinit = invItem.method("<clinit>", "()V");
+        invClinit.fieldPutWraps.add(new Patcher.FieldPutWrap(Opcodes.PUTSTATIC,
+                "zombie/inventory/InventoryItem", "tempBuffer", "Ljava/nio/ByteBuffer;",
+                corpseBuf, "tempBuffer"));
+        invClinit.expectedHits = 1;
+        Patcher.MethodOps invStore = invItem.method("storeInByteData", "(Lzombie/iso/IsoObject;)V");
+        invStore.tailCall = new Patcher.TailCall(corpseBuf, "afterStore", "(Lzombie/inventory/InventoryItem;)V");
+        invStore.expectedHits = 1;
+        patches.add(invItem);
+
         return patches;
     }
 
     /**
      * client-fixes-compat：client() 裡不碰 PZ_Optimization 這類替換遊戲 class 的 MOD 所換 class 的幾刀——BaseVehicle（W54、W61、
-     * W62、W65）、VehiclePacket（W63）、VirtualVehicle（W108）、SymbolsRenderData 與 WorldMapBaseSymbol（W117）。它也換的貼圖三個 class、WorldStreamer、AnimationPlayer（W55）、
+     * W62、W65）、VehiclePacket（W63）、VirtualVehicle（W108）、SymbolsRenderData 與 WorldMapBaseSymbol（W117）、InventoryItem（W120）。它也換的貼圖三個 class、WorldStreamer、AnimationPlayer（W55）、
      * IsoChunk、RoomDef、FBORenderCutaways（W57、W68）、FBORenderCell（W84，另含 IsoChunk 建構子）與 IsoGridSquare（W116）不裝；W68 要鎖住全部呼叫點，所以 IsoBuilding、DataRoot、MetaGridPacket
      * 也不裝。ClassPatch 直接取自 client(false)，手術與完整版逐位相同。
      */
     public static List<Patcher.ClassPatch> clientCompat() {
         List<String> compat = List.of("zombie/vehicles/BaseVehicle", "zombie/network/packets/vehicle/VehiclePacket",
                 "zombie/vehicles/VirtualVehicle", "zombie/worldMap/symbols/SymbolsRenderData",
-                "zombie/worldMap/symbols/WorldMapBaseSymbol");
+                "zombie/worldMap/symbols/WorldMapBaseSymbol", "zombie/inventory/InventoryItem");
         return client(false).stream().filter(p -> compat.contains(p.internalName)).toList();
     }
 

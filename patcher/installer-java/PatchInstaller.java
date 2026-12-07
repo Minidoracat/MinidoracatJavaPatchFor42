@@ -677,7 +677,7 @@ public final class PatchInstaller {
         if (req.stream().noneMatch(id -> id.startsWith("client-fixes-"))) req.add(ramGb >= 32 ? "client-fixes-standard" : "client-fixes-lowmem");
         if (!compatAdvice(req).isEmpty()) {
             req.replaceAll(id -> id.startsWith("client-fixes-") ? COMPAT : id);
-            info(L("  遊戲裡已有其他 MOD 替換的遊戲 class，改裝相容版（只含車輛與地圖標記的修補）。", "  Another mod already replaces game classes; installing the compatible version (vehicle and map marker fixes only)."));
+            info(L("  遊戲裡已有其他 MOD 替換的遊戲 class，改裝相容版（只含車輛、地圖標記與搬屍體的修補）。", "  Another mod already replaces game classes; installing the compatible version (vehicle, map marker and corpse-carrying fixes only)."));
         }
         return req;
     }
@@ -812,8 +812,8 @@ public final class PatchInstaller {
                 String why = L(n().rootLabelZh() + " 裡有不是本安裝器裝的 class 檔（直接放在 " + n().rootLabelZh() + "，或在 PZ_Optimization 的 pzopt/overrides 裡），通常來自另一個替換遊戲 class 的 MOD。不要只刪除上面列出的檔案：那個 MOD 的其他檔案還需要它們。",
                         n().rootLabelStartEn() + " has class files this installer did not install (directly in " + n().rootLabelInEn() + ", or in PZ_Optimization's pzopt/overrides), usually from another mod that replaces game classes. Do not delete just the files listed above: that mod's other files still need them. ");
                 if (compatFits(installed, req, loose)) {
-                    throw new Fail(CONFLICT, why + L("要和它一起用，請改裝相容版（只含車輛與地圖標記的修補）：在安裝選單選相容版，或用 --modules " + COMPAT + "。要完整版，請先用那個 MOD 自己的方式把它完整移除。",
-                            "To use both, install the compatible version instead (vehicle and map marker fixes only): choose it in the install menu, or use --modules " + COMPAT + ". For the full version, remove that mod completely first."));
+                    throw new Fail(CONFLICT, why + L("要和它一起用，請改裝相容版（只含車輛、地圖標記與搬屍體的修補）：在安裝選單選相容版，或用 --modules " + COMPAT + "。要完整版，請先用那個 MOD 自己的方式把它完整移除。",
+                            "To use both, install the compatible version instead (vehicle, map marker and corpse-carrying fixes only): choose it in the install menu, or use --modules " + COMPAT + ". For the full version, remove that mod completely first."));
                 }
                 throw new Fail(CONFLICT, why + L("請先把那個 MOD 完整移除後再安裝，或保留它、不裝本包。", "Remove that mod completely, then install again; or keep it and do not install this package."));
             }
@@ -1062,8 +1062,8 @@ public final class PatchInstaller {
                     compatOk = conflicts(List.of(), swapped).isEmpty();
                 }
                 if (compatOk) {
-                    warn(L("PZ_Optimization 也換已安裝的修補要換的 class（例如 " + pzopt.get(0) + "）：兩個一起用時本包會整包不啟用或部分換不上。請重新執行安裝器，改裝相容版（只含車輛與地圖標記的修補，可以和它一起用）。",
-                            "PZ_Optimization also replaces classes the installed patches replace (for example " + pzopt.get(0) + "): with both, this package stays off or is only partly applied. Run the installer again and install the compatible version instead (vehicle and map marker fixes only; it works with PZ_Optimization)."));
+                    warn(L("PZ_Optimization 也換已安裝的修補要換的 class（例如 " + pzopt.get(0) + "）：兩個一起用時本包會整包不啟用或部分換不上。請重新執行安裝器，改裝相容版（只含車輛、地圖標記與搬屍體的修補，可以和它一起用）。",
+                            "PZ_Optimization also replaces classes the installed patches replace (for example " + pzopt.get(0) + "): with both, this package stays off or is only partly applied. Run the installer again and install the compatible version instead (vehicle, map marker and corpse-carrying fixes only; it works with PZ_Optimization)."));
                 } else {
                     warn(L("PZ_Optimization 也換已安裝的修補要換的 class（例如 " + pzopt.get(0) + "）：兩個一起用時本包會整包不啟用或部分換不上。請先移除 PZ_Optimization，或移除衝突的本包模組。",
                             "PZ_Optimization also replaces classes the installed patches replace (for example " + pzopt.get(0) + "): with both, this package stays off or is only partly applied. Remove PZ_Optimization first, or remove the conflicting module(s) from this package."));
@@ -1125,7 +1125,7 @@ public final class PatchInstaller {
                 String text = switch (v) {
                     case "client-fixes-standard" -> L("標準版（電腦記憶體 32GB 以上）", "Standard (32 GB RAM or more)");
                     case "client-fixes-lowmem" -> L("省記憶體版（電腦記憶體 32GB 以下）", "Low-memory (less than 32 GB RAM)");
-                    case COMPAT -> L("相容版：只含車輛與地圖標記的修補（遊戲裡已有其他 MOD 替換的遊戲 class 時選這個）", "Compatible: vehicle and map marker fixes only (choose this if another mod already replaces game classes)");
+                    case COMPAT -> L("相容版：只含車輛、地圖標記與搬屍體的修補（遊戲裡已有其他 MOD 替換的遊戲 class 時選這個）", "Compatible: vehicle, map marker and corpse-carrying fixes only (choose this if another mod already replaces game classes)");
                     default -> label(v);
                 };
                 info("  [" + num + "] " + text);

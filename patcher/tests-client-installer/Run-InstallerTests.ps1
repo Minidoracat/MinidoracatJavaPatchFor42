@@ -1003,7 +1003,7 @@ try {
     Write-TextFile (GameFile $P_FIX_TIDAM) 'pzopt-tidam'
     $r = Invoke-Installer @('-Action', 'install', '-GameDir', $GameDir, '-PackageDir', $PkgV1) 'zh' @('1', '', 'Y')
     Check ($r.Code -eq 0) '直接按 Enter 安裝成功'
-    Check ($r.Out -match '相容版：只含車輛與地圖標記的修補') '選單列出相容版'
+    Check ($r.Out -match '相容版：只含車輛、地圖標記與搬屍體的修補') '選單列出相容版'
     Check ($r.Out -match '建議選 \[3\] 相容版') '推薦相容版並說明原因'
     Check (Test-ModuleSet @('core', 'client-fixes-compat')) '預設選到相容版'
     Reset-GameDir

@@ -11,7 +11,7 @@ if (-not (Test-Path -LiteralPath $JAVAC)) { throw '找不到 JDK 25' }
 $JAR = Join-Path $R 'work/projectzomboid.jar'
 if (-not (Test-Path -LiteralPath $JAR)) { throw '缺 work/projectzomboid.jar' }
 $GAME_VERSION = '42.22.2'
-$PACKAGE_VERSION = '0.3.10'
+$PACKAGE_VERSION = '0.3.11'
 $DIST = Join-Path $R 'dist-client-modular'
 $OUT = Join-Path $R 'work/out-client-modular'
 $GEN = Join-Path $R 'work/gen-client-modular'
@@ -91,13 +91,14 @@ Write-Host '[3/8] 產生各模組 payload 與逐方法守門'
 $recipes = @(
     @{ id='core'; mode='client-core'; name='核心元件（自動安裝）'; nameEn='Core components (installed automatically)'; version=$coreVersion; requires=@() },
     @{ id='profiler'; mode='client-profiler'; name='DevProfiler 效能分析工具（模組開發者用）'; nameEn='DevProfiler performance tool (for mod developers)'; version=$coreVersion; requires=@('core') },
-    @{ id='client-fixes-standard'; mode='client'; name='客戶端修復・標準版（記憶體 32GB 以上）'; nameEn='Client fixes - standard (32 GB RAM or more)'; version="v3.11($sourceRef)"; requires=@('core'); group='client-fixes' },
-    @{ id='client-fixes-lowmem'; mode='client-lowmem'; name='客戶端修復・省記憶體版（記憶體 32GB 以下）'; nameEn='Client fixes - low memory (less than 32 GB RAM)'; version="v3.11-lowmem($sourceRef)"; requires=@('core'); group='client-fixes' },
+    @{ id='client-fixes-standard'; mode='client'; name='客戶端修復・標準版（記憶體 32GB 以上）'; nameEn='Client fixes - standard (32 GB RAM or more)'; version="v3.12($sourceRef)"; requires=@('core'); group='client-fixes' },
+    @{ id='client-fixes-lowmem'; mode='client-lowmem'; name='客戶端修復・省記憶體版（記憶體 32GB 以下）'; nameEn='Client fixes - low memory (less than 32 GB RAM)'; version="v3.12-lowmem($sourceRef)"; requires=@('core'); group='client-fixes' },
     # 相容版：只裝 PZ_Optimization 這類 MOD 不替換的 class（PatchConfig.clientCompat），helper 只帶這幾刀用到的
-    @{ id='client-fixes-compat'; mode='client-compat'; name='客戶端修復・相容版（只含車輛與地圖標記修補）'; nameEn='Client fixes - compatible (vehicle and map marker fixes only)'; version="v3.11-compat($sourceRef)"; requires=@('core'); group='client-fixes';
+    @{ id='client-fixes-compat'; mode='client-compat'; name='客戶端修復・相容版（只含車輛、地圖標記與搬屍體修補）'; nameEn='Client fixes - compatible (vehicle, map marker and corpse-carrying fixes only)'; version="v3.12-compat($sourceRef)"; requires=@('core'); group='client-fixes';
        helpers=@('zombie/mdc/PatchInfo.class', 'zombie/mdc/VehicleAnimGate.class', 'zombie/mdc/VehicleAnimGate$PoseState.class',
                  'zombie/mdc/VehicleClampGuard.class', 'zombie/mdc/VehicleOrphanGuard.class', 'zombie/vehicles/MdcVehicleSinkGuard.class',
-                 'zombie/mdc/VehicleModelRebind.class', 'zombie/mdc/MapSymbolMemo.class', 'zombie/mdc/MapSymbolMemo$Slot.class') }
+                 'zombie/mdc/VehicleModelRebind.class', 'zombie/mdc/MapSymbolMemo.class', 'zombie/mdc/MapSymbolMemo$Slot.class',
+                 'zombie/mdc/CorpseItemBuffer.class') }
 )
 $modules = @()
 $moduleManifests = @{}
@@ -166,6 +167,8 @@ $testSources = @((Get-ChildItem "$R\patcher\tests-client" -Recurse -Filter '*.ja
 $testSources += @((Get-ChildItem "$R\patcher\tests-profiler" -Recurse -Filter '*.java').FullName)
 # W116 的行為測試和伺服器 build.ps1 共用一份（兩邊 helper 同名、同欄位）
 $testSources += "$R\patcher\tests\surface-offset-guard\zombie\mdc\SurfaceOffsetGuardTest.java"
+# W120 的行為測試和伺服器 build.ps1 共用一份（兩邊 helper 同名、同欄位）
+$testSources += "$R\patcher\tests\corpse-item-buffer\zombie\mdc\CorpseItemBufferTest.java"
 if (Test-Path "$R\patcher\tests-client-common") {
     $testSources += @((Get-ChildItem "$R\patcher\tests-client-common" -Recurse -Filter '*.java').FullName)
 }
@@ -181,9 +184,12 @@ foreach ($key in @('mapsym-digest', 'mapsym-mut', 'mapsym-after')) {
     $symbolBase[$key] = @($symbolVanilla | Where-Object { $_ -like "$key=*" })
     if ($symbolBase[$key].Count -ne 1) { throw "MapSymbolMemoBehaviorTest vanilla 沒有輸出 $key" }
 }
+# W120：在沒有手術的測試 jar 上跑一次原版（20,000 通過、20,001 拋 BufferOverflowException）
+& $JAVA --enable-native-access=ALL-UNNAMED -Xverify:all -cp "$OUT;$TJ" zombie.mdc.CorpseItemBufferTest vanilla
+Assert-Ok 'CorpseItemBufferTest vanilla'
 foreach ($id in @('client-fixes-standard', 'client-fixes-lowmem', 'client-fixes-compat')) {
     $cp = "$OUT;$DIST\checks\$id;$TJ"
-    # 相容版只有車輛與 W117 的修補；貼圖、串流、W55、W57、W68、W84、W100 的 class 不在它的 view 裡，只在完整版測
+    # 相容版只有車輛、W117 與 W120 的修補；貼圖、串流、W55、W57、W68、W84、W100、W116 的 class 不在它的 view 裡，只在完整版測
     $full = $id -ne 'client-fixes-compat'
     $simpleTests = if ($full) { @('zombie.mdc.TexturePipelineGuardBehaviorTest', 'zombie.core.textures.MinidoracatTextureLeakGuardBehaviorTest', 'zombie.mdc.ChunkStreamObserverBehaviorTest') } else { @() }
     foreach ($test in $simpleTests) {
@@ -260,6 +266,12 @@ foreach ($id in @('client-fixes-standard', 'client-fixes-lowmem', 'client-fixes-
         }
     }
     Write-Host "  W117 on／verify／off 與原版摘要比對通過（$id）"
+    # W120：on 與 off 各跑一次（三個變體都裝；off＝kill switch 實跑，20,001 bytes 照原版拋 BufferOverflowException＝原版負對照）
+    foreach ($run in @(@('on', @()), @('off', @('-Dmdc.corpseItemBuffer=off')))) {
+        $jvmArgs = @($run[1])
+        & $JAVA --enable-native-access=ALL-UNNAMED -Xverify:all @jvmArgs -cp $cp zombie.mdc.CorpseItemBufferTest $run[0]
+        Assert-Ok "CorpseItemBufferTest $($run[0]) $id"
+    }
     if ($full) {
         # W68：on 與 off 各跑一次（off＝kill switch 實跑，重建與查房間照原版不互斥＝原版負對照）
         foreach ($run in @(@('on', @()), @('off', @('-Dmdc.metaGridLock=off')))) {
@@ -462,6 +474,12 @@ $fixListEn = @"
 - Stacked furniture: once one tile holds more than 8 different surface heights (for
   example low crates stacked nine high), placing or removing anything there throws an
   error and floor items keep the wrong height. All the heights are now used.
+- Corpses carrying a lot of items (about 20 KB to 64 KB of item data): picking one up fills
+  the console with Lua errors (one per tick while the action runs), and in single player
+  putting it into a trunk or container fails and the corpse drops back on the ground. The
+  errors are gone and single-player storing works. On a server, storing is done by the
+  server, so it works only if the server has the same fix; a game you host yourself counts
+  as such a server (its server process does not load this package). Over 64 KB nothing changes.
 If you have never seen these problems, you do not need this package.
 "@
 $modulesEn = @"
@@ -498,17 +516,21 @@ $modulesEn = @"
   throw an error; floor items snap to all of them). Both also include a shared map marker
   speed-up that keeps the picture identical: within one map redraw, each name's faction and
   safehouse are looked up once instead of once per marker (checked against a fresh lookup
-  now and then; any difference switches it off for the session).
+  now and then; any difference switches it off for the session). Both also include the
+  loaded-corpse fix (the 20,000-byte corpse buffer becomes 64 KB: no more Lua errors while
+  picking up a corpse over 20 KB, and putting it into a trunk or container works in single
+  player; on a server that step is done by the server and needs the same fix there; corpses
+  over 64 KB behave as before).
   JVM flags -Dmdc.staleRoomHeal=off, -Dmdc.vehAnimSkip=off,
   -Dmdc.boneReparentFast=off, -Dmdc.vehicleClampGuard=off, -Dmdc.vehicleOrphanUpdate=off,
   -Dmdc.driverRecallGuard=off, -Dmdc.metaGridLock=off, -Dmdc.bloodSplatIndex=off,
   -Dmdc.vehicleModelRebind=off, -Dmdc.itemModelNullGuard=off, -Dmdc.heldModelNullGuard=off,
-  -Dmdc.surfaceOffsetGuard=off and -Dmdc.mapSymbolMemo=off turn them off; -Dmdc.agent=off turns the whole package off (add them to vmArgs in
+  -Dmdc.surfaceOffsetGuard=off, -Dmdc.mapSymbolMemo=off and -Dmdc.corpseItemBuffer=off turn them off; -Dmdc.agent=off turns the whole package off (add them to vmArgs in
   ProjectZomboid64.json).
 - Client fixes, compatible version: only the fixes in classes that mods such as
   PZ_Optimization leave alone: the vehicle fixes (unchanged pose skip, teleport, vehicle
-  left on an unloaded chunk, vehicle under the floor, car doors after walking away) and the
-  shared map marker speed-up. The texture, room-disconnect,
+  left on an unloaded chunk, vehicle under the floor, car doors after walking away), the
+  shared map marker speed-up and the loaded-corpse fix. The texture, room-disconnect,
   room-table, floor blood, item-without-model, stacked furniture and chunk-streaming fixes are not in it. Choose it only when
   you use such a mod.
 - DevProfiler: performance tool for mod developers; its interface is the separate mod
@@ -534,6 +556,9 @@ $fixListZh = @"
 - 沒有模型的物品放在地上或拿在手上，每幀都跳錯誤；改成地上畫成圖示、手上不掛模型。
 - 同一格疊出超過 8 種檯面高度（例如矮箱疊到第 9 層）後，在那格放上或拿走東西都跳錯誤、地上物品高度沒更新；
   改成所有高度都照算。
+- 身上物品很多的屍體（物品資料約 20 KB 到 64 KB）：抬起時 console 每個 tick 跳一個 Lua 錯誤，單機把它放進車廂或容器會失敗、屍體落回地上；
+  修補後不再跳錯，單機放得進去。連線時「放進容器」由伺服器執行，伺服器也有同一個修補才放得進去；
+  自己開主機也算（遊戲另外啟動的伺服器行程不載入這個修補包）。超過 64 KB 的照舊。
 沒遇過這些問題的人可以不用裝。
 "@
 $modulesZh = @"
@@ -556,13 +581,15 @@ $modulesZh = @"
   以及疊高家具修補（同一格超過 8 種檯面高度不再跳錯誤，地上物品照所有高度吸附）。
   兩版也含分享地圖標記加速，畫面與原版相同：畫一次地圖時，每個名字的陣營和安全屋只查一次，不再每則標記各查一次
   （不定期抽查一次重查，不一致就本次遊戲停用）。
+  兩版也含屍體物品緩衝的修補（20,000 bytes 加大到 64 KB：抬起超過 20 KB 的屍體時不再每個 tick 跳 Lua 錯誤，
+  單機把這種屍體放進車廂或容器不再失敗；連線時這一步由伺服器執行，伺服器也要有同一個修補；超過 64 KB 的照舊）。
   JVM 參數 -Dmdc.staleRoomHeal=off、-Dmdc.vehAnimSkip=off、-Dmdc.boneReparentFast=off、
   -Dmdc.vehicleClampGuard=off、-Dmdc.vehicleOrphanUpdate=off、-Dmdc.driverRecallGuard=off、
   -Dmdc.metaGridLock=off、-Dmdc.bloodSplatIndex=off、-Dmdc.vehicleModelRebind=off、
-  -Dmdc.itemModelNullGuard=off、-Dmdc.heldModelNullGuard=off、-Dmdc.surfaceOffsetGuard=off、-Dmdc.mapSymbolMemo=off 可分別關閉；-Dmdc.agent=off 關掉整包
+  -Dmdc.itemModelNullGuard=off、-Dmdc.heldModelNullGuard=off、-Dmdc.surfaceOffsetGuard=off、-Dmdc.mapSymbolMemo=off、-Dmdc.corpseItemBuffer=off 可分別關閉；-Dmdc.agent=off 關掉整包
   （加在 ProjectZomboid64.json 的 vmArgs）。
 - 客戶端修復・相容版：只含 PZ_Optimization 這類 MOD 不替換的 class 裡的修補：車輛修補
-  （靜止姿勢跳過、開車瞬移、車留在已卸載的 chunk、車掉到地板下、下車走遠後車門打不開）與分享地圖標記加速；沒有貼圖、自建房斷線、房間表、地上血跡、沒有模型的物品、疊高家具與串流紀錄這幾項。
+  （靜止姿勢跳過、開車瞬移、車留在已卸載的 chunk、車掉到地板下、下車走遠後車門打不開）、分享地圖標記加速與屍體物品緩衝的修補；沒有貼圖、自建房斷線、房間表、地上血跡、沒有模型的物品、疊高家具與串流紀錄這幾項。
   只在和這類 MOD 一起用時選它。
 - DevProfiler：效能分析工具，介面需另在遊戲 MOD 管理器啟用 MinidoracatDevProfilerFor42。
   installed 只代表檔案驗證通過；hook observed 才代表本次 JVM 走到該掛點。
@@ -657,7 +684,7 @@ package; the installer warns when it finds them. When one of them replaces a cla
 package patches, the installer stops with code 7 and changes nothing.
 - Do not delete just the files it lists. That mod's other files still need them, and the
   game closes when you join a server.
-- To keep that mod, install the compatible version (vehicle and map marker fixes only). The installer
+- To keep that mod, install the compatible version (vehicle, map marker and corpse-carrying fixes only). The installer
   recommends it when another mod is in the way.
 - PZ_Optimization for 42.22 is a Java agent (pzopt\agent\pzopt-agent.jar, replacing
   the classes in pzopt\overrides). The installer checks those too. The compatible
@@ -786,7 +813,7 @@ $fixListZh
 有些 MOD（例如 PZ_Optimization）會把 .class 檔放進遊戲資料夾。42.22 起這類檔案本身就會讓遊戲丟 SecurityException
 （有沒有裝本包都一樣），安裝器看到時會提醒。它替換的 class 正好是本包要修補的時，安裝器會以 code 7 停止，不改任何檔案。
 - 不要只刪除它列出的檔案。那個 MOD 的其他檔案還需要它們，刪掉後遊戲會在進服時直接關閉。
-- 要保留那個 MOD，就裝相容版（只含車輛與地圖標記的修補）；有別的 MOD 擋著時，安裝器會建議你選它。
+- 要保留那個 MOD，就裝相容版（只含車輛、地圖標記與搬屍體的修補）；有別的 MOD 擋著時，安裝器會建議你選它。
 - 42.22 版的 PZ_Optimization 是 Java agent（pzopt\agent\pzopt-agent.jar，換掉 pzopt\overrides 裡的 class），
   安裝器一樣會檢查。相容版可以和它一起用，啟動順序誰前誰後都可以；0.3.7 以前的本包會讓它以原版執行，請更新。
   先裝完整版、之後才裝 PZ_Optimization 時，本包會自己停用，查狀態時會提醒你改裝相容版。
@@ -969,8 +996,8 @@ Some mods put .class files into the game. Since 42.22 such files make the game t
 SecurityException on their own, with or without this package; the installer warns when
 it finds them. When one of them replaces a class this package patches, the installer
 stops with code 7 and changes nothing. Do not delete just the files it lists: that mod's
-other files still need them. To keep that mod, install the compatible version (vehicle
-and map marker fixes only); the installer recommends it when another mod is in the way.
+other files still need them. To keep that mod, install the compatible version (vehicle,
+map marker and corpse-carrying fixes only); the installer recommends it when another mod is in the way.
 
 SAFETY
 - The installer only works on the exact game version it was built for: it checks the
@@ -1078,7 +1105,7 @@ Steam 更新或「驗證遊戲檔案的完整性」也可能把 Info.plist 換�
 【和其他替換遊戲 class 的 MOD 一起用】
 有些 MOD 會把 .class 檔放進遊戲裡。42.22 起這類檔案本身就會讓遊戲丟 SecurityException（有沒有裝本包都一樣），
 安裝器看到時會提醒。它替換的 class 正好是本包要修補的時，安裝器會以 code 7 停止，不改任何檔案。
-不要只刪除它列出的檔案，那個 MOD 的其他檔案還需要它們。要保留那個 MOD，就裝相容版（只含車輛與地圖標記的修補）；
+不要只刪除它列出的檔案，那個 MOD 的其他檔案還需要它們。要保留那個 MOD，就裝相容版（只含車輛、地圖標記與搬屍體的修補）；
 有別的 MOD 擋著時，安裝器會建議你選它。
 
 【安全驗證】
@@ -1258,8 +1285,8 @@ Some mods put .class files into the game. Since 42.22 such files make the game t
 SecurityException on their own, with or without this package; the installer warns when
 it finds them. When one of them replaces a class this package patches, the installer
 stops with code 7 and changes nothing. Do not delete just the files it lists: that mod's
-other files still need them. To keep that mod, install the compatible version (vehicle
-and map marker fixes only); the installer recommends it when another mod is in the way.
+other files still need them. To keep that mod, install the compatible version (vehicle,
+map marker and corpse-carrying fixes only); the installer recommends it when another mod is in the way.
 
 SAFETY
 - The installer only works on the exact game version it was built for: it checks the
@@ -1381,7 +1408,7 @@ Steam 更新或「驗證遊戲檔案的完整性」也可能把 ProjectZomboid64
 【和其他替換遊戲 class 的 MOD 一起用】
 有些 MOD 會把 .class 檔放進遊戲裡。42.22 起這類檔案本身就會讓遊戲丟 SecurityException（有沒有裝本包都一樣），
 安裝器看到時會提醒。它替換的 class 正好是本包要修補的時，安裝器會以 code 7 停止，不改任何檔案。
-不要只刪除它列出的檔案，那個 MOD 的其他檔案還需要它們。要保留那個 MOD，就裝相容版（只含車輛與地圖標記的修補）；
+不要只刪除它列出的檔案，那個 MOD 的其他檔案還需要它們。要保留那個 MOD，就裝相容版（只含車輛、地圖標記與搬屍體的修補）；
 有別的 MOD 擋著時，安裝器會建議你選它。
 
 【安全驗證】

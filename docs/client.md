@@ -29,9 +29,9 @@ irm https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/dow
 | 模組 | 用途 |
 |---|---|
 | `core` | 共用 Lua bridge、安裝指紋驗證與啟動狀態；自動安裝 |
-| `client-fixes-standard` | 貼圖洩漏修復、4 GiB 貼圖等待門檻、chunk 串流紀錄、自建房斷線修正（兩項）、車輛動畫加速、開車瞬移修正（三項）、車被推到地板下修正、地上血跡加速、沒有模型的地上物品修正、沒熄火下車走遠後車門打不開修正、同一格疊太多層家具時放上或拿走東西丟例外的修正、分享地圖標記加速（32GB 以上 RAM） |
+| `client-fixes-standard` | 貼圖洩漏修復、4 GiB 貼圖等待門檻、chunk 串流紀錄、自建房斷線修正（兩項）、車輛動畫加速、開車瞬移修正（三項）、車被推到地板下修正、地上血跡加速、沒有模型的地上物品修正、沒熄火下車走遠後車門打不開修正、同一格疊太多層家具時放上或拿走東西丟例外的修正、分享地圖標記加速、物品很多的屍體抬起時跳錯誤與單機放不進容器的修正（32GB 以上 RAM） |
 | `client-fixes-lowmem` | 同一組修正，保留原版 50 MiB 貼圖門檻；與其他版本互斥 |
-| `client-fixes-compat` | 只含車輛修正（車輛動畫加速、開車瞬移三項、車被推到地板下、沒熄火下車走遠後車門打不開）與分享地圖標記加速，給 PZ_Optimization 這類替換其他 class 的 MOD 一起用；與其他版本互斥 |
+| `client-fixes-compat` | 只含車輛修正（車輛動畫加速、開車瞬移三項、車被推到地板下、沒熄火下車走遠後車門打不開）、分享地圖標記加速與物品很多的屍體的修正，給 PZ_Optimization 這類替換其他 class 的 MOD 一起用；與其他版本互斥 |
 | `profiler` | 給模組開發者的 DevProfiler（Java → Lua 呼叫計時、CSV／JFR 匯出）；介面是另一個 mod `MinidoracatDevProfilerFor42` |
 
 <a id="mods-that-replace-game-classes"></a>
@@ -71,7 +71,7 @@ bash -c "$(curl -fsSL https://github.com/Minidoracat/MinidoracatJavaPatchFor42/r
 **Linux 手動安裝。** 不想用安裝器時，原生 Linux Steam 啟動器也可以直接載入發布包裡的 Java agent（手動步驟已在 x86-64 Linux 上以 0.3.8 和 Project Zomboid 42.22.2 測試，當時用的是 `-macOS.zip`）。開始前請先結束遊戲。
 
 1. 從[最新版本](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest)下載 `MinidoracatClientPatches-<遊戲版本>-<包版本>-Linux.tar.gz` 和 `SHA256SUMS.txt`。執行 `sha256sum MinidoracatClientPatches-<遊戲版本>-<包版本>-Linux.tar.gz`，與 `SHA256SUMS.txt` 中這個檔案的值比對，相符後在一個新資料夾裡用 `tar -xzf` 解開。確認遊戲版本與修補包對應：在 Steam 選「管理 → 瀏覽本機檔案」，開啟含有 `ProjectZomboid64.json` 的小寫 `projectzomboid` 資料夾，在那裡執行 `sha256sum projectzomboid.jar`，並與解開的資料夾裡 `jq -r .jarSha256 manifest.json` 的結果比對，兩者相符才繼續。
-2. 在解開的資料夾內，用 `jq` 依照要載入的模組產生安裝紀錄。記憶體少於 32 GB 時，請將下方指令和啟動參數中的 `client-fixes-standard` **都改成** `client-fixes-lowmem`。只需要車輛與地圖標記修補，或有裝 PZ_Optimization 及其他替換遊戲 class 的 MOD 時，兩處都改用 `client-fixes-compat`；手動安裝會略過安裝器的衝突檢查，和 PZ_Optimization 一起裝標準版會有 10 個 class 沒有套用到修補，主選單會顯示 `CHECK FAILED`（見[和替換遊戲 class 的 MOD 一起用](#mods-that-replace-game-classes)）。
+2. 在解開的資料夾內，用 `jq` 依照要載入的模組產生安裝紀錄。記憶體少於 32 GB 時，請將下方指令和啟動參數中的 `client-fixes-standard` **都改成** `client-fixes-lowmem`。只需要車輛、地圖標記與搬屍體的修補，或有裝 PZ_Optimization 及其他替換遊戲 class 的 MOD 時，兩處都改用 `client-fixes-compat`；手動安裝會略過安裝器的衝突檢查，和 PZ_Optimization 一起裝標準版會有 10 個 class 沒有套用到修補，主選單會顯示 `CHECK FAILED`（見[和替換遊戲 class 的 MOD 一起用](#mods-that-replace-game-classes)）。
 
    ```sh
    jq -e --arg variant client-fixes-standard '{
