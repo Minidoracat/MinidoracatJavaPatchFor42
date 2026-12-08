@@ -99,6 +99,16 @@ public final class MdcObjectModDataGuard {
     private static long suppressed;
     private static long anomalies;
 
+    /** 累計摘要一行的間隔（同 W111 心跳）：封包到達時檢查，不掛 shutdown hook，關服前最後不到 5 分鐘的量不印。 */
+    private static final long STATS_NS = 300_000_000_000L;
+    private static final String[] KIND_NAMES = {"ReceiveModData", "ObjectModData", "ContainerModData", "other"};
+    /** 依封包種類（{@link #kind}）：進 parse、判過（進 guarded／補判）、豁免、要記一行（含被額度吃掉的）。 */
+    private static final long[] seenBy = new long[4];
+    private static final long[] judgedBy = new long[4];
+    private static final long[] exemptBy = new long[4];
+    private static final long[] reportedBy = new long[4];
+    private static long statsAtNs;
+
     private MdcObjectModDataGuard() {
     }
 
@@ -141,10 +151,16 @@ public final class MdcObjectModDataGuard {
         if (idle()) {
             return;
         }
+        stats();
+        seenBy[kind(p)]++;
         packet = p;
         sender = connection;
         target = null;
         refused = null;
+    }
+
+    private static int kind(INetworkPacket p) {
+        return p instanceof ReceiveModDataPacket ? 0 : p instanceof ObjectModDataPacket ? 1 : p instanceof ReceiveContainerModDataPacket ? 2 : 3;
     }
 
     /** {@code ReceiveModDataPacket.parse} 伺服器分支的 {@code ServerMap.getGridSquare}：照原樣查，順手記下目標格子。 */
@@ -240,6 +256,7 @@ public final class MdcObjectModDataGuard {
     /** parse 沒寫表的物件封包：目標是別人的玩家（或判不出來）就記一行，enforce 回 true＝不轉發。 */
     private static boolean unjudgedForeign(ObjectModDataPacket p) {
         announce();
+        judgedBy[1]++;
         IConnection c = sender;
         packet = null;
         sender = null;
@@ -247,6 +264,7 @@ public final class MdcObjectModDataGuard {
         boolean enforce = MODE == ENFORCE;
         if (isExempt(c)) {
             exempt++;
+            exemptBy[1]++;
             return false;
         }
         Object tg = null;
@@ -270,6 +288,7 @@ public final class MdcObjectModDataGuard {
     private static void guarded(KahluaTable table, ByteBuffer input, int worldVersion) throws IOException {
         announce();
         INetworkPacket p = packet;
+        judgedBy[kind(p)]++;
         IConnection c = sender;
         Object tg = target;
         packet = null;
@@ -279,6 +298,7 @@ public final class MdcObjectModDataGuard {
 
         if (isExempt(c)) {
             exempt++;
+            exemptBy[kind(p)]++;
             vanilla(table, input, worldVersion);
             return;
         }
@@ -548,6 +568,7 @@ public final class MdcObjectModDataGuard {
     /** 一包一行。{@code ops} 不是 null 時印 {@code ops=…}，否則印 {@code what}（{@code foreign} 或 {@code reason=…}）。 */
     private static void report(INetworkPacket p, IConnection c, Object tg, ArrayList<Object[]> ops, String what, String action,
             int bucket) {
+        reportedBy[kind(p)]++;
         try {
             if (!allowLine(bucket)) {
                 return;
@@ -559,6 +580,34 @@ public final class MdcObjectModDataGuard {
                     + " dist=" + distance(udp, at) + " connectionPlayers=" + MdcTimedActionProbe.connectionPlayers(udp)
                     + " action=" + action + " add=" + adds + " set=" + sets + " del=" + dels + " foreign=" + foreign
                     + " exempt=" + exempt + " suppressed=" + suppressed + " anomalies=" + anomalies + ".");
+        } catch (RuntimeException | LinkageError e) {
+            anomalies++;
+        }
+    }
+
+    /** 每 5 分鐘一行累計摘要；第一次只記起點。{@code seen} 減 {@code judged}＝進了 parse 卻沒走到判斷的包（目標不存在或解析提前中止）。 */
+    private static void stats() {
+        try {
+            long now = System.nanoTime();
+            if (statsAtNs == 0L) {
+                statsAtNs = now;
+                return;
+            }
+            if (now - statsAtNs < STATS_NS) {
+                return;
+            }
+            statsAtNs = now;   // 先推進：記錄失敗也不會每包重試
+            StringBuilder line = new StringBuilder(TAG).append(" stats mode=").append(MODE == ENFORCE ? "enforce" : "observe");
+            for (int k = 0; k < 4; k++) {
+                if (k == 3 && seenBy[3] + judgedBy[3] + exemptBy[3] + reportedBy[3] == 0) {
+                    continue;
+                }
+                line.append(k == 0 ? " " : "; ").append(KIND_NAMES[k]).append(" seen=").append(seenBy[k]).append(" judged=")
+                        .append(judgedBy[k]).append(" exempt=").append(exemptBy[k]).append(" reported=").append(reportedBy[k]);
+            }
+            DebugLog.log(line.append("; add=").append(adds).append(" set=").append(sets).append(" del=").append(dels)
+                    .append(" foreign=").append(foreign).append(" suppressed=").append(suppressed).append(" anomalies=").append(anomalies)
+                    .append('.').toString());
         } catch (RuntimeException | LinkageError e) {
             anomalies++;
         }
@@ -701,5 +750,15 @@ public final class MdcObjectModDataGuard {
     static void resetLogWindowsForTest() {
         java.util.Arrays.fill(windowStartNs, 0L);
         java.util.Arrays.fill(windowCount, 0);
+    }
+
+    /** {seenBy, judgedBy, exemptBy, reportedBy}（各一份拷貝），索引同 {@link #KIND_NAMES}。 */
+    static long[][] packetStatsForTest() {
+        return new long[][] {seenBy.clone(), judgedBy.clone(), exemptBy.clone(), reportedBy.clone()};
+    }
+
+    /** 測試用：把摘要時鐘倒回滿 5 分鐘，下一包到達就印一行。 */
+    static void rewindStatsClockForTest() {
+        statsAtNs = System.nanoTime() - STATS_NS;
     }
 }

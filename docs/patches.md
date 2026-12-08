@@ -6198,9 +6198,12 @@ console（一包一行；三種額度各算各的，每 10 秒：一般 20 行�
 [MinidoracatJavaPatch][ObjectModDataGuard] pkt=<封包> target=<類別>@<x>,<y>,<z> ops=<add|set|del>:<鍵>[(<舊值>><新值>)],… dist=<格數> connectionPlayers=<…> action=<restored|logged> add=<n> set=<n> del=<n> foreign=<n> exempt=<n> suppressed=<n> anomalies=<n>.
 [MinidoracatJavaPatch][ObjectModDataGuard] pkt=<封包> target=<類別>@<x>,<y>,<z> foreign dist=<格數> connectionPlayers=<…> action=<refused|logged> ….
 [MinidoracatJavaPatch][ObjectModDataGuard] pkt=<封包> target=<…> reason=<例外類別> dist=<…> connectionPlayers=<…> action=<dropped|restore-failed|logged> ….
+[MinidoracatJavaPatch][ObjectModDataGuard] stats mode=<observe|enforce> ReceiveModData seen=<n> judged=<n> exempt=<n> reported=<n>; ObjectModData …; ContainerModData …[; other …]; add=<n> set=<n> del=<n> foreign=<n> suppressed=<n> anomalies=<n>.
 ```
 
 `add`＝封包多帶了保留鍵，`set`＝值不同（父鍵被換成不是表的值記 `set:<父鍵>.*`），`del`＝封包少帶。值只印字串、數字與布林，其他印種類；鍵與值裡的 `, : ( ) > =` 與空白印成底線。`dist` 是這條連線最近的玩家到目標的水平格數。這些行不一定是惡意：伺服器剛改過保留鍵、客戶端那份還沒更新時送出的封包會記 `set` 或 `del`。
+
+`stats` 行是開服以來的累計，每 5 分鐘最多一行，由下一包到達時印（沒有封包就不印，關服前最後不到 5 分鐘的量不會印出），不受上面的額度限制。依封包種類各四個數：`seen` 是 `parse` 收到幾包，`judged` 是進到判斷的包數（`seen` 減 `judged` 是進了 `parse` 卻沒走到判斷的包：目標不存在、原版自己就不寫表，或解析提前中止；兩者分不開），`exempt` 是有管理選單權限、照原版的包數，`reported` 是記了一行（或被額度吃掉）的包數；`other` 四個數都是 0 時不印。off 不印。
 
 **開關**：`-Dmdc.objectModDataGuard=observe|enforce|off`（`0` 也是 off），預設 observe，需重啟。off 照原版。
 
@@ -6286,6 +6289,8 @@ console（`kept`／`logged`、`anomaly` 合計每 10 秒最多 20 行，超過�
 ```
 
 `kept` 行不一定是惡意：客戶端狀態比伺服器舊（例如剛縫補、洗淨或伺服器剛調整狀態而客戶端尚未收到同步）時也會記一行。
+
+差異裡的補丁一律印「伺服器`>`送來的」：補丁物件印 `等級/布料/破洞(0|1)`，沒有補丁物件印 `-`；外觀補丁印 bitmask（1＝一般布、2＝丹寧、4＝皮革，多種相加）。`patch~ part=<部位> obj=<伺服器>><送來>`（`SyncItemFields`、`SyncClothing`、observe 的 `SyncVisuals`）；on 的 `SyncVisuals` 是 `patch~ part=<部位> vis=<伺服器>><送來> obj=<伺服器的補丁物件>`。尾端的 ` dup` 只有 `SyncItemFields`、`SyncClothing` 會印，而且只在伺服器原本就有那個部位的補丁、同一包又出現第二次時；`SyncVisuals` 比的是套用後每個部位最後的補丁，不知道同一部位出現幾次，所以沒有 ` dup` 不代表沒有重複。`patch+` 的 `fabric=` 在外觀同一部位有多種布料時印 `m<bitmask>`。
 
 **開關**：`-Dmdc.clothingStateGuard=on|observe|off`（`0` 也是 off），預設 `on`，需重啟。`observe` 只記差異、完全照原版套用；on 與 observe 記錄的差異有兩處不同：`SyncVisuals` 的 on 只比外觀（補丁物件與尾端耐久直接留伺服器值、不計數，補丁差異由外觀補丁旗標判定；`observe` 另比對補丁物件與尾端 `cond=現值→舊值`），`SyncItemFields` 只有補丁外觀不同、補丁物件相同時不計數。`observe` 會在交回原版前結算已辨識的補丁差異，輸出仍受限流。`off` 照原版不記。和 W102、W103、W112、W114 的開關互不影響。
 
@@ -6493,6 +6498,46 @@ console（`kept`／`logged`、`anomaly` 合計每 10 秒最多 20 行，超過�
 裝這刀的伺服器另外跑過 30 件（32.9 KB）與 50 件（54.7 KB）的屍體抬起、放進車廂、過伺服器重啟、取出、放下，逐件相同；70 件（超過 64 KB）照原版溢位。
 
 **部署**：伺服器 agent 包；client 包 0.3.11 的 standard、lowmem、compat。
+
+---
+
+<a id="2ee"></a>
+## 2ee. 跌倒弄髒的衣物沒有送給本人（W122，server，預設 on）
+
+**症狀**：多人遊戲裡玩家絆倒、翻欄杆跌倒或從高處摔下時，伺服器在衣物上加了髒污，玩家自己（和附近的人）卻看不到；之後客戶端一送自己的衣物外觀，W115 之前伺服器那份就被蓋回乾淨（原版多人等於跌倒不會髒），W115 之後伺服器留著、客戶端每送一次就記一行 `[ClothingStateGuard] kept via=SyncVisuals where=own … dirt-=`（本服 2026-12-06～12-08 每天 230～494 行、12～13 個帳號）。
+
+**根因**（javap 對 42.22.2 jar）：`IsoGameCharacter.fallenOnKnees(boolean)` 整段包在 `if (!GameClient.client)`，多人時只在伺服器跑。不是 god mode 時迴圈 4 次 `addDirt(part, Rand.Next(2,6), false)`（髒污落在蓋住那個部位的衣物 `ItemVisual`，沒有衣物才落在身體 `HumanVisual`），接著 `Rand.NextBool(4 + getPerkLevel(Nimble))`：沒中就直接 `return`，只有中了的破洞分支最後才 `IsoPlayer.syncVisuals()` 把外觀送出去。所以只有約 1/(4+靈巧等級) 的跌倒，客戶端會收到這次與之前累積的髒污。呼叫點：`BumpedState`（絆倒）、`ClimbOverFenceState`（翻欄杆跌倒）、`IsoGameCharacter` 高處摔落；原版 Lua 不呼叫。
+
+實機重現（2026-12-07，專用伺服器＋一個客戶端，一般帳號，穿丹寧襯衫與長褲，照原版酒醉絆倒觸發）：原版第 1、2、4 次跌倒伺服器的衣物髒污加總各 +0.89、+1.07、+0.64，本機 0 變化；第 3 次中了破洞分支，本機才一次收到全部；之後本機送出外觀，伺服器掉回本機的值。帶 W115 時伺服器留著，console 記三行 `kept … dirt-=`。
+
+**手術**：helper `zombie/mdc/FallDirtSync`；沿用 `IsoGameCharacter` 既有的 ClassPatch（W34、W88 共用），`fallenOnKnees (Z)V` 方法內改道 5 個呼叫（5 hits，各 3 bytes，堆疊形狀與 frames 不變）：唯一的 `INVOKEVIRTUAL getPerkLevel(PerkFactory$Perk)I` 改到 `FallDirtSync.getPerkLevel(IsoGameCharacter, Perk)`，4 個 `INVOKESTATIC Rand.NextBool(I)Z` 改到 `FallDirtSync.nextBool(I)`。`getPerkLevel` 剛好在髒污迴圈之後、破洞判定之前，god mode 與客戶端走不到；它照原版回傳技能等級，在伺服器、對象是玩家（不是動物）、`onlineId != -1` 時記下「下一次亂數是破洞判定」。`nextBool` 照原版取亂數；緊接的那一次（中間只有一個 `iadd`）沒中，才呼叫原版 `IsoPlayer.syncVisuals()`，送的和破洞分支同一組：`SyncClothing`、`SyncVisuals`、`HumanVisual` 都用 `sendToRelative` 送給本人與附近玩家。中了就只留原版在破洞與流血之後那一次：`HumanVisual` 的封包是 RELIABLE、不保證順序（`SyncClothing`、`SyncVisuals` 是 RELIABLE_ORDERED），同一次跌倒送兩份不同的身體外觀，較早那份晚到時會蓋掉這次的破洞與血。其他 3 次 `NextBool` 照原樣回傳。
+
+W122 發起的同步全服在任意 1 秒內最多 10 次（記最近 10 次的時間，最舊那次未滿 1 秒就不送），超過的那次照原版不送、只計 `throttled`。單一玩家正常跌倒相隔好幾秒、用不完名額，多人同時跌倒則共用這個上限，所以 `throttled` 增加不代表有人異常；它防的是異常頻繁的跌倒讓伺服器多送外觀。
+
+**例外與降級**：原版 `getPerkLevel`、`Rand.NextBool` 不包 try，例外照原版外拋（這時不同步）；記下的玩家在取亂數之前就清掉，亂數丟例外也不會留到下一次跌倒。`syncVisuals()` 丟 `RuntimeException`／`LinkageError` 時記 `anomaly`、不外拋，原版照常結束；`Error` 照常外拋。記錄失敗不影響同步與回傳值。
+
+console（`requested`、`anomaly` 合計每 10 秒最多 20 行，超過只計 `suppressed`）：
+
+```text
+[MinidoracatJavaPatch][FallDirtSync] 首次生效（-Dmdc.fallDirtSync=0|off 照原版）mode=<on|off>
+[MinidoracatJavaPatch][FallDirtSync] requested player=<帳號> #<n> throttled=<n> suppressed=<n> anomalies=<n>
+[MinidoracatJavaPatch][FallDirtSync] anomaly reason=<例外類別> anomalies=<n>
+```
+
+`requested` 只表示呼叫了原版 `syncVisuals()` 而且沒有丟例外，不保證封包送到：原版對還沒連妥的連線不送，送出失敗只記在原版自己的例外記錄。帳號裡的空白、控制字元與 `[ ] |` 印成底線。
+
+**已知限制**：客戶端在收到伺服器這一包之前已經送出的外觀封包晚到時，W115 仍會記一次 `kept … dirt-=`（可用 `requested` 行的時間與帳號對出來）。伺服器送出的外觀也會蓋掉客戶端剛加、還沒上傳的髒污，到下次同步才補齊；原版破洞分支與被攻擊時本來就這樣（推測，沒實測）。其他只在伺服器加髒、或只在客戶端減髒的來源這刀不處理。中破洞時沿用原版那一次；沒中而且沒超過上限時，W122 多請求同一組 3 種外觀封包（原版只有約 1/(4+靈巧等級) 中破洞的跌倒會送），超過上限時不補送。不同次跌倒之間、或跌倒與其他外觀更新之間，原版 `HumanVisual` 本來就不保證順序，這刀不處理。
+
+**開關**：`-Dmdc.fallDirtSync=on|off`（`0` 也是 off），預設 on，需重啟。off 照原版。
+
+**守門與驗證**：
+- SmokeCheck：存在理由——原版 `fallenOnKnees(Z)V` 的 `addDirt`、`getPerkLevel`、`IsoPlayer.syncVisuals` 各恰 1 次且依序出現，`getPerkLevel` 之後是 `IADD`、`Rand.NextBool(I)Z`、`IFNE`、`RETURN`，`Rand.NextBool(I)Z` 恰 4 次（變紅代表官方可能已修，先評估撤刀）；`fallenOnKnees`、`addDirt`、`IsoPlayer.syncVisuals`、`GameServer.syncVisuals`、`GameServer.syncHumanVisual` 五個原版方法本體 SHA 鎖（配負對照）；手術後方法文字等於原版只換那 5 個呼叫；helper 契約（原版 `getPerkLevel`、`Rand.NextBool` 不在 try 裡，記錄身分時排除動物與 `onlineId`；`nextBool` 的指令恰為取出記下的玩家、原版 `Rand.NextBool`、`afterRoll`、回傳，配「回傳值翻轉」「先取亂數再取出（補回參數順序）」兩個負對照；`afterRoll` 只經 `request` 同步、`syncVisuals` 在 try 裡；日誌 handler 型別鎖）。「只有沒中才同步」由 `FallDirtSyncTest` 的逐筆比對鎖。
+- `FallDirtSyncTest`（`build.ps1` 的 on、off、logthrow 三個 JVM）：把 jar 原版與手術後的 `fallenOnKnees(Z)V` 各搬成 static 方法、外部呼叫換成替身後逐筆比對事件順序；手術後的 `FallDirtSync.nextBool` 是真的，經真的 `Rand.NextBool` 取亂數，亂數由換進 `RandStandard` 的腳本化 `Random` 供給。原版沒中破洞時零同步、中了恰 1 次；on 沒中時在破洞判定之後多 1 次同步，中了只有原版那 1 次；off 兩種都和原版相同；god mode、客戶端、殭屍、動物、單機、`onlineId == -1` 不送；原版 `getPerkLevel` 丟例外時原樣外拋、不同步，下一次跌倒照常；破洞判定的亂數丟例外時原樣外拋、不同步，記下的玩家不留到下一次；`syncVisuals` 丟例外時不外拋、`Error` 照拋；連跌 12 次只送 10 次；時間窗用給定的時間值測、不靠等待：同一刻 10 次後，差 1 ns 滿 1 秒的那次拒絕、恰滿 1 秒才再放行，時間錯開時只歸還到期的名額；日誌限量；logthrow 在第一次跌倒前就讓日誌一寫就丟例外，首次生效行與 `requested` 行都爆掉時照送，改丟 `OutOfMemoryError` 時照常外拋。
+- 實機（2026-12-09，專用伺服器＋一個客戶端，一般帳號；只實測絆倒，翻欄杆與高處摔落讀碼確認走同一個方法，沒有另跑）：on 跌 10 次，每次跌完本機與伺服器一樣髒，`requested` 行數等於破洞判定沒中的次數，沒有 `kept … dirt-=`；加 `-Dmdc.clothingStateGuard=off` 時同樣每次一樣髒；W122 與 W115 都 off 時重現原版症狀。
+
+**部署**：伺服器 agent 包。patched class 不變（沿用 `IsoGameCharacter`），命中點 +5、helper +1。
+
+**退場**：`-Dmdc.fallDirtSync=off` 即回原版。官方讓沒中破洞的跌倒也送外觀，或 SmokeCheck 的存在理由／SHA 鎖轉紅時重估。撤刀時刪掉：`PatchConfig` 裡 `IsoGameCharacter` 的 `fallenOnKnees` 那個 `MethodOps`；SmokeCheck 的 `checkFallDirtSync`、`FALL_DIRT_LOCKED` 與註冊，並把 W88 檢查的 `patchedHere` 改回；`build.ps1` 的 `$helperEntries` 那一筆與 `[9zzza/10]`；`FallDirtSync.java` 與 `FallDirtSyncTest.java`。
 
 ---
 

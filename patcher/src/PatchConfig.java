@@ -546,7 +546,7 @@ public final class PatchConfig {
         // 復活：git checkout 3f79700 -- patcher/src/PatchConfig.java patcher/game/zombie/mdc/ForwardVectorGuard.java
         // patcher/src/SmokeCheck.java build.ps1
         Patcher.ClassPatch gameChr = new Patcher.ClassPatch("zombie/characters/IsoGameCharacter");
-        patches.add(gameChr);   // W34＋W88 共用；emitter、DoDeath 於下方掛入同一 ClassPatch
+        patches.add(gameChr);   // W34＋W88＋W122 共用；emitter、DoDeath、fallenOnKnees 於下方掛入同一 ClassPatch
 
         // 退役（2026-09-28，42.21.0 官方已修）：W22 面向物件 sprite-grid null 守衛
         // （faceThisObject 的 getClosestSpriteGridObject 改道）。42.21 faceThisObject 開頭新增
@@ -576,6 +576,20 @@ public final class PatchConfig {
         doDeath.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/characters/IsoGameCharacter",
                 "getAttackedBy", "()Lzombie/characters/IsoGameCharacter;", "zombie/mdc/PveDeathLog", "getAttackedBy"));
         doDeath.expectedHits = 2;
+
+        // ---- W122 跌倒後把髒污送給本人與附近玩家（2026-12-08；docs/patches.md 2ee）----
+        // fallenOnKnees(Z)V 在伺服器迴圈 4 次 addDirt 後，Rand.NextBool(4 + Nimble) 沒中就 return，只有中了的破洞分支才
+        // syncVisuals()，所以多數跌倒客戶端收不到髒污。方法內唯一的 invokevirtual getPerkLevel(Perk)I（javap offset 169，
+        // 髒污迴圈之後、破洞判定之前，god mode 與客戶端走不到）同形改道 FallDirtSync（receiver 前置）：照原版回等級，伺服器上
+        // 對非動物的 IsoPlayer 記下「下一次亂數是破洞判定」；4 個 invokestatic Rand.NextBool(I)Z 同形改道 FallDirtSync.nextBool：
+        // 照原版取亂數，緊接的那次沒中才呼叫原版 syncVisuals()，中了只留原版那一次（HumanVisual 不保證順序，不送兩份快照）。
+        // -Dmdc.fallDirtSync=0|off 照原版。
+        Patcher.MethodOps fall = gameChr.method("fallenOnKnees", "(Z)V");
+        fall.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/characters/IsoGameCharacter",
+                "getPerkLevel", "(Lzombie/characters/skills/PerkFactory$Perk;)I", "zombie/mdc/FallDirtSync", "getPerkLevel"));
+        fall.redirects.add(new Patcher.Site(Opcodes.INVOKESTATIC, "zombie/core/random/Rand", "NextBool", "(I)Z",
+                "zombie/mdc/FallDirtSync", "nextBool"));
+        fall.expectedHits = 5;
 
         // ---- W8 chunk 寫入閘（2026-08-14；CRC-blam 家族 43 筆資料損失的止血＋蒐證；
         //      docs/patches.md 2t）----
