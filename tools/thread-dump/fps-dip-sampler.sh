@@ -36,7 +36,8 @@ while :; do
     now=$(date +%s); today=$(date +%F)
     if [ "$today" != "$day" ]; then day=$today; count=0; fi
     if [ "$low" -ge "$CONSEC" ] && [ $((now - last)) -ge "$COOLDOWN" ] && [ "$count" -lt "$DAILY_CAP" ]; then
-        pid=$(pgrep -f 'ProjectZomboid64' | head -1 || true)
+        # 只認命令列開頭就是遊戲本體（2026-12-09）：沒錨定時，命令列含這個字的其他程序 PID 較小就會被 head -1 選到
+        pid=$(pgrep -f '^(\./|/[^ ]*/)?[P]rojectZomboid64 -servername pzserver( |$)' | head -1 || true)
         if [ -n "$pid" ]; then
             echo "[$(date '+%F %T')] FPS=$fps (df=$df dt=${dt}ms) 觸發 dump x$BURST pid=$pid (今日第 $((count+1)) 次)" >> "$LOG"
             for _ in $(seq 1 "$BURST"); do kill -3 "$pid" 2>/dev/null || break; sleep "$BURST_GAP"; done
