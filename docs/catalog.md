@@ -2,7 +2,7 @@
 
 [English](catalog.en.md) | **繁體中文** · [回到 README](../README.zh-TW.md)
 
-本 repo 的所有修補，依類別分表：原版哪裡出錯、修補做什麼、有沒有回報給 TIS。第一欄的連結會開啟那項修補在 [patches.md](patches.md) 的技術說明（附 bytecode 證據的根因、安全論證、檢查、實測結果）。42.22.2 的伺服器修補共 96 個 patched class、322 個命中點、129 個 helper class。
+本 repo 的所有修補，依類別分表：原版哪裡出錯、修補做什麼、有沒有回報給 TIS。第一欄的連結會開啟那項修補在 [patches.md](patches.md) 的技術說明（附 bytecode 證據的根因、安全論證、檢查、實測結果）。42.22.2 的伺服器修補共 96 個 patched class、327 個命中點、130 個 helper class。
 
 
 狀態欄以 42.22.2 的預設值為準。每項伺服器修補都有 `-Dmdc.*` 開關可回原版（見各節）。**TIS** 欄：編號連到我們的論壇回報；「草稿」表示回報已寫好但還沒發；「未回報」表示還沒寫。42.22.2 由官方修掉而退役的修補移到[官方已修](#官方已修)。
@@ -100,6 +100,7 @@
 | W66 畜牧區消失或重複（[2cb](patches.md#2cb)） | 任何玩家都能刪任何一塊畜牧區，連同相連的一起刪，伺服器不留紀錄。每條連線共用一個 `SyncZonePacket` 快取實例；動物吃草時的草地再生通知（`IsoGridSquare.removeGrass`）沒清掉畜牧區欄位，送出的是這位玩家上次的畜牧區新增、改名或刪除：別人刪掉的畜牧區會在他畫面上一直出現，其他客戶端則重播上一次收到的刪除。開服時暫時隨機 id 撞到已載入畜牧區的那一塊不進存檔清單，下次重啟就消失（664 塊時每次重啟約 2.2%）。 | 記錄每次畜牧區新增、改名、刪除，帶帳號、位置與刪除時連帶刪掉的整組；草地通知改送原版已用來更新區域時間戳的 `RegisterZone`；撞號漏掉的畜牧區補回存檔清單。不改誰能刪畜牧區。 | [#103631](https://theindiestone.com/forums/topic/103631-42222-mp-dedicated-a-deleted-animal-zone-comes-back-on-its-creators-screen-when-animals-graze-nearby/)、[#103629](https://theindiestone.com/forums/topic/103629-42222-mp-dedicated-loading-the-world-can-drop-an-animal-zone-from-the-save-at-random/) |
 | W80 看不到的殭屍（[2co](patches.md#2co)） | 殭屍死後網路擁有者留在物件上，物件 5 秒後回收給下一隻殭屍時沒有清掉。新殭屍出生時擁有者是那位玩家，他的擁有清單裡卻沒有牠：伺服器再把牠指派給同一位玩家時什麼都不做，不送給任何客戶端，所有人都看不到，直到擁有權換人（伺服器印 `moveZombie: There are no zombies in nz.zombies.`）。原版實測生成時帶舊擁有者的 15 隻殭屍兩個客戶端都看不到。 | 物件進回收池時清掉擁有者，並從那位玩家的擁有清單拿掉，新殭屍照原版規則重新指派。抑噪 #5 那行改成計數，心跳帶出累計。 | [#103087](https://theindiestone.com/forums/topic/103087-42222-invisible-zombies-after-repeated-spawning-and-killing-with-horde-manager-mp/) |
 | W88 PVE 死亡被公告成擊殺（[2cw](patches.md#2cw)） | 伺服器只要死者最後被玩家「攻擊」過，就把死亡寫進 pvp.txt 並在全服聊天公告 `Kill: "A" killed "B"`，不看 `PVP` 選項。這個攻擊者沒有時效，被車碰到時又是先記下駕駛或推車的人、之後才檢查 PVP：`PVP=false` 的伺服器上，被隊友的車擦過、之後才失溫或餓死的玩家，也會被公告成被隊友殺死。 | `PVP=false` 時玩家的死亡一律走原版的 non pvp 路徑：user.txt 記 `died … (non pvp)`，聊天公告 `<名> is dead.`。`PVP=true` 照原版。 | 未回報 |
+| W122 跌倒弄髒的衣物沒有送給本人（[2ee](patches.md#2ee)） | 玩家跌倒（絆倒、翻欄杆、高處摔下）時，`IsoGameCharacter.fallenOnKnees` 只在伺服器把髒污加到衣物上，只有約 1/(4+靈巧等級) 中了破洞的那次才把外觀送給客戶端。玩家自己看不到；之後客戶端一送自己的外觀，伺服器那份又被蓋回乾淨。 | 破洞判定沒中時（中了原版本來就會送），伺服器把這位玩家的衣物外觀送給本人與附近玩家（原版破洞分支送的同一組），全服每秒最多 10 次。`-Dmdc.fallDirtSync=off` 回原版。 | 未回報 |
 | LootRespawn 固定容器（[2e](patches.md#2e)） | 沒有原版 TownZone 的自訂地圖上，原生固定容器永遠不刷新。 | 只對未搬動的原生固定容器放行的窄範圍 fallback。 | 設計問題 |
 | 動物壓力調整（[2b](patches.md#2b)） | 玩法調整，不是 bug。 | 閒置壓力衰減 ×2、聲音壓力 ÷3、屠宰連鎖上限減半。 | — |
 

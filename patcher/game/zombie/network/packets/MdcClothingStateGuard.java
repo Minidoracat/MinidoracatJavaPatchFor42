@@ -767,7 +767,7 @@ public final class MdcClothingStateGuard {
                     patchVisualMissing++;
                 } else if (oldPatch != null && (oldPatch.tailorLvl != curPatch.tailorLvl
                         || oldPatch.fabricType != curPatch.fabricType || oldPatch.hasHole != curPatch.hasHole)) {
-                    note.append(" patch~ part=").append(i);
+                    note.append(" patch~ part=").append(i).append(" obj=").append(patchText(oldPatch)).append('>').append(patchText(curPatch));
                     hasDiff = true;
                     loud = true;
                 }
@@ -782,7 +782,8 @@ public final class MdcClothingStateGuard {
                     } else if (sentMask == 0) {
                         patchVisualMissing++;
                     } else {
-                        note.append(" patch~ part=").append(i);
+                        note.append(" patch~ part=").append(i).append(" vis=").append(srvMask).append('>').append(sentMask)
+                                .append(" obj=").append(patchText(srvPatches != null ? srvPatches[i] : null));
                         hasDiff = true;
                         loud = true;
                     }
@@ -854,8 +855,14 @@ public final class MdcClothingStateGuard {
         return m;
     }
 
+    /** 單一種類印補丁布料編號（1／2／3）；多種類同時存在印原始外觀 mask {@code m<mask>}，免得和布料 3 混在一起。 */
     private static String fabricLabel(int mask) {
-        return mask == 1 ? "1" : mask == 2 ? "2" : mask == 4 ? "3" : String.valueOf(mask);
+        return mask == 1 ? "1" : mask == 2 ? "2" : mask == 4 ? "3" : "m" + mask;
+    }
+
+    /** {@code patch~} 一端的補丁：{@code 等級/布料/hasHole(0|1)}；沒有補丁物件印 {@code -}。 */
+    private static String patchText(Clothing.ClothingPatch p) {
+        return p == null ? "-" : p.tailorLvl + "/" + p.fabricType + "/" + (p.hasHole ? 1 : 0);
     }
 
     private static boolean notePatch(
@@ -871,8 +878,10 @@ public final class MdcClothingStateGuard {
             return true;
         }
         Clothing.ClothingPatch srv = srvPatches[partIdx];
-        if (seen[partIdx] || srv.tailorLvl != tailorLvl || srv.fabricType != fabricType || srv.hasHole != hasHole) {
-            note.append(" patch~ part=").append(partIdx);
+        boolean dup = seen[partIdx];
+        if (dup || srv.tailorLvl != tailorLvl || srv.fabricType != fabricType || srv.hasHole != hasHole) {
+            note.append(" patch~ part=").append(partIdx).append(" obj=").append(patchText(srv)).append('>')
+                    .append(tailorLvl).append('/').append(fabricType).append('/').append(hasHole ? 1 : 0).append(dup ? " dup" : "");
             seen[partIdx] = true;
             return true;
         }

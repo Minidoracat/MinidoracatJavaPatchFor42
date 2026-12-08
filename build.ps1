@@ -181,6 +181,7 @@ $helperEntries = @(
     'zombie/mdc/WorldMapVisibilityIndex.class',
     'zombie/mdc/MapFolderGuard.class',
     'zombie/mdc/PveDeathLog.class',
+    'zombie/mdc/FallDirtSync.class',
     'zombie/mdc/IdleVehicleThrottle.class',
     'zombie/vehicleNetworkSound/server/MdcVehicleSoundPrefilter.class',
     'zombie/vehicleNetworkSound/server/MdcVehicleSoundPrefilter$1.class',
@@ -1243,6 +1244,15 @@ java -Xverify:all "-Dmdc.corpseItemBuffer=off" -cp $cibCp zombie.mdc.CorpseItemB
 Assert-Ok "CorpseItemBufferTest（off，kill switch）"
 java -Xverify:all -cp "$R\work\out;$TJ" zombie.mdc.CorpseItemBufferTest vanilla
 Assert-Ok "CorpseItemBufferTest（vanilla，jar 原版負對照）"
+
+Write-Host "[9zzza/10] 跌倒後把髒污送給本人與附近玩家（W122）：手術後與 jar 原版的真 fallenOnKnees 各自搬成 static 方法、外部效果與亂數換替身，原版 getPerkLevel／手術後 FallDirtSync.getPerkLevel、nextBool 後半段是真的；原版沒中破洞零 syncVisuals、中了恰 1 次（負對照）；on 沒中在破洞判定 NextBool(7) 之後多一次 syncVisuals、中了只有原版那 1 次，其餘逐筆同原版；god mode、客戶端、殭屍、動物、單機、onlineId=-1 同原版；getPerkLevel 丟例外原樣外拋且不同步；syncVisuals 丟 RuntimeException 不外拋並記 anomaly、丟 Error 照常外拋；同一秒連跌 12 次 requested 10、throttled 2；連跌 25 次 requested 行 20、suppressed 5；off 全部同原版；logthrow 首次生效與 requested 行都爆掉時照送、OOM 照常外拋..."
+# on＝出貨組態；off＝kill switch（原版負對照）；logthrow＝獨立 JVM，第一次跌倒前就讓日誌一寫就丟例外。測試自驗 argv 與實際開關相符。
+java -Xverify:all -cp "$R\work\out;$ASM_CP;$R\dist\java;$TJ" zombie.mdc.FallDirtSyncTest "$TJ" "$R\dist\java" on
+Assert-Ok "FallDirtSyncTest（on，出貨組態）"
+java -Xverify:all "-Dmdc.fallDirtSync=off" -cp "$R\work\out;$ASM_CP;$R\dist\java;$TJ" zombie.mdc.FallDirtSyncTest "$TJ" "$R\dist\java" off
+Assert-Ok "FallDirtSyncTest（off，kill switch 原版負對照）"
+java -Xverify:all -cp "$R\work\out;$ASM_CP;$R\dist\java;$TJ" zombie.mdc.FallDirtSyncTest "$TJ" "$R\dist\java" logthrow
+Assert-Ok "FallDirtSyncTest（logthrow，日誌丟例外與 OOM）"
 
 Write-Host "[10/10] entity removal 尺度 benchmark（時間只報告，不設機器相依閾值）..."
 java -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.FastIdentityArrayRemovalBenchmark
