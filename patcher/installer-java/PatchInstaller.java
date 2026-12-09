@@ -435,6 +435,44 @@ public final class PatchInstaller {
         return r;
     }
 
+    // Chad Optimizer（Workshop 3850632691）是 Java agent，三個平台同一條 -javaagent:chadboot/ChadBoot.jar。它有大量 retransformation
+    // incapable 的 transformer，先改掉本包要修補的 class，本包看到就不套，誰排前面都一樣（相容版 8 個 class 只套上 5 個；沒套上的含 Core）。
+    // 啟動設定有它＝active（擋）；只剩 chadboot/ChadBoot.jar＝files（現在不載入，警告後照裝）。規則和 Manage-Patches.ps1 的 Get-ChadState 相同，比 Chad 自己只認相對路徑的規則寬。
+    private static final java.util.regex.Pattern CHAD_ARG = java.util.regex.Pattern.compile("(?i)^-javaagent:(.*[/\\\\\"])?chadboot\\.jar");
+
+    static boolean isChadArg(String o) {
+        return CHAD_ARG.matcher(o).find();
+    }
+
+    /** "active:&lt;那條參數&gt;"、"files" 或 null。 */
+    private String chadState(LaunchConfig c) {
+        for (String o : c.allOptions()) if (isChadArg(o)) return "active:" + o;
+        return Files.isRegularFile(root.resolve("chadboot/ChadBoot.jar"), LinkOption.NOFOLLOW_LINKS) ? "files" : null;
+    }
+
+    private String chadText(String state, boolean install) {
+        if (state.equals("files")) {
+            return L("遊戲資料夾裡還有 Chad Optimizer 的檔案（chadboot/ChadBoot.jar），但啟動設定裡沒有它的啟動參數，所以它現在不會載入（常見原因：Steam 更新或驗證遊戲檔案把啟動設定換回原版，或它移除後檔案沒清乾淨）。它和本包不能一起用，相容版也一樣：之後若重新啟用它（重跑它的安裝，或經 ZombieBuddy 裝回去），本包多數修補就不會生效。只打算用其中一個再繼續。",
+                    "The game folder still has Chad Optimizer's files (chadboot/ChadBoot.jar), but the launch settings do not have its launch option, so it does not load now (usually because a Steam update or file verification put the original launch settings back, or its files were left after it was removed). It and this package cannot be used together, not even the compatible version: if you turn it on again (by running its installer again, or through ZombieBuddy), most of this package's fixes stop taking effect. Continue only if you plan to use just one of them.");
+        }
+        String arg = state.substring("active:".length());
+        return L("偵測到 Chad Optimizer（啟動設定裡有 " + arg + "）。它和本包不能一起用，相容版也一樣：它會先改掉本包要修補的遊戲 class，本包看到 class 已被改過就不套用，誰排前面都一樣。結果是多數修補不生效（例如開車瞬移、車掉到地板下、搬屍體），主選單也不會出現本包的狀態框，看不出來沒生效（console 會有 [mdc-agent] NOT APPLIED）。請二選一：要用本包，先用 Chad Optimizer 自己的方式移除它（遊戲內 Chad Optimizer 選單裡的移除（UNINSTALL），或取消訂閱後開一次遊戲到主選單再關閉），再執行本安裝器；要用 Chad Optimizer 就不要裝本包，已經裝了的話，執行「全部移除」。不要手動刪 chadboot 資料夾：啟動設定還指著它時，遊戲會開不起來；已經開不起來時，用 Steam 的「驗證遊戲檔案的完整性」把啟動設定換回原版，再執行本安裝器。"
+                        + (install ? "這次沒有安裝，也沒有變更任何檔案。" : ""),
+                "Chad Optimizer was found (the launch settings have " + arg + "). It and this package cannot be used together, not even the compatible version: it changes the game classes this package patches first, and this package skips a class that was already changed, whichever loads first. Most fixes then do not take effect (for example vehicle teleports, vehicles under the floor, carrying corpses), and the main menu does not show this package's status box, so you cannot tell (the console shows [mdc-agent] NOT APPLIED). Pick one: to use this package, first remove Chad Optimizer its own way (Uninstall in the in-game Chad Optimizer menu, or unsubscribe and start the game once to the main menu, then close it), then run this installer again; to use Chad Optimizer, do not install this package, and if it is already installed, run \"Remove everything\". Do not delete the chadboot folder by hand: while the launch settings still point to it, the game does not start; if it already does not start, use Steam's Verify integrity of game files to put the original launch settings back, then run this installer again."
+                        + (install ? " This time nothing was installed and no file was changed." : ""));
+    }
+
+    /** 選單與 quick 的預檢：啟動設定有 Chad Optimizer 就先擋（權威檢查在 install() 的鎖內；這裡讀不到就交給它）。 */
+    private void chadPreflight() {
+        String chad;
+        try {
+            chad = chadState(readConfig());
+        } catch (Fail | IOException e) {
+            return;
+        }
+        if (chad != null && chad.startsWith("active:")) throw new Fail(CONFLICT, chadText(chad, true));
+    }
+
     // ------------------------------------------------------------------ 遊戲資料夾檢查
     private LaunchConfig readConfig() throws IOException {
         Path cp = platform.configPath();
@@ -672,6 +710,7 @@ public final class PatchInstaller {
     // ------------------------------------------------------------------ quick 與記憶體
     /** quick 動作（明確帶 quick 時才用；一行指令預設開選單）：沿用已裝的模組（更新到這個包）；沒有任何客戶端修復變體就補建議的那個；完整版裝不上時改相容版。 */
     private List<String> quickTargets() throws IOException {
+        chadPreflight();
         List<String> req = new ArrayList<>(moduleIds(readState()));
         req.removeIf(id -> manifestModule(id) == null);
         if (req.stream().noneMatch(id -> id.startsWith("client-fixes-"))) req.add(ramGb >= 32 ? "client-fixes-standard" : "client-fixes-lowmem");
@@ -762,6 +801,8 @@ public final class PatchInstaller {
             assertNotRunning();
             LaunchConfig config = readConfig();
             configGate(config);
+            String chad = chadState(config);
+            if (chad != null && chad.startsWith("active:")) throw new Fail(CONFLICT, chadText(chad, true));
             Path jar = root.resolve("projectzomboid.jar");
             String jarSha = sha256(jar);
             String want = Json.str(manifest, "jarSha256");
@@ -804,6 +845,7 @@ public final class PatchInstaller {
             warnings.removeAll(conflicts);
             if (!warnings.isEmpty()) foreignWarning(warnings);
             otherAgentsNote(otherAgents(config.allOptions()));
+            if (chad != null) warn(chadText(chad, false));
             if (!conflicts.isEmpty()) {
                 head(L("偵測到衝突，已中止（沒有任何檔案被更動）", "Conflict found; stopped (no files were changed)"));
                 for (String c : conflicts) bad(c.startsWith(PZOPT_OVERRIDES)
@@ -1051,6 +1093,8 @@ public final class PatchInstaller {
         List<String> loose = looseClasses(jarPackages(jar));
         if (!loose.isEmpty()) foreignWarning(loose);
         otherAgentsNote(otherAgents(config.allOptions()));
+        String chad = chadState(config);
+        if (chad != null) warn(chadText(chad, false));
         if (manifest != null) {
             List<String> known = ids.stream().filter(id -> manifestModule(id) != null).toList();
             List<String> pzopt = conflicts(List.of(), known);
@@ -1090,6 +1134,7 @@ public final class PatchInstaller {
     }
 
     private List<String> selectInstall() throws IOException {
+        chadPreflight();
         List<String> variants = new ArrayList<>();
         boolean hasProfiler = false;
         for (Map<String, Object> m : manifestModules()) {

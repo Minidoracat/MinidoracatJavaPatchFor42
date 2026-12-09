@@ -728,6 +728,26 @@ combination; with PZ_Optimization first this package is `DISARMED` (`FBORenderCu
 first, 0.3.7 made PZ_Optimization run entirely stock with any variant, see "Running next to other Java agents"
 above.
 
+**Chad Optimizer (client package versions after 0.3.11)**: Chad Optimizer (Workshop 3850632691) is a Java agent that
+uses `-javaagent:chadboot/ChadBoot.jar` on all three platforms and puts the jar in `chadboot/` under the game root. Many
+of its transformers are retransformation incapable (`addTransformer(t, false)`), so it changes the classes we patch
+first and this package prints `NOT APPLIED` for them, in either order. Tested at the Java class-loading level
+(2026-12-09, the released 0.3.11 package, that day's Chad, 42.22.2 jar): compatible `patched=8 applied=5
+mismatched=3` (`Core`, `BaseVehicle`, `InventoryItem`), standard `patched=23 applied=10 mismatched=13`, the same in
+both orders; without `Core`, `MdcPatchRuntime.renderEndFrameUI` has no call site and the main menu status box does not
+appear at all. The installers (Windows `Get-ChadState`, Mac/Linux `chadState()`) use two levels. When the launch
+settings (top-level and nested vmArgs, `JVMOptions` on the Mac) have a `-javaagent:` whose file name is
+`chadboot.jar` (case-insensitive), it is active: install, quick and the interactive menu stop with code 7 and write
+nothing, and the menu stops before asking what to install. When only the file `chadboot/ChadBoot.jar` exists, the
+installers warn and install: it does not load when a Steam update put the original json back or it was not removed
+cleanly, and blocking would leave players who stopped using it without a safe way out. Status warns at both levels.
+This is not part of the `Get-InstallPlan` conflicts: their closing text is about class files and switching to the
+compatible variant, which does not help against Chad. `ProjectZomboid64.site.json` is not read (the installers do not
+support it yet). The file-name check is wider than Chad's own (which only accepts the relative path). Not visible: the
+first start where ZombieBuddy loads it before it is written into the launch settings, its option placed in Steam's
+launch options, and the agents of Chad's old launcher (`ChadAgentPz.jar` and the other names in `launcher-agents.txt`
+inside `ChadBoot.jar`). Installer tests 104–107.
+
 Four of the paths the old v3.0 packages registered are vanilla classes (`TextureIDAssetManager`, `ImageData`,
 `TextureID`, `WorldStreamer`), and PZ_Optimization replaces them too. Files at those paths count as an
 unrecognized old package only when one of our own helpers (`zombie/mdc/…`, `Minidoracat…`) is still there or the

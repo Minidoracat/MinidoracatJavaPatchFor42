@@ -1802,6 +1802,71 @@ try {
     Check ($r.Code -eq 0 -and $r.Out.Contains('PZ_Optimization 也換已安裝的修補要換的 class') -and -not $r.Out.Contains('改裝相容版')) '中文 status：只裝 profiler 撞到 pzopt 時不誤建議改裝相容版'
     $r = Invoke-Status $PkgV1 'en'
     Check ($r.Code -eq 0 -and $r.Out.Contains('PZ_Optimization also replaces') -and -not $r.Out.Contains('install the compatible version instead')) '英文 status：只裝 profiler 撞到 pzopt 時不誤建議改裝相容版'
+
+    # ------------------------------------------------------------ 104-107：Chad Optimizer（-javaagent:chadboot/ChadBoot.jar）
+    $ChadArg = '-javaagent:chadboot/ChadBoot.jar'
+    $AddChad = { param([string]$text) $text.Replace("`t`t`"-Djava.library.path=win64/;.`"`n", "`t`t`"-Djava.library.path=win64/;.`",`n`t`t`"$ChadArg`"`n") }
+    $ChadJson = & $AddChad $ORIG_JSON
+
+    Start-Case '104. 啟動設定有 Chad Optimizer：安裝、quick、互動安裝、選單都擋，什麼都不寫'
+    Reset-GameDir
+    Write-TextFile (GameFile $LAUNCHER_REL) $ChadJson
+    Write-TextFile (GameFile 'chadboot/ChadBoot.jar') 'chad-boot'
+    $r = Invoke-Install @('client-fixes-compat') $PkgV1
+    Check ($r.Code -eq 7 -and $r.Out.Contains('Chad Optimizer') -and $r.Out.Contains('不能一起用') -and $r.Out.Contains('不要手動刪 chadboot') -and $r.Out.Contains('沒有變更任何檔案')) '相容版也擋：代碼 7，說明不能一起用、不要手動刪'
+    Check ((Get-GameText $LAUNCHER_REL) -ceq $ChadJson -and -not (Test-Path -LiteralPath (GameFile '.mdc-patches')) -and (Test-GameFileIs 'chadboot/ChadBoot.jar' 'chad-boot')) '啟動設定、chadboot 都沒動，沒有建立 .mdc-patches'
+    $r = & $Quick @('Y')
+    Check ($r.Code -eq 7 -and $r.Out.Contains('不能一起用') -and -not $r.Out.Contains('安裝計畫') -and -not $r.Out.Contains('改裝相容版')) 'quick：代碼 7，不印安裝計畫、不建議相容版'
+    $r = Invoke-Installer @('-Action', 'install', '-GameDir', $GameDir, '-PackageDir', $PkgV1) 'zh' @('1', '', 'Y')
+    Check ($r.Code -eq 7 -and -not $r.Out.Contains('要安裝什麼？')) '互動安裝：先擋，不問要裝什麼'
+    $r = & $Menu @('1', '', '0')
+    Check ($r.Code -eq 0 -and $r.Out.Contains('（代碼 7）') -and $r.Out.Contains('不能一起用') -and -not $r.Out.Contains('要安裝什麼？')) '選單 [1]：代碼 7，不問要裝什麼'
+    $r = Invoke-Installer @('-NonInteractive', '-Action', 'install', '-GameDir', $GameDir, '-PackageDir', $PkgV1, '-Modules', 'client-fixes-standard') 'en'
+    Check ($r.Code -eq 7 -and $r.Out.Contains('cannot be used together') -and $r.Out.Contains('Do not delete the chadboot folder')) '英文訊息'
+    Check ((Get-GameText $LAUNCHER_REL) -ceq $ChadJson -and -not (Test-Path -LiteralPath (GameFile '.mdc-patches'))) '全程沒有寫入'
+    Reset-GameDir
+    $nestedChad = $ORIG_JSON.Replace('"-XX:+UseZGC"', "`"-XX:+UseZGC`",`n`t`t`t`t`"$ChadArg`"")
+    Write-TextFile (GameFile $LAUNCHER_REL) $nestedChad
+    $r = Invoke-Install @('client-fixes-compat') $PkgV1
+    Check ($r.Code -eq 7 -and $r.Out.Contains('不能一起用') -and (Get-GameText $LAUNCHER_REL) -ceq $nestedChad) '參數只在 windows 區段也擋'
+    Reset-GameDir
+    $absChad = & $AddChad $ORIG_JSON
+    $absChad = $absChad.Replace("`"$ChadArg`"", '"-javaagent:C:\\Games\\PZ\\CHADBOOT\\chadboot.JAR"')
+    Write-TextFile (GameFile $LAUNCHER_REL) $absChad
+    $r = Invoke-Install @('client-fixes-compat') $PkgV1
+    Check ($r.Code -eq 7 -and $r.Out.Contains('不能一起用') -and (Get-GameText $LAUNCHER_REL) -ceq $absChad) '絕對路徑、反斜線、大小寫不同也擋'
+
+    Start-Case '105. 只剩 chadboot/ChadBoot.jar、啟動設定沒有它的參數：警告後照裝'
+    Reset-GameDir
+    Write-TextFile (GameFile 'chadboot/ChadBoot.jar') 'chad-boot'
+    $r = Invoke-Install @('client-fixes-standard') $PkgV1
+    Check ($r.Code -eq 0 -and (Test-ModuleSet @('core', 'client-fixes-standard')) -and $r.Out.Contains('還有 Chad Optimizer 的檔案') -and $r.Out.Contains('不能一起用')) '代碼 0、裝上標準版，並警告'
+    Check (Test-GameFileIs 'chadboot/ChadBoot.jar' 'chad-boot') 'chadboot 沒被動'
+    $r = Invoke-Status $PkgV1
+    Check ($r.Code -eq 0 -and $r.Out.Contains('還有 Chad Optimizer 的檔案')) 'status 也警告'
+    $r = Invoke-Status $PkgV1 'en'
+    Check ($r.Code -eq 0 -and $r.Out.Contains("still has Chad Optimizer's files")) '英文 status 警告'
+
+    Start-Case '106. 先裝本包、之後才裝 Chad Optimizer：status 警告，全部移除只拿掉自己那條'
+    Reset-GameDir
+    $r = Invoke-Install @('client-fixes-standard') $PkgV1
+    Check ($r.Code -eq 0) '前置安裝成功'
+    Write-TextFile (GameFile $LAUNCHER_REL) (& $AddChad (Get-GameText $LAUNCHER_REL))
+    Write-TextFile (GameFile 'chadboot/ChadBoot.jar') 'chad-boot'
+    $r = Invoke-Status $PkgV1
+    Check ($r.Code -eq 0 -and $r.Out.Contains('偵測到 Chad Optimizer') -and $r.Out.Contains('不能一起用') -and $r.Out.Contains('狀態框') -and -not $r.Out.Contains('沒有變更任何檔案')) '中文 status 警告'
+    $r = Invoke-Status $PkgV1 'en'
+    Check ($r.Code -eq 0 -and $r.Out.Contains('cannot be used together')) '英文 status 警告'
+    $r = Invoke-UninstallAll $PkgV1
+    Check ($r.Code -eq 0 -and (Get-GameText $LAUNCHER_REL) -ceq $ChadJson -and -not (Test-Path -LiteralPath (GameFile '.mdc-patches'))) '全部移除：啟動設定只剩 Chad 那條'
+    $r = Invoke-Status $PkgV1
+    Check ($r.Code -eq 0 -and $r.Out.Contains('未安裝任何模組') -and $r.Out.Contains('偵測到 Chad Optimizer')) '移除後 status 仍警告'
+
+    Start-Case '107. 名字像但不是 Chad Optimizer 的參數：不誤判'
+    Reset-GameDir
+    Write-TextFile (GameFile $LAUNCHER_REL) $ORIG_JSON.Replace("`t`t`"-Djava.library.path=win64/;.`"`n", "`t`t`"-Djava.library.path=win64/;.`",`n`t`t`"-javaagent:x/NotChadBoot.jar`",`n`t`t`"-javaagent:x/ChadBoot2.jar`",`n`t`t`"-agentpath:chadboot/ChadBoot.jar`"`n")
+    $r = Invoke-Install @('client-fixes-standard') $PkgV1
+    Check ($r.Code -eq 0 -and -not $r.Out.Contains('Chad Optimizer')) '照裝、不提 Chad Optimizer'
 }
 finally {
     Write-Host ''

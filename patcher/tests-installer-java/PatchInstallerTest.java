@@ -383,6 +383,68 @@ public final class PatchInstallerTest {
         has("pzopt/overrides/se/krka/kahlua/integration/LuaCaller.class");
         vanilla();
 
+        // Chad Optimizer：啟動設定有 -javaagent:chadboot/ChadBoot.jar 就擋（相容版也擋、quick／互動安裝／選單先擋）；只剩 chadboot/ChadBoot.jar 警告後照裝
+        String chadArg = "-javaagent:chadboot/ChadBoot.jar";
+        String chadConfig = l.vanilla().replace(l.line("-Xmx3072m"), l.line("-Xmx3072m") + l.line(chadArg));
+        fresh();
+        Files.writeString(config, chadConfig);
+        Files.createDirectories(root.resolve("chadboot"));
+        Files.write(root.resolve("chadboot/ChadBoot.jar"), new byte[] {7});
+        expect(7, "install", "--non-interactive", "--modules", COMPAT);
+        has("Chad Optimizer");
+        has("cannot be used together");
+        has("Do not delete the chadboot folder");
+        has("no file was changed");
+        expectIn(7, "Y\n", "quick");
+        has("cannot be used together");
+        eq(out.contains("Install plan"), false, "chad: quick stops before the plan");
+        expectIn(7, "1\n\nY\n", "install");
+        eq(out.contains("What do you want to install?"), false, "chad: interactive install stops before asking");
+        expectIn(0, "1\n\n0\n", "menu");
+        has("(code 7)");
+        eq(out.contains("What do you want to install?"), false, "chad: menu [1] stops before asking");
+        expect(7, "install", "--non-interactive", "--modules", STD, "--lang", "zh");
+        has("不能一起用");
+        eq(Files.readString(config), chadConfig, "chad: config untouched");
+        eq(Files.exists(root.resolve(".mdc-patches")), false, "chad: nothing installed");
+        eq(Files.readAllBytes(root.resolve("chadboot/ChadBoot.jar")).length, 1, "chad: its jar untouched");
+        // 只剩 jar（Steam 換回原版設定、或它沒移除乾淨）：警告後照裝
+        fresh();
+        Files.createDirectories(root.resolve("chadboot"));
+        Files.write(root.resolve("chadboot/ChadBoot.jar"), new byte[] {7});
+        expect(0, "install", "--non-interactive", "--modules", STD);
+        eq(List.of("core", STD), PatchInstaller.moduleIds(state()), "chad files only: installs");
+        has("still has Chad Optimizer's files");
+        expect(0, "status");
+        has("still has Chad Optimizer's files");
+        // 先裝本包、之後才裝它：status 警告；全部移除只拿掉自家那條
+        fresh();
+        expect(0, "install", "--non-interactive", "--modules", STD);
+        Files.writeString(config, Files.readString(config).replace(l.line("-Xmx3072m"), l.line("-Xmx3072m") + l.line(chadArg)));
+        expect(0, "status");
+        has("cannot be used together");
+        has("status box");
+        expect(0, "status", "--lang", "zh");
+        has("不能一起用");
+        expect(0, "uninstall", "--non-interactive", "--all");
+        eq(Files.readString(config), chadConfig, "chad: remove everything keeps its line");
+        expect(0, "status");
+        has("cannot be used together");
+        for (String yes : List.of(chadArg, "-javaagent:CHADBOOT/chadboot.JAR", "-javaagent:C:\\Games\\PZ\\chadboot\\ChadBoot.jar", "-javaagent:\"chadboot/ChadBoot.jar\"", "-javaagent:/opt/pz/chadboot/ChadBoot.jar=x")) {
+            eq(PatchInstaller.isChadArg(yes), true, "isChadArg " + yes);
+        }
+        for (String no : List.of("-javaagent:x/NotChadBoot.jar", "-javaagent:x/ChadBoot2.jar", "-agentpath:chadboot/ChadBoot.jar", "-javaagent:pzopt/agent/pzopt-agent.jar")) {
+            eq(PatchInstaller.isChadArg(no), false, "isChadArg " + no);
+        }
+        if (l.name().equals("Linux")) {
+            fresh();
+            String nested = NESTED_JSON.replace("\"-XX:+UseZGC\"", "\"-XX:+UseZGC\",\n\t\t\t\t\"" + chadArg + "\"");
+            Files.writeString(config, nested);
+            expect(7, "install", "--non-interactive", "--modules", COMPAT);
+            has("cannot be used together");
+            eq(Files.readString(config), nested, "chad nested: config untouched");
+        }
+
         // 互動選單：記憶體推薦、[L] 切換語言
         fresh();
         expectIn(0, "1\n1\n\nN\nY\n\n0\n", "menu", "--ram-gb", "32", "--lang", "en");
