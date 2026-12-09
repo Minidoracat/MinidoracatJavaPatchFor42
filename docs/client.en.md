@@ -109,7 +109,7 @@ version gets 5 of its 8 classes (`Core`, `BaseVehicle` and `InventoryItem` are n
 fixes for the driver pulled back to an old position, car doors that will not open after walking away with the engine
 running, and the shared map marker speed-up; the standard version gets 10 of its 23 classes. The main menu then does
 not show this package's status box (not even `CHECK FAILED`); only the console shows `[mdc-agent] NOT APPLIED`. In
-the versions after 0.3.11, the installer stops with code 7 and changes nothing when the launch settings have its
+0.3.12 and later, the installer stops with code 7 and changes nothing when the launch settings have its
 launch option; when only `chadboot/ChadBoot.jar` is left and the launch settings do not have the option (for example
 after a Steam update put the original launch settings back), it warns and installs; the status check warns too.
 Installers up to 0.3.11 do not check. Pick one: to use this package, first remove Chad Optimizer its own way

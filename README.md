@@ -53,7 +53,7 @@ In the menu, choose `1` (install or update), then `1` (client fixes), press Ente
 
 - You do not need to uninstall before a game update: when the game changes, the patches switch themselves off and the game runs vanilla. When a game update or Steam's file check has turned them off, paste the line again (for a new game version, once a package for it is released).
 - If you use PZ_Optimization or another mod that replaces game classes, install the compatible variant (the installer recommends it).
-- Chad Optimizer cannot be used with this package, not even the compatible variant; from the version after 0.3.11, the installer stops when it finds Chad Optimizer in the launch settings.
+- Chad Optimizer cannot be used with this package, not even the compatible variant; from 0.3.12 the installer stops when it finds Chad Optimizer in the launch settings.
 - Linux: only the native build is supported. When Steam forces Proton, the game is the Windows build, and the installer stops and explains how to switch.
 
 Download without the command, the game memory limit, mods that replace game classes, Windows Smart App Control, macOS and Linux details, manual install on Linux and building the package yourself: see the [client install guide](docs/client.en.md).

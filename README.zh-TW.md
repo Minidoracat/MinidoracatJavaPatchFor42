@@ -51,7 +51,7 @@ bash -c "$(curl -fsSL https://github.com/Minidoracat/MinidoracatJavaPatchFor42/r
 
 - 遊戲更新前不必先移除：遊戲一更新，修補就自動停用、照原版執行。遊戲更新或 Steam 驗證檔案讓修補停用時，再貼一次這一行（遊戲換了新版本時，要等對應的新包發布）。
 - 有裝 PZ_Optimization 或其他替換遊戲 class 的 MOD 時，裝相容版（安裝器會建議）。
-- Chad Optimizer 不能和本包一起用，相容版也一樣；0.3.11 之後的版本，安裝器在啟動設定裡看到它就會停下。
+- Chad Optimizer 不能和本包一起用，相容版也一樣；0.3.12 起，安裝器在啟動設定裡看到它就會停下。
 - Linux 只支援原生版：Steam 強制用 Proton 時裝的是 Windows 版，安裝器會停下來說明怎麼改。
 
 不貼指令的下載方式、遊戲記憶體上限、和替換遊戲 class 的 MOD 一起用、Windows 智慧型應用程式控制、macOS 與 Linux 細節、Linux 手動安裝與自行建置，見[完整安裝說明](docs/client.md)。
