@@ -247,6 +247,8 @@ public final class MdcPathfindProbeTest {
                     && MdcPathfindProbe.rbForTest() == 0 && MdcPathfindProbe.nrForTest() == 0
                     && MdcPathfindProbe.catForTest(MdcPathfindProbe.CAT_PLAYER) == 0
                     && MdcPathfindProbe.enqueuedForTest() == 0 && MdcPathfindProbe.roundsForTest() == 0);
+            expect("off：慢搜尋取樣零筆", MdcPathfindProbe.slowFillForTest()[0] == 0
+                    && MdcPathfindProbe.slowFillForTest()[1] == 0 && MdcPathfindProbe.slowForTest().length == 0);
         }
         expect("簿記無異常", MdcPathfindProbe.anomaliesForTest() == 0);
 
@@ -266,6 +268,7 @@ public final class MdcPathfindProbeTest {
 
         if (on) {
             rebuildBreakdown();
+            slowSamples();
         }
         bench(on);
 
@@ -308,6 +311,92 @@ public final class MdcPathfindProbeTest {
                 + " nrPos=0.0/0.0/0.0 rbGap=0.0/0.0/0.0 rbGapN=0/0/0"));
     }
 
+    /**
+     * 慢搜尋取樣（合成耗時）：nr 成功 5/9/2/7/1 ms、nr 失敗 4/8 ms、rb 成功 100 ms 與 rb 失敗 90 ms（不算），
+     * 多目標請求（3 個目標）第 1 個 3 ms、第 2 個 50 ms、第 3 個是 rb 60 ms（不算）。
+     * 會抓到：重建輪混進來、成敗混表、前 N 名蓋錯槽或門檻沒更新、排序反了、多目標的目標序號與終點、欄位沒隨視窗歸零。
+     * {@code -Dmdc.pathfindSlowTop=off} 時同一串呼叫必須零筆（不讀欄位、不計數）。
+     */
+    private static void slowSamples() throws Exception {
+        long ms = 1_000_000L;
+        int n = MdcPathfindProbe.SLOW_N;
+        MdcPathfindProbe.resetWindowForTest();
+        IsoAnimal cow = (IsoAnimal) raw(IsoAnimal.class);
+        Field type = IsoAnimal.class.getDeclaredField("type");
+        type.setAccessible(true);
+        type.set(cow, "cowfemale");
+        cow.animalId = 42;
+        long[] okNs = {5, 9, 2, 7, 1};
+        for (int i = 0; i < okNs.length; i++) {
+            PathFindRequest r = request(cow);
+            r.startX = 100 + i;
+            r.startY = 200.5f;
+            r.startZ = 0;
+            r.targetX = 110 + i;
+            r.targetY = 210.25f;
+            r.targetZ = 1;
+            MdcPathfindProbe.recordForTest(r, false, 1, okNs[i] * ms);
+        }
+        MdcPathfindProbe.recordForTest(request(new OtherMover()), false, 0, 4 * ms);
+        MdcPathfindProbe.recordForTest(request(new OtherMover()), false, -1, 8 * ms);
+        MdcPathfindProbe.recordForTest(request(cow), true, 1, 100 * ms);
+        MdcPathfindProbe.recordForTest(request(cow), true, 0, 90 * ms);
+        PathFindRequest multi = request(cow);
+        multi.targetXyz.add(new float[] {300, 301, 0, 400, 401, 0});
+        multi.targetX = 290;
+        MdcPathfindProbe.recordForTest(multi, false, 1, 3 * ms);
+        multi.targetX = 300;
+        multi.targetY = 301;
+        MdcPathfindProbe.recordForTest(multi, false, 1, 50 * ms);
+        multi.targetX = 400;
+        multi.targetY = 401;
+        MdcPathfindProbe.recordForTest(multi, true, 1, 60 * ms);
+        String[] lines = MdcPathfindProbe.slowForTest();
+        for (String line : lines) {
+            System.out.println("slow line: " + line);
+        }
+        if (n == 0) {
+            expect("slowTop=off：零筆、不寫任何槽", lines.length == 0 && MdcPathfindProbe.slowFillForTest()[0] == 0
+                    && MdcPathfindProbe.slowFillForTest()[1] == 0);
+            return;
+        }
+        expect("取樣表 N=3（預設）", n == 3);
+        String tag = "[MinidoracatJavaPatch][PathfindProbe] slow ";
+        String[] want = {
+            tag + "kind=ok rank=1 ms=50.0 result=1 mover=animal:cowfemale#42 from=0.00,0.00,0.00 to=300.00,301.00,0.00"
+                    + " targets=3 target=2 pos=",
+            tag + "kind=ok rank=2 ms=9.0 result=1 mover=animal:cowfemale#42 from=101.00,200.50,0.00"
+                    + " to=111.00,210.25,1.00 targets=1 target=1 pos=",
+            tag + "kind=ok rank=3 ms=7.0 result=1 mover=animal:cowfemale#42 from=103.00,200.50,0.00"
+                    + " to=113.00,210.25,1.00 targets=1 target=1 pos=",
+            tag + "kind=fail rank=1 ms=8.0 result=-1 mover=other from=0.00,0.00,0.00 to=0.00,0.00,0.00"
+                    + " targets=1 target=1 pos=",
+            tag + "kind=fail rank=2 ms=4.0 result=0 mover=other from=0.00,0.00,0.00 to=0.00,0.00,0.00"
+                    + " targets=1 target=1 pos=",
+        };
+        boolean match = lines.length == want.length;
+        for (int i = 0; match && i < want.length; i++) {
+            match = lines[i].startsWith(want[i]) && lines[i].substring(want[i].length()).matches("\\d+");
+        }
+        expect("前 3 名成功（含多目標第 2 個）、失敗 2 筆分表、重建輪不算、依耗時排序", match);
+        expect("ServerAnalyze 用的 regex 解得出每一行", java.util.Arrays.stream(lines).allMatch(l -> l.matches(
+                ".*\\[PathfindProbe\\] slow kind=(ok|fail) rank=\\d+ ms=[\\d.]+ result=-?\\d+ mover=\\S+"
+                        + " from=-?[\\d.]+,-?[\\d.]+,-?[\\d.]+ to=-?[\\d.]+,-?[\\d.]+,-?[\\d.]+ targets=\\d+ target=\\d+ pos=\\d+")));
+        expect("beat 行不含 slow 欄位", !MdcPathfindProbe.windowForTest().contains(" slow "));
+        MdcPathfindProbe.resetWindowForTest();
+        expect("取樣隨視窗歸零", MdcPathfindProbe.slowForTest().length == 0);
+
+        // 更慢的一筆要擠掉表內最快的，門檻跟著升；不比門檻快的不進表
+        for (long v : new long[] {10, 20, 30, 25, 5, 40}) {
+            MdcPathfindProbe.recordForTest(request(cow), false, 1, v * ms);
+        }
+        String[] top = MdcPathfindProbe.slowForTest();
+        expect("滿表後只留 40/30/25", top.length == 3 && top[0].contains(" ms=40.0 ") && top[1].contains(" ms=30.0 ")
+                && top[2].contains(" ms=25.0 "));
+        MdcPathfindProbe.resetWindowForTest();
+        expect("取樣簿記無異常", MdcPathfindProbe.anomaliesForTest() == 0);
+    }
+
     /** 每個請求一次 addRequest＋一次 findPath（native 換成立即回傳的替身），量探針多花的 ns。 */
     private static void bench(boolean on) {
         NoopThread noop = new NoopThread();
@@ -345,6 +434,64 @@ public final class MdcPathfindProbeTest {
         // 上限：原版每個請求至少 25 ms（20 輪/s × 2 請求、執行緒 100%）；20 µs 已是 0.08%，超過代表簿記出了病態成本。
         expect("探針每個請求多花 < 20 µs（實際 " + overhead + " ns）", overhead < 20_000L);
         expect("量測後簿記仍無異常", MdcPathfindProbe.anomaliesForTest() == 0);
+        if (on) {
+            benchSlow();
+        }
+    }
+
+    /**
+     * 慢搜尋取樣的最壞成本：每次呼叫都比門檻慢（耗時遞增，每次都寫槽、重算門檻）對照每次都不進表（耗時 0），
+     * 兩者只差取樣；另量 beat 組行（beat 一行＋滿表的 slow 行）多花多少 µs。
+     */
+    private static void benchSlow() {
+        PathFindRequest r = request(new OtherMover());
+        int n = 1_000_000;
+        long never = Long.MAX_VALUE;
+        long always = Long.MAX_VALUE;
+        long tick = 1L;
+        for (int round = 0; round < 5; round++) {
+            MdcPathfindProbe.resetWindowForTest();
+            for (int i = 0; i < 16; i++) {
+                MdcPathfindProbe.recordForTest(r, false, 1, 1_000_000_000_000L);
+            }
+            long t0 = System.nanoTime();
+            for (int i = 0; i < n; i++) {
+                MdcPathfindProbe.recordForTest(r, false, 1, 0L);
+            }
+            long t1 = System.nanoTime();
+            MdcPathfindProbe.resetWindowForTest();
+            for (int i = 0; i < n; i++) {
+                MdcPathfindProbe.recordForTest(r, false, 1, tick++);
+            }
+            long t2 = System.nanoTime();
+            never = Math.min(never, (t1 - t0) / n);
+            always = Math.min(always, (t2 - t1) / n);
+        }
+        long worst = Math.max(0L, always - never);
+        int iters = 2000;
+        long beatOnly = Long.MAX_VALUE;
+        long beatSlow = Long.MAX_VALUE;
+        for (int round = 0; round < 5; round++) {
+            long t0 = System.nanoTime();
+            for (int i = 0; i < iters; i++) {
+                MdcPathfindProbe.windowForTest();
+            }
+            long t1 = System.nanoTime();
+            for (int i = 0; i < iters; i++) {
+                MdcPathfindProbe.windowForTest();
+                MdcPathfindProbe.slowForTest();
+            }
+            long t2 = System.nanoTime();
+            beatOnly = Math.min(beatOnly, (t1 - t0) / iters);
+            beatSlow = Math.min(beatSlow, (t2 - t1) / iters);
+        }
+        int lines = MdcPathfindProbe.slowForTest().length;
+        MdcPathfindProbe.resetWindowForTest();
+        System.out.println("bench slow: per call never=" + never + " ns always=" + always + " ns worstExtra=" + worst
+                + " ns; beat format only=" + beatOnly / 1000 + " us with " + lines + " slow lines=" + beatSlow / 1000
+                + " us (+" + Math.max(0L, beatSlow - beatOnly) / 1000 + " us)");
+        expect("取樣最壞每次多花 < 2 µs（實際 " + worst + " ns）", worst < 2_000L);
+        expect("取樣量測後簿記仍無異常", MdcPathfindProbe.anomaliesForTest() == 0);
     }
 
     private static Throwable catchFind(FakeNative fake, PathFindRequest request, ByteBuffer bb) {

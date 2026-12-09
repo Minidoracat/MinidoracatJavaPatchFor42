@@ -4559,15 +4559,19 @@ console（第一幀一行首次生效，之後每 5 分鐘一行；frames／pass
 - 入隊與輪次的簿記在原版呼叫之前，`findPath` 的計時包住原版呼叫、記帳在之後；原版呼叫只有一次、參數原樣、回傳值原樣、例外原樣上拋（不計入 `calls`，另計 `thrown`）；簿記自己的 RuntimeException 只計 `anomalies`。所有簿記都在尋路執行緒上（單寫者），log 也在同一執行緒用 `DebugLog.log` 寫，與 ChunkSaveIsolation、ChunkWriteGuard 等非主執行緒 helper 相同。
 - 重建分組：native 旗標在世界變動任務後成立、下一次 native `findPath` 後清除。探針以「上次 native `findPath` 之後有沒有執行過世界變動任務」把每次呼叫分成 `rb`（付重建）與 `nr`（不付）。兩個偏差方向相反：native 對 `loadId` 過期的 chunk 不設旗標，所以 `rb` 次數是上界；高階區域在之後第一次被搜尋碰到時才重算，有一部分會落在 `nr` 呼叫裡，所以 `rb − nr` 的差是重建成本的下界。
 - 探針成本（本機 `build.ps1` [9zp/10] 量測，native 換成立即回傳的替身）：每個請求（一次 `addRequest`＋一次 `findPath`）多 71 ns；每輪另有一次 `nanoTime` 與幾個計數。相對每個請求至少 25 ms，約百萬分之 3。
+- 慢搜尋取樣（2026-12-09 加）：每分鐘的彙總看不出慢的是哪個請求者、從哪裡到哪裡。`findPath` 記帳時，非重建（`nr`）的呼叫若比表內最快的一筆慢（或表還沒滿），就寫進固定陣列：成功、失敗各一張表，各留 `-Dmdc.pathfindSlowTop` 名（未設 3）。每筆記耗時、native 回傳值、請求者類別（動物另記類型與動物 ID，格式同 `AnimalAwayProbe` 的 `<類型>#<ID>`）、請求的起點與終點 x,y,z、請求的目標數（1＋`targetXyz` 筆數）、這次是第幾個目標（`findShortestPathOfMultiple` 的第 2 個以後 ≥ 2）、重建後第幾個呼叫。只在尋路執行緒寫、不配置物件。本機 A/B（只差 `pathfindSlowTop`，各跑 3 次）：每個請求的探針成本取樣開 75–76 ns、關 75 ns，差不到 1 ns；每次都進表的最壞情況多 7 ns；beat 組行連 3 筆 `slow` 行多約 2 µs（每分鐘一次）。
 
 console（開服第一輪一行，之後每 60 秒一行，數字都是這 60 秒內的值，`total` 除外）：
 
 ```text
-[MinidoracatJavaPatch][PathfindProbe] 首次生效（純觀測，每 60 秒一行；-Dmdc.pathfindProbe=0|off 停用）
+[MinidoracatJavaPatch][PathfindProbe] 首次生效（純觀測，每 60 秒一行；-Dmdc.pathfindProbe=0|off 停用；慢搜尋取樣成功、失敗各前 3 名，-Dmdc.pathfindSlowTop=0|off 停用）
 [MinidoracatJavaPatch][PathfindProbe] beat sec=<視窗秒數> rounds=<輪數> roundMsAvg=<每輪平均 ms> roundMsMax=<最長一輪 ms> worldRounds=<有世界變動的輪數> chunk=<n> square=<n> vehicle=<n> enq=<玩家>/<有目標殭屍>/<其他> calls=<native findPath 次數> extra=<多目標的第 2 個以後> fail=<n> thrown=<n> busyPct=<native 耗時佔視窗 %> usAvg=<µs> usP95=<µs> usMax=<µs> rb=<n>/<平均 µs>/<p95 µs> nr=<n>/<平均 µs>/<p95 µs> rebuildPct=<%|n/a> waitMs=<平均>/<p95>/<最大> player=<n>/<失敗>/<平均 µs>/<平均等待 ms>/<p95 等待 ms> aggroZombie=… zombie=… animal=… other=… otherTasks=<n> waitDropped=<n> anomalies=<n> total=<累計 calls>
+[MinidoracatJavaPatch][PathfindProbe] slow kind=<ok|fail> rank=<名次> ms=<耗時> result=<native 回傳值> mover=<player|aggroZombie|zombie|animal:<類型>#<動物 ID>|other> from=<x>,<y>,<z> to=<x>,<y>,<z> targets=<目標數> target=<第幾個目標> pos=<重建後第幾個呼叫>
 ```
 
 欄位說明：`roundMs` 是相鄰兩次 `update()` 的間隔（含執行緒閒置等通知的時間）。`enq` 是請求進優先佇列的次數，與各請求者的 `n` 相減就是被取消或還在排的。`waitMs` 從請求進優先佇列算到它第一次 native `findPath` 開始，不含主執行緒送出到尋路執行緒下一輪撿起的那一段（最多一輪，看 `roundMsAvg`）。p95 是每倍頻 4 桶的直方圖上界（誤差 ≤ 25%，不超過最大值）。`rebuildPct = rb 次數 ×（rb 平均 − nr 平均）÷ 總耗時`。請求者依 mover 類別分：`animal`（`IsoAnimal`）、`player`（其他 `IsoPlayer`）、`aggroZombie`（`IsoZombie` 且 `target` 非 null）、`zombie`、`other`。
+
+`slow` 行緊接在同一分鐘的 `beat` 行後面，每筆一行，成功在前，各依耗時由大到小（沒有樣本就沒有這幾行）；只取 `nr` 呼叫，`rb` 的耗時大多是重建，不代表這次搜尋本身。`to` 是這次 native 搜尋實際用的終點：多目標請求的第 2 個以後是當時換上的那個目標。`pos` 和 `nrPos` 同一個計數（開服到第一次重建前是 0），用來分辨重建後第一批搜尋替整片區域補做延後初始化的情形。座標是 `PathFindRequest` 的 float 原值，取兩位小數。
 
 **判讀**（上線後看晚峰幾行）：
 - `busyPct` 接近 100 且 `roundMsAvg` 遠大於 50：成本瓶頸。看 `rebuildPct`：≥ 30% 值得做世界變動批次化閘門（把重建從每輪一次攤到每 T 毫秒一次；k 輪攤一次時每個請求成本約剩 `1 − rebuildPct × (1 − 1/k)`，30%、k=5 約 1.3 倍吞吐，50% 約 1.7 倍）；< 15% 不值得（全部拿掉也只有約 1.18 倍），改看 `usP95`／`fail` 高的請求者（例如失敗請求很貴時考慮負快取）。
@@ -4575,7 +4579,7 @@ console（開服第一輪一行，之後每 60 秒一行，數字都是這 60 �
 - `animal` 的等待 p95 遠大於其他：嚴格優先序讓動物排最後，屬原版取捨。
 - `anomalies`、`otherTasks`、`waitDropped` 應為 0；`thrown` 非 0 代表 native 尋路丟例外（原版照樣處理）。
 
-**kill switch**：`-Dmdc.pathfindProbe=0|off`，需重啟；關掉後四個入口都只委派，不讀時鐘、不計數、不寫 log。
+**kill switch**：`-Dmdc.pathfindProbe=0|off`，需重啟；關掉後四個入口都只委派，不讀時鐘、不計數、不寫 log。只關慢搜尋取樣用 `-Dmdc.pathfindSlowTop=0|off`（1–10 是每張表的名次數，其他值與無法解析落回 3），需重啟；關掉後不讀請求欄位、不寫取樣表、不印 `slow` 行，其餘欄位不變。
 
 **部署**：manifest 新增 `zombie/pathfind/nativeCode/MdcPathfindProbe.class`、`MdcPathfindProbe$Hist.class` 與 `PathfindNativeThread.class`、`PathRequestTask.class`（+4 個 class，`PatchInfo.class` 換新）。上線後確認 console 有「首次生效」一行，之後每分鐘一行 `beat`。
 
@@ -4583,7 +4587,7 @@ console（開服第一輪一行，之後每 60 秒一行，數字都是這 60 �
 
 **守門與驗證**：
 - SmokeCheck：存在理由——`updateThread` 恰 8 個 `ConcurrentLinkedQueue.poll`、1 個 `PathfindNative.update` 緊接 `iconst_2; istore`（`requestsPerUpdate = 2`）、1 個 `RequestQueue.isEmpty`；`Sync.endFrame` 恰一個 `50000000L`；`findPath(PathFindRequest)` 恰 1 個 `PathfindNative.findPath`；`PathRequestTask.execute` 恰 1 個 `addRequest`。任一變了，beat 的輪次與重建分組要重新解讀。手術後三個方法除了被改道的呼叫，方法文字（含 frames）與原版相同，兩個 class 其餘方法不變；helper 的 `poll`／`update`／`addRequest` 各恰一次呼叫原版，`findPath` 的 on／off 兩條路各一次。
-- `MdcPathfindProbeTest`（`build.ps1` [9zp/10]，on、off 兩個 JVM，自驗 argv 與實際開關相符）：走 dist 內手術後的真 `updateThread`、`findPath(PathFindRequest)`、`PathRequestTask.execute`（測試 JVM 沒有 native 庫，兩個 native 入口丟 `UnsatisfiedLinkError`，正好驗原版例外原樣上拋）：chunk、格子、載具任務照原順序各執行一次、`taskReturnQueue` 收到同一批任務、請求進原版同一個優先佇列（同一物件、原順序）；以覆寫 `findPath` 的替身驗回傳原版值、參數同一物件、原版恰一次、`RuntimeException` 與 `Error` 同一物件上拋；on 的請求者分類、多目標、失敗、`rb`／`nr` 分組與一行欄位正確；off 全部零計數（原版負對照）；最後量每個請求的探針成本（上限 20 µs，實測 71 ns）。
+- `MdcPathfindProbeTest`（`build.ps1` [9zp/10]，on、off 與 on＋`pathfindSlowTop=off` 三個 JVM，自驗 argv 與實際開關相符）：走 dist 內手術後的真 `updateThread`、`findPath(PathFindRequest)`、`PathRequestTask.execute`（測試 JVM 沒有 native 庫，兩個 native 入口丟 `UnsatisfiedLinkError`，正好驗原版例外原樣上拋）：chunk、格子、載具任務照原順序各執行一次、`taskReturnQueue` 收到同一批任務、請求進原版同一個優先佇列（同一物件、原順序）；以覆寫 `findPath` 的替身驗回傳原版值、參數同一物件、原版恰一次、`RuntimeException` 與 `Error` 同一物件上拋；on 的請求者分類、多目標、失敗、`rb`／`nr` 分組與一行欄位正確；慢搜尋取樣的前 3 名、成功失敗分表、重建輪不算、多目標第 2 個目標的序號與終點、滿表後擠掉最快一筆、隨視窗歸零，每行都能用固定 regex 解析；off 與取樣 off 全部零筆（原版負對照）；最後量每個請求的探針成本（上限 20 µs；2026-10-25 實測 71 ns，2026-12-09 取樣開 75–76 ns、關 75 ns）與取樣最壞成本（上限 2 µs）。
 
 **退場**：判讀完、決定（或不做）批次化閘門之後可以關掉或撤刀。
 

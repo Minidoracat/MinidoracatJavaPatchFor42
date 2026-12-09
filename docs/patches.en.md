@@ -5135,15 +5135,26 @@ package so it can read the package-private request fields and task classes):
   search first touches them, partly inside `nr` calls, so the `rb − nr` difference is a lower bound on the rebuild cost.
 - Probe cost (measured locally in `build.ps1` [9zp/10] with native replaced by a stub that returns at once): 71 ns per request (one `addRequest`
   plus one `findPath`), plus one `nanoTime` and a few counters per round. Against at least 25 ms per request that is about 3 parts per million.
+- Slow-search samples (added 2026-12-09): the per-minute summary cannot show which requester was slow or from where to where. When `findPath`
+  records a non-rebuild (`nr`) call that is slower than the fastest entry in its table (or the table is not full yet), it writes the call into
+  fixed arrays: one table for successes and one for failures, each keeping `-Dmdc.pathfindSlowTop` entries (3 when unset). Each entry holds the
+  time, the native return value, the requester class (animals also get type and animal ID, as `<type>#<ID>` like `AnimalAwayProbe`), the
+  request's start and target x,y,z, the request's target count (1 + `targetXyz` entries), which target this call was (2 or more for the extra
+  targets of `findShortestPathOfMultiple`), and the call's position after the last rebuild. Written only on the pathfinding thread, no
+  allocation. Local A/B (only `pathfindSlowTop` differs, 3 runs each): the probe costs 75–76 ns per request with samples on and 75 ns with
+  them off, under 1 ns apart; 7 ns more in the worst case where every call enters the table; building the beat with 3 `slow` lines takes about
+  2 µs more (once a minute).
 
 Console (one line at the first round, then one line every 60 seconds; every number except `total` covers those 60 seconds):
 
 ```text
-[MinidoracatJavaPatch][PathfindProbe] 首次生效（純觀測，每 60 秒一行；-Dmdc.pathfindProbe=0|off 停用）
+[MinidoracatJavaPatch][PathfindProbe] 首次生效（純觀測，每 60 秒一行；-Dmdc.pathfindProbe=0|off 停用；慢搜尋取樣成功、失敗各前 3 名，-Dmdc.pathfindSlowTop=0|off 停用）
 [MinidoracatJavaPatch][PathfindProbe] beat sec=<window s> rounds=<n> roundMsAvg=<ms> roundMsMax=<ms> worldRounds=<rounds with world changes> chunk=<n> square=<n> vehicle=<n> enq=<players>/<zombies with target>/<others> calls=<native findPath calls> extra=<2nd+ target of multi-target requests> fail=<n> thrown=<n> busyPct=<native time / window %> usAvg=<µs> usP95=<µs> usMax=<µs> rb=<n>/<avg µs>/<p95 µs> nr=<n>/<avg µs>/<p95 µs> rebuildPct=<%|n/a> waitMs=<avg>/<p95>/<max> player=<n>/<fail>/<avg µs>/<avg wait ms>/<p95 wait ms> aggroZombie=… zombie=… animal=… other=… otherTasks=<n> waitDropped=<n> anomalies=<n> total=<cumulative calls>
+[MinidoracatJavaPatch][PathfindProbe] slow kind=<ok|fail> rank=<rank> ms=<time> result=<native return value> mover=<player|aggroZombie|zombie|animal:<type>#<animal ID>|other> from=<x>,<y>,<z> to=<x>,<y>,<z> targets=<target count> target=<which target> pos=<call position after rebuild>
 ```
 
-(`首次生效（純觀測，每 60 秒一行；…停用）` = active (observe only, one line every 60 seconds; … disables it).)
+(`首次生效（純觀測，每 60 秒一行；…停用；慢搜尋取樣成功、失敗各前 3 名，…停用）` = active (observe only, one line every 60 seconds; … disables
+it; slow-search samples keep the top 3 successes and failures, … disables them).)
 
 Fields: `roundMs` is the interval between two `update()` calls (including time the thread sat idle waiting for work). `enq` counts requests
 entering the priority queues; minus each requester's `n` it gives the requests that were cancelled or are still waiting. `waitMs` runs from the
@@ -5151,6 +5162,12 @@ request entering the priority queue to the start of its first native `findPath`;
 of the pathfinding thread (at most one round, see `roundMsAvg`). p95 is the upper bound of a histogram with 4 buckets per octave (≤ 25% error,
 never above the maximum). `rebuildPct = rb count × (rb average − nr average) ÷ total time`. Requesters by mover class: `animal` (`IsoAnimal`),
 `player` (other `IsoPlayer`), `aggroZombie` (`IsoZombie` with a non-null `target`), `zombie`, `other`.
+
+The `slow` lines follow that minute's `beat` line, one entry per line, successes first, each table slowest first (no lines when there are no
+samples). Only `nr` calls are sampled: an `rb` call's time is mostly the rebuild, not the search itself. `to` is the target the native search
+actually used: for the 2nd and later targets of a multi-target request it is the target swapped in at that point. `pos` is the same counter as
+`nrPos` (0 from server start until the first rebuild), to tell apart the first searches after a rebuild that redo the deferred initialization
+of a whole region. Coordinates are the raw `PathFindRequest` floats with two decimals.
 
 **Reading it** (a few evening-peak lines after it goes live):
 - `busyPct` near 100 and `roundMsAvg` well above 50: cost-bound. Look at `rebuildPct`: at 30% or more a world-change batching gate is worth
@@ -5164,7 +5181,9 @@ never above the maximum). `rebuildPct = rb count × (rb average − nr average) 
 - `anomalies`, `otherTasks` and `waitDropped` should be 0; a non-zero `thrown` means native pathfinding threw (vanilla handles it as before).
 
 **Kill switch**: `-Dmdc.pathfindProbe=0|off`, restart required; when off, all four entry points only delegate: no clock reads, no counters, no
-log lines.
+log lines. To turn off only the slow-search samples use `-Dmdc.pathfindSlowTop=0|off` (1–10 is the entries per table, anything else or
+unparsable falls back to 3), restart required; when off it reads no request fields, writes no sample table and prints no `slow` lines, and the
+other fields are unchanged.
 
 **Deployment**: the manifest adds `zombie/pathfind/nativeCode/MdcPathfindProbe.class`, `MdcPathfindProbe$Hist.class`, `PathfindNativeThread.class`
 and `PathRequestTask.class` (+4 classes; `PatchInfo.class` is replaced). After it goes live, check for the first-run line and then one `beat`
@@ -5180,13 +5199,16 @@ evening-peak data; pfguard's own cost on this thread is estimated separately at 
   reinterpreted. After surgery the three methods are identical to vanilla (frames included) except the redirected calls, and the other methods of
   both classes are unchanged; the helper's `poll`/`update`/`addRequest` each call vanilla exactly once, and `findPath` once on each of its on/off
   paths.
-- `MdcPathfindProbeTest` (`build.ps1` [9zp/10], one JVM each for on and off, checking that argv matches the actual switch): runs the patched
-  `updateThread`, `findPath(PathFindRequest)` and `PathRequestTask.execute` from dist (the test JVM has no native library, so both native entry
-  points throw `UnsatisfiedLinkError`, which checks that vanilla exceptions propagate unchanged): chunk, square and vehicle tasks each run once
-  in the original order, `taskReturnQueue` receives the same tasks, requests land in the same vanilla priority queue (same objects, same order);
-  a stub `PathfindNative` overriding `findPath` checks the vanilla return value, identical arguments, exactly one vanilla call, and that the same
-  `RuntimeException` and `Error` objects propagate; on checks the requester split, multi-target calls, failures, the `rb`/`nr` split and the line's
-  fields; off counts nothing (vanilla control); finally it measures the probe cost per request (limit 20 µs, measured 71 ns).
+- `MdcPathfindProbeTest` (`build.ps1` [9zp/10], three JVMs for on, off, and on with `pathfindSlowTop=off`, checking that argv matches the actual
+  switch): runs the patched `updateThread`, `findPath(PathFindRequest)` and `PathRequestTask.execute` from dist (the test JVM has no native
+  library, so both native entry points throw `UnsatisfiedLinkError`, which checks that vanilla exceptions propagate unchanged): chunk, square and
+  vehicle tasks each run once in the original order, `taskReturnQueue` receives the same tasks, requests land in the same vanilla priority queue
+  (same objects, same order); a stub `PathfindNative` overriding `findPath` checks the vanilla return value, identical arguments, exactly one
+  vanilla call, and that the same `RuntimeException` and `Error` objects propagate; on checks the requester split, multi-target calls, failures,
+  the `rb`/`nr` split and the line's fields; the slow-search samples keep the top 3, split successes from failures, skip rebuild calls, record
+  the index and target of a multi-target request's 2nd target, evict the fastest entry once full, reset with the window, and every line parses
+  with a fixed regex; off and samples-off record nothing (vanilla control); finally it measures the probe cost per request (limit 20 µs;
+  71 ns on 2026-10-25, 75–76 ns with samples on and 75 ns off on 2026-12-09) and the samples' worst case (limit 2 µs).
 
 **Retirement**: turn it off or remove it once the data has been read and the batching gate has been decided (either way).
 

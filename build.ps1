@@ -797,11 +797,13 @@ Assert-Ok "IsoObjectUpdateGateTest（第二刀 observe，出貨預設只比對�
 java -Xverify:all "-Dmdc.isoObjectGate=on" "-Dmdc.isoObjectActiveList=1" -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.IsoObjectUpdateGateTest al-on
 Assert-Ok "IsoObjectUpdateGateTest（第二刀 on，只走子清單）"
 
-Write-Host "[9zp/10] 尋路執行緒觀測（W74）：真 updateThread／findPath／PathRequestTask.execute（native 換成原樣上拋的 UnsatisfiedLinkError），任務照原順序執行、請求進同一佇列、回傳值與參數同一物件、例外原樣上拋、off 零計數，並量每次 findPath 的探針成本..."
+Write-Host "[9zp/10] 尋路執行緒觀測（W74）：真 updateThread／findPath／PathRequestTask.execute（native 換成原樣上拋的 UnsatisfiedLinkError），任務照原順序執行、請求進同一佇列、回傳值與參數同一物件、例外原樣上拋、off 零計數、慢搜尋取樣前 N 名，並量每次 findPath 的探針成本..."
 java -Xverify:all -cp "$R\work\out;$R\dist\java;$TJ" zombie.pathfind.nativeCode.MdcPathfindProbeTest on
 Assert-Ok "MdcPathfindProbeTest（on，出貨組態）"
 java -Xverify:all "-Dmdc.pathfindProbe=off" -cp "$R\work\out;$R\dist\java;$TJ" zombie.pathfind.nativeCode.MdcPathfindProbeTest off
 Assert-Ok "MdcPathfindProbeTest（off，只委派零計數）"
+java -Xverify:all "-Dmdc.pathfindSlowTop=off" -cp "$R\work\out;$R\dist\java;$TJ" zombie.pathfind.nativeCode.MdcPathfindProbeTest on
+Assert-Ok "MdcPathfindProbeTest（on，慢搜尋取樣 off 零筆）"
 
 Write-Host "[9zq/10] 非主執行緒的每幀更新清單移除排回主執行緒（W75）：真 ProcessIsoObject／addToProcessIsoObject／addToProcessIsoObjectRemove（集合換成記錄執行緒的 HashSet），背景呼叫排隊、下一輪頭部生效、背景移除→加回被取消、主執行緒與 mainThread=null 照原版、原版負對照（背景執行緒直接讀寫 Set）、三個 mutant..."
 # on＝出貨組態；off＝純委派（原版負對照）；on＋W73 off 驗證與 isoObjectGate 無關。測試自驗 argv 與實際開關相符。
