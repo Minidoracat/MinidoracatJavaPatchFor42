@@ -1,6 +1,7 @@
 # Tests the built Windows one-line installer (install-windows.ps1) the way players run it: irm | iex, the scriptblock form with
-# arguments, a bad download, a script cut off halfway, and once for real with a child Windows PowerShell running the extracted
-# Manage-Patches.ps1. build-client.ps1 runs this under both powershell.exe and pwsh.exe.
+# arguments, a bad download, a script cut off halfway, and for real with a child Windows PowerShell running the extracted
+# Manage-Patches.ps1, once more with Windows PowerShell's folder missing from PATH. build-client.ps1 runs this under both
+# powershell.exe and pwsh.exe.
 # Invoke-WebRequest and powershell.exe are replaced by same-named functions (functions win over cmdlets and programs), so the
 # product script has no test hook. Variables in the fakes use $script: so they never read the bootstrap's own variables.
 param([Parameter(Mandatory)][string]$Boot, [Parameter(Mandatory)][string]$Zip, [Parameter(Mandatory)][string]$Jar, [Parameter(Mandatory)][string]$Work)
@@ -122,6 +123,16 @@ $global:PSNativeCommandUseErrorActionPreference = $true
 $out = Run { & ([scriptblock]::Create($text)) status -NonInteractive -GameDir (Join-Path $Work 'none') -Lang en }
 Check ($LASTEXITCODE -eq 3) "installer exit code survives PSNativeCommandUseErrorActionPreference ($LASTEXITCODE)"
 $global:PSNativeCommandUseErrorActionPreference = $false
+
+Write-Host '9) Windows PowerShell''s folder missing from PATH (issue #5): the real child still starts'
+Reset
+$path0 = $env:Path
+$env:Path = @($env:Path -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -notlike '*\WindowsPowerShell\v1.0' }) -join ';'
+try {
+    Check (-not (Get-Command powershell.exe -CommandType Application -ErrorAction SilentlyContinue)) 'powershell.exe no longer found on PATH'
+    $out = Run { & ([scriptblock]::Create($text)) status -NonInteractive -GameDir $game -Lang en }
+} finally { $env:Path = $path0 }
+Check ($LASTEXITCODE -eq 0 -and $out.Contains("This package offers: $version")) "status exit $LASTEXITCODE without that folder on PATH"
 Remove-Item -LiteralPath $Work -Recurse -Force
 
 if ($script:Fails -gt 0) { Write-Host "bootstrap-test: $script:Fails failed" -ForegroundColor Red; exit 1 }

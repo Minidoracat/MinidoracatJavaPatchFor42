@@ -49,7 +49,11 @@
         # like Install-Patches.bat: the installer itself needs Get-FileHash. The console code page is left alone on purpose:
         # Windows PowerShell 5.1 started on a UTF-8 console reports en-US as the UI language.
         $env:PSModulePath = $null
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dir 'pkg\Manage-Patches.ps1') @a
+        # some PCs lack Windows PowerShell's folder in PATH (issue #5): then use the full path in the system folder. The name
+        # stays first so bootstrap-test.ps1 can still replace powershell.exe with a same-named function.
+        $ps = 'powershell.exe'
+        if (-not (Get-Command $ps -CommandType Application -ErrorAction SilentlyContinue)) { $ps = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe' }
+        & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dir 'pkg\Manage-Patches.ps1') @a
         $code = $LASTEXITCODE
     } catch {
         Write-Host ''
