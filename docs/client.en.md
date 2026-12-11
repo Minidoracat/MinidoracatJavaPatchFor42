@@ -101,6 +101,27 @@ next start, so start the game once more to the main menu and close it). Also, fr
 same package as an official class makes Java throw `SecurityException` by itself (the installer warns about these),
 so such mods built for 42.21 need an update from their authors.
 
+**Chad Optimizer cannot be used with this package, not even the compatible version.** Chad Optimizer (Workshop
+3850632691) is a Java agent too (launch option `-javaagent:chadboot/ChadBoot.jar`). It changes the same game classes
+this package patches first, and this package skips a class that was already changed, whichever loads first. Tested on
+2026-12-09 at the Java class-loading level with this package 0.3.11 and that day's Chad Optimizer: the compatible
+version gets 5 of its 8 classes (`Core`, `BaseVehicle` and `InventoryItem` are not patched), which leaves only the
+fixes for the driver pulled back to an old position, car doors that will not open after walking away with the engine
+running, and the shared map marker speed-up; the standard version gets 10 of its 23 classes. The main menu then does
+not show this package's status box (not even `CHECK FAILED`); only the console shows `[mdc-agent] NOT APPLIED`. In
+0.3.12 and later, the installer stops with code 7 and changes nothing when the launch settings have its
+launch option; when only `chadboot/ChadBoot.jar` is left and the launch settings do not have the option (for example
+after a Steam update put the original launch settings back), it warns and installs; the status check warns too.
+Installers up to 0.3.11 do not check. Pick one: to use this package, first remove Chad Optimizer its own way
+(Uninstall in the in-game Chad Optimizer menu; its removal command, `install.ps1 -Uninstall` on Windows or
+`install.sh --uninstall` on Linux, in `steamapps/workshop/content/108600/3850632691/mods/ChadOptimizer/payload/` of
+your Steam library; or unsubscribe and start the game once to the main menu), then run this installer; to use Chad
+Optimizer, do not install this package. Do not delete the `chadboot` folder by hand: while the launch settings still
+point to it, the game does not start; if it already does not start, use Steam's Verify integrity of game files to put
+the original launch settings back, then run this installer. The installer cannot see these cases: the start where
+ZombieBuddy loads it before it is written into the launch settings (ZombieBuddy may also put it back at the next
+start), and its option placed in Steam's launch options.
+
 **Windows Smart App Control.** The patches load through a small DLL (`mdc-agent-loader.dll`) that is not code-signed. On a PC where Windows 11 Smart App Control is enforcing, Windows blocks it and the game does not start at all (seen with 0.3.1 on one such PC). From 0.3.2 the installer checks this and stops with code 11 without changing anything; in evaluation mode it installs and warns. If the game stopped starting after Smart App Control switched to enforcing, remove everything by pasting the command again and choosing `3`, or with `Uninstall-Patches.bat`. We do not ask you to change that Windows setting.
 
 **macOS.** Quit the game, open Terminal (Applications ▸ Utilities), paste this line and press Return:

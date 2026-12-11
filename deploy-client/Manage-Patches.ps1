@@ -65,7 +65,7 @@ $EXIT_GAMEDIR = 3   # 找不到／不合法的遊戲目錄
 $EXIT_RUNNING = 4   # 遊戲或其 JVM 使用中（含行程檢查失敗＝fail-closed）
 $EXIT_JAR = 5       # 遊戲版本（projectzomboid.jar SHA256）不符
 $EXIT_PACKAGE = 6   # 安裝包本身有問題（manifest／payload 缺檔或指紋不符）
-$EXIT_CONFLICT = 7  # 外來 loose 檔衝突／無法辨識的舊版 patch／路徑不安全／啟動設定讀不到或格式不符
+$EXIT_CONFLICT = 7  # 外來 loose 檔衝突／無法辨識的舊版 patch／路徑不安全／啟動設定讀不到或格式不符／啟動設定有 Chad Optimizer
 $EXIT_TAMPERED = 8  # 自家已安裝檔案被變造，拒絕刪除
 $EXIT_ROLLEDBACK = 9      # 交易失敗，已回復到動作前狀態
 $EXIT_ROLLBACKFAILED = 10 # 交易失敗且回復也失敗，需要人工處理
@@ -740,6 +740,26 @@ function Get-PzoptOverlaps([string]$gameRoot, $patched) {
         if ($patched.ContainsKey($cls.Split('$')[0])) { $found += "pzopt/overrides/$cls.class" }
     }
     return @($found | Sort-Object)
+}
+
+# Chad Optimizer（Workshop 3850632691）是 Java agent，啟動參數 -javaagent:chadboot/ChadBoot.jar（三個平台同一條）。它有大量
+# retransformation incapable 的 transformer，先改掉本包要修補的 class，本包看到就不套（NOT APPLIED），誰排前面都一樣：
+# 相容版 8 個 class 只套上 5 個；沒套上的含 Core，所以主選單狀態框整個不出現。啟動設定有它的參數＝active（下次啟動一定載入，擋）；
+# 只剩 chadboot/ChadBoot.jar＝files（現在不載入：Steam 換回原版 json、或它沒移除乾淨，警告後照裝，不叫玩家刪資料夾）。
+$CHAD_ARG = '^-javaagent:(.*[/\\"])?chadboot\.jar'
+function Get-ChadState([string]$gameRoot, $launcher) {
+    $arg = @($launcher.OtherAgents | Where-Object { $_ -match $CHAD_ARG })
+    if ($arg.Count -gt 0) { return @{ Level = 'active'; Arg = $arg[0] } }
+    if (Test-Path -LiteralPath (Join-Path $gameRoot 'chadboot\ChadBoot.jar') -PathType Leaf) { return @{ Level = 'files' } }
+    return $null
+}
+function Get-ChadText($chad, [switch]$Install) {
+    if ($chad.Level -eq 'files') {
+        return L '遊戲資料夾裡還有 Chad Optimizer 的檔案（chadboot/ChadBoot.jar），但啟動設定裡沒有它的啟動參數，所以它現在不會載入（常見原因：Steam 更新或驗證遊戲檔案把啟動設定換回原版，或它移除後檔案沒清乾淨）。它和本包不能一起用，相容版也一樣：之後若重新啟用它（重跑它的安裝，或經 ZombieBuddy 裝回去），本包多數修補就不會生效。只打算用其中一個再繼續。' 'The game folder still has Chad Optimizer''s files (chadboot/ChadBoot.jar), but the launch settings do not have its launch option, so it does not load now (usually because a Steam update or file verification put the original launch settings back, or its files were left after it was removed). It and this package cannot be used together, not even the compatible version: if you turn it on again (by running its installer again, or through ZombieBuddy), most of this package''s fixes stop taking effect. Continue only if you plan to use just one of them.'
+    }
+    $t = L "偵測到 Chad Optimizer（啟動設定裡有 $($chad.Arg)）。它和本包不能一起用，相容版也一樣：它會先改掉本包要修補的遊戲 class，本包看到 class 已被改過就不套用，誰排前面都一樣。結果是多數修補不生效（例如開車瞬移、車掉到地板下、搬屍體），主選單也不會出現本包的狀態框，看不出來沒生效（console 會有 [mdc-agent] NOT APPLIED）。請二選一：要用本包，先用 Chad Optimizer 自己的方式移除它（遊戲內 Chad Optimizer 選單裡的移除（UNINSTALL），或取消訂閱後開一次遊戲到主選單再關閉），再執行本安裝器；要用 Chad Optimizer 就不要裝本包，已經裝了的話，$(Get-RemoveAllHint)。不要手動刪 chadboot 資料夾：啟動設定還指著它時，遊戲會開不起來；已經開不起來時，用 Steam 的「驗證遊戲檔案的完整性」把啟動設定換回原版，再執行本安裝器。" "Chad Optimizer was found (the launch settings have $($chad.Arg)). It and this package cannot be used together, not even the compatible version: it changes the game classes this package patches first, and this package skips a class that was already changed, whichever loads first. Most fixes then do not take effect (for example vehicle teleports, vehicles under the floor, carrying corpses), and the main menu does not show this package's status box, so you cannot tell (the console shows [mdc-agent] NOT APPLIED). Pick one: to use this package, first remove Chad Optimizer its own way (Uninstall in the in-game Chad Optimizer menu, or unsubscribe and start the game once to the main menu, then close it), then run this installer again; to use Chad Optimizer, do not install this package, and if it is already installed, $(Get-RemoveAllHint). Do not delete the chadboot folder by hand: while the launch settings still point to it, the game does not start; if it already does not start, use Steam's Verify integrity of game files to put the original launch settings back, then run this installer again."
+    if ($Install) { $t += L '這次沒有安裝，也沒有變更任何檔案。' ' This time nothing was installed and no file was changed.' }
+    return $t
 }
 
 # ---------------------------------------------------------------- 安裝包
@@ -1611,6 +1631,8 @@ function Invoke-Install {
         $launcher = Read-Launcher $GameRoot
         if ($launcher.Problem) { Fail $EXIT_CONFLICT $launcher.Problem }
         Assert-NoOursElsewhere $launcher
+        $chad = Get-ChadState $GameRoot $launcher
+        if ($chad -and $chad.Level -eq 'active') { Fail $EXIT_CONFLICT (Get-ChadText $chad -Install) }
 
         $jarPath = Join-Path $GameRoot 'projectzomboid.jar'
         if (-not (Test-Path -LiteralPath $jarPath -PathType Leaf)) {
@@ -1675,6 +1697,7 @@ function Invoke-Install {
         foreach ($r in $plan.Repairs) { Write-Warn2 (L "自家檔案 $r 內容與紀錄不符，將重新寫入修復。" "Installed file $r does not match the record; it will be rewritten to repair it.") }
         Write-ForeignLooseWarning $plan.Warnings
         Write-OtherAgentsNote $launcher.OtherAgents
+        if ($chad) { Write-Warn2 (Get-ChadText $chad) }
 
         if ($plan.Conflicts.Count -gt 0) {
             Write-Head (L '偵測到衝突，已中止（沒有任何檔案被更動）' 'Conflict found; stopped (no files were changed)')
@@ -2063,6 +2086,8 @@ function Invoke-Status {
             $c = $_ -replace '\.class$', ''; $s = $c.LastIndexOf('/')
             -not $loose.ContainsKey($_) -and $s -gt 0 -and $jarPackages.ContainsKey($c.Substring(0, $s)) })
     Write-OtherAgentsNote $launcher.OtherAgents
+    $chad = Get-ChadState $GameRoot $launcher
+    if ($chad) { Write-Warn2 (Get-ChadText $chad) }
 
     if ($Manifest) {
         # 0.2.x 的舊版安裝不是這個包裝的，清單裡不標成已安裝
@@ -2204,6 +2229,11 @@ function Read-Choice([string]$prompt, [string[]]$valid, [string]$default = '') {
 }
 
 function Select-InstallModules($Manifest, [string]$PackageDir, [string]$GameRoot) {
+    # 啟動設定有 Chad Optimizer 時先擋，不讓玩家答完兩題才被拒（權威檢查在 Invoke-Install 的鎖內；這裡讀不到就交給它）
+    $l = $null
+    try { $l = Read-Launcher $GameRoot } catch { $script:FailCode = $null }
+    $chad = if ($l) { Get-ChadState $GameRoot $l }
+    if ($chad -and $chad.Level -eq 'active') { Fail $EXIT_CONFLICT (Get-ChadText $chad -Install) }
     $ids = @((ConvertTo-Array (Get-Prop $Manifest 'modules')) | ForEach-Object { Get-Prop $_ 'id' })
     $hasProfiler = $ids -contains 'profiler'
     $variants = @($ids | Where-Object { $_ -like 'client-fixes-*' })

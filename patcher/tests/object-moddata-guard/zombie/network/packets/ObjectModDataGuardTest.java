@@ -616,10 +616,15 @@ public final class ObjectModDataGuardTest {
         c0 = counts();
         l0 = eventRows(log).size();
         ProbeObjectModDataPacket c1EmptyPkt = new ProbeObjectModDataPacket();
+        long[][] sC1 = packetStats();
         parseObjectModData(c1EmptyPkt, MovingObject.OBJECT_TYPE_PLAYER, (short) 11, 0, 0, (byte) 0, false, null, userConn, 0, null);
         c1EmptyPkt.processServer(PacketTypes.PacketType.ObjectModData, userConn);
         checkEquals("C1 空表別人的玩家不應轉發", 0, c1EmptyPkt.relayCount);
         assertCountDelta("C1 空表計數", c0, counts(), 0, 0, 0, 1, 0, 0, 0);
+        long[][] sC1b = packetStats();
+        checkEquals("C1 補判的 ObjectModData 計數 seen/judged/exempt/reported 增量",
+                "1,1,0,1", (sC1b[0][1] - sC1[0][1]) + "," + (sC1b[1][1] - sC1[1][1]) + "," + (sC1b[2][1] - sC1[2][1]) + ","
+                        + (sC1b[3][1] - sC1[3][1]));
         List<String> rowsC1Empty = newEventRows(log, l0);
         checkEquals("C1 空表 log 行數", 1, rowsC1Empty.size());
         check("C1 空表 log 欄位不足: " + rowsC1Empty.get(0),
@@ -773,6 +778,7 @@ public final class ObjectModDataGuardTest {
         resetLogWindows();
         l0 = eventRows(log).size();
         long sup0 = counts()[5];
+        long rep0 = MdcObjectModDataGuard.packetStatsForTest()[3][1];
         for (int i = 0; i < 25; i++) {
             setObjectTable(obj13, table("builderUid", "U1", "note", "a"));
             sendObjectModData(MovingObject.OBJECT_TYPE_ISO_OBJECT, (short) 0, 107, 100, (byte) 0, true,
@@ -780,6 +786,8 @@ public final class ObjectModDataGuardTest {
         }
         checkEquals("B1 輪1 set log 行數", 20, newEventRows(log, l0).size());
         checkEquals("B1 輪1 set suppressed 增量", 5L, counts()[5] - sup0);
+        checkEquals("B1 輪1 ObjectModData reported 增量（被額度吃掉的也算）", 25L,
+                MdcObjectModDataGuard.packetStatsForTest()[3][1] - rep0);
 
         l0 = eventRows(log).size();
         sup0 = counts()[5];
@@ -832,6 +840,8 @@ public final class ObjectModDataGuardTest {
                 table("builderUid", "HACK", "note", "b"), userConn, 0);
         checkEquals("B1 輪3 之後 1 包 set 仍有 1 行", 1, newEventRows(log, l0).size());
         checkEquals("B1 輪3 之後 1 包 set suppressed 增量", 0L, counts()[5] - sup0);
+
+        runPacketStats(log, "enforce");
     }
 
     @SuppressWarnings("unchecked")
@@ -899,6 +909,58 @@ public final class ObjectModDataGuardTest {
                 queuedEvents.remove(queuedEvents.size() - 1);
             }
         }
+    }
+
+    /**
+     * 依封包種類計數：一般、管理員（豁免）、改保留鍵、目標不存在各一包，比四個計數的差值；之後倒轉摘要時鐘，
+     * 下一包到達恰印一行 {@code stats}，數字等於那一包之前的存取器與 {@code countsForTest}。
+     */
+    private static void runPacketStats(ByteArrayOutputStream log, String mode) throws Exception {
+        resetLogWindows();
+        long[][] s0 = packetStats();
+        // 一般（格子封包只改一般鍵）：judged、不記
+        square(300, 300, 0, table("builderUid", "U1", "note", "a"));
+        sendReceiveModData(300, 300, (byte) 0, table("builderUid", "U1", "note", "b"), userConn);
+        // 管理員（物件封包改保留鍵）：豁免
+        worldObject(square(301, 300, 0, table()), table("builderUid", "U1", "note", "a"));
+        sendObjectModData(MovingObject.OBJECT_TYPE_ISO_OBJECT, (short) 0, 301, 300, (byte) 0, true,
+                table("builderUid", "HACK", "note", "b"), adminConn, 0);
+        // 改保留鍵（容器封包）：要記一行
+        IsoObject parent = worldObject(square(302, 300, 0, table()), table("builderUid", "U1", "note", "a"));
+        ItemContainer container = alloc(ItemContainer.class);
+        container.parent = parent;
+        parent.container = container;
+        sendReceiveContainerModData(302, 300, (byte) 0, (short) 0, (short) 0, table("builderUid", "HACK", "note", "b"), userConn);
+        // 目標不存在（格子沒登錄）：原版不寫表，只算 seen
+        sendReceiveModData(303, 300, (byte) 0, table("note", "x"), userConn);
+        long[][] s1 = packetStats();
+        long[][] want = {{2, 1, 1, 0}, {1, 1, 1, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
+        String[] names = {"seen", "judged", "exempt", "reported"};
+        for (int i = 0; i < 4; i++) {
+            for (int k = 0; k < 4; k++) {
+                checkEquals(mode + " W113 計數 " + names[i] + "[" + k + "] 增量", want[i][k], s1[i][k] - s0[i][k]);
+            }
+        }
+
+        checkEquals(mode + " 倒轉時鐘前沒有 stats 行", 0, statsRows(log).size());
+        rewindStats();
+        long[] c = counts();
+        StringBuilder line = new StringBuilder(TAG).append(" stats mode=").append(mode);
+        String[] kinds = {"ReceiveModData", "ObjectModData", "ContainerModData", "other"};
+        for (int k = 0; k < 4; k++) {
+            if (k == 3 && s1[0][3] + s1[1][3] + s1[2][3] + s1[3][3] == 0) {
+                continue;
+            }
+            line.append(k == 0 ? " " : "; ").append(kinds[k]).append(" seen=").append(s1[0][k]).append(" judged=").append(s1[1][k])
+                    .append(" exempt=").append(s1[2][k]).append(" reported=").append(s1[3][k]);
+        }
+        line.append("; add=").append(c[0]).append(" set=").append(c[1]).append(" del=").append(c[2]).append(" foreign=").append(c[3])
+                .append(" suppressed=").append(c[5]).append(" anomalies=").append(c[6]).append('.');
+        sendReceiveModData(300, 300, (byte) 0, table("builderUid", "U1", "note", "c"), userConn);
+        sendReceiveModData(300, 300, (byte) 0, table("builderUid", "U1", "note", "d"), userConn);
+        List<String> stats = statsRows(log);
+        checkEquals(mode + " 倒轉時鐘後恰一行 stats（連送兩包）", 1, stats.size());
+        check(mode + " stats 行與存取器相符\n  期望 " + line + "\n  實際 " + stats.get(0), stats.get(0).endsWith(line.toString()));
     }
 
     // ---- observe ----
@@ -1002,6 +1064,8 @@ public final class ObjectModDataGuardTest {
         checkEquals("observe C7 null 表 log 行數", 1, obsNullRows.size());
         check("observe C7 null 表 log 欄位不足: " + obsNullRows.get(0),
                 obsNullRows.get(0).contains("foreign") && obsNullRows.get(0).contains("action=logged"));
+
+        runPacketStats(log, "observe");
     }
 
     // ---- off ----
@@ -1025,8 +1089,18 @@ public final class ObjectModDataGuardTest {
         // C7 off：轉發對照
         runC7CommonRelays("off");
 
-        checkEquals("off 零 log", 0, allRows(log).size());
+        // 摘要時鐘到期也不印、不計：off 的 begin 什麼都不做
+        rewindStats();
+        square(170, 170, 0, table("note", "a"));
+        sendReceiveModData(170, 170, (byte) 0, table("note", "b"), userConn);
+
+        checkEquals("off 零 log（含 stats 行）", 0, allRows(log).size());
         assertCountDelta("off 全 0 計數", new long[7], counts(), 0, 0, 0, 0, 0, 0, 0);
+        for (long[] byKind : packetStats()) {
+            for (long n : byKind) {
+                checkEquals("off 依種類計數全 0", 0L, n);
+            }
+        }
     }
 
     // ---- vanilla ----
@@ -1170,6 +1244,22 @@ public final class ObjectModDataGuardTest {
         checkEquals("logthrow builderUid 仍守住", "U1", obj.getModData().rawget("builderUid"));
         checkEquals("logthrow note 照封包", "b", obj.getModData().rawget("note"));
         checkEquals("logthrow anomalies", 2L, counts()[6]);
+
+        // 摘要行記錄失敗：不外拋、只計 anomalies +1、封包照常處理（放在上一條之後，免得改到它）
+        rewindStats();
+        IsoGridSquare sqStats = square(161, 160, 0, table("note", "a"));
+        long a0 = counts()[6];
+        thrown = null;
+        try {
+            sendReceiveModData(161, 160, (byte) 0, table("note", "b"), userConn);
+        } catch (Throwable t) {
+            thrown = t;
+        }
+        check("logthrow stats 記錄失敗不得外拋 (實際=" + thrown + ")", thrown == null);
+        checkEquals("logthrow stats 記錄失敗 anomalies +1", a0 + 1, counts()[6]);
+        checkEquals("logthrow stats 後封包照常套用", "b", sqStats.getModData().rawget("note"));
+        sendReceiveModData(161, 160, (byte) 0, table("note", "c"), userConn);
+        checkEquals("logthrow stats 失敗後時鐘已推進：下一包不再重試摘要、anomalies 不再增加", a0 + 1, counts()[6]);
 
         oom = true;
         Throwable err = null;
@@ -1666,6 +1756,24 @@ public final class ObjectModDataGuardTest {
         m.invoke(null);
     }
 
+    private static long[][] packetStats() throws Exception {
+        Method m = Class.forName(GUARD).getDeclaredMethod("packetStatsForTest");
+        m.setAccessible(true);
+        return (long[][]) m.invoke(null);
+    }
+
+    private static void rewindStats() throws Exception {
+        Method m = Class.forName(GUARD).getDeclaredMethod("rewindStatsClockForTest");
+        m.setAccessible(true);
+        m.invoke(null);
+    }
+
+    private static List<String> statsRows(ByteArrayOutputStream log) {
+        List<String> out = allRows(log);
+        out.removeIf(x -> !x.contains(TAG + " stats "));
+        return out;
+    }
+
     private static ByteArrayOutputStream captureLog() {
         ByteArrayOutputStream buf = new ByteArrayOutputStream();
         DebugType.General.setLogSeverity(LogSeverity.All);
@@ -1685,7 +1793,7 @@ public final class ObjectModDataGuardTest {
 
     private static List<String> eventRows(ByteArrayOutputStream log) {
         List<String> out = allRows(log);
-        out.removeIf(x -> x.contains(" 首次生效 "));
+        out.removeIf(x -> x.contains(" 首次生效 ") || x.contains(TAG + " stats "));
         return out;
     }
 

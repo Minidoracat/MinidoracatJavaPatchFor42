@@ -4153,6 +4153,7 @@ public final class SmokeCheck {
         failed += checkWorldMapVisibilityIndex(jar, distJava);
         failed += checkMapFolderGuard(jar, distJava);
         failed += checkPveDeathLog(jar, distJava);
+        failed += checkFallDirtSync(jar, distJava);
         failed += checkVehicleUpdateCuts(jar, distJava);
         failed += checkAnimalCuts(jar, distJava);
         failed += checkTeleportWatch(jar, distJava);
@@ -11225,13 +11226,14 @@ public final class SmokeCheck {
         String from = "INVOKEVIRTUAL " + gc + ".getAttackedBy " + getDesc;
         String to = "INVOKESTATIC " + helper + ".getAttackedBy (L" + gc + ";)L" + gc + ";";
         String vDeathText = methodText(vDeath);
-        Set<String> patchedHere = Set.of("DoDeath" + deathDesc, "setForwardDirectionFromIsoDirection()V", "updateEmitter()V");
+        Set<String> patchedHere = Set.of("DoDeath" + deathDesc, "setForwardDirectionFromIsoDirection()V", "updateEmitter()V",
+                "fallenOnKnees(Z)V");
         ClassNode pGc = classNode(distJava, gc);
         boolean othersSame = classNodeFromJar(jar, gc).methods.stream()
                 .filter(m -> !patchedHere.contains(m.name + m.desc)).allMatch(m -> pGc.methods.stream()
                         .filter(p -> p.name.equals(m.name) && p.desc.equals(m.desc)).findFirst()
                         .map(p -> methodText(p).equals(methodText(m))).orElse(false));
-        failed += check("W88 手術後：DoDeath 兩個 getAttackedBy 同形改道 PveDeathLog，其餘指令與 frames 不變；IsoGameCharacter 除 W7／W34／W88 三個方法外不變",
+        failed += check("W88 手術後：DoDeath 兩個 getAttackedBy 同形改道 PveDeathLog，其餘指令與 frames 不變；IsoGameCharacter 除 W7／W34／W88／W122 四個方法外不變",
                 vDeathText.split(java.util.regex.Pattern.quote(from), -1).length == 3
                 && methodText(pDeath).equals(vDeathText.replace(from, to)) && othersSame);
         MethodNode h = method(distJava, helper, "getAttackedBy", "(L" + gc + ";)L" + gc + ";");
@@ -11256,6 +11258,161 @@ public final class SmokeCheck {
                 && countCalls(h, player, "isAnimal") == 1
                 && nullReturns == 1 && onlyLogInTry);
         return failed;
+    }
+
+    /**
+     * W122：helper 依賴的原版本體。fallenOnKnees 的髒污迴圈在 getPerkLevel 之前、沒中破洞就 return；addDirt 只改伺服器那份；
+     * IsoPlayer.syncVisuals 在伺服器整組送出（GameServer.syncVisuals 的 SyncClothing＋SyncVisuals、syncHumanVisual 的 HumanVisual，
+     * 兩者自己擋 onlineId == -1、用 sendToRelative）。42.22.2 原版以 SKIP_DEBUG 讀入的 methodText SHA-256。
+     */
+    static final String[][] FALL_DIRT_LOCKED = {
+            {"zombie/characters/IsoGameCharacter", "fallenOnKnees", "(Z)V",
+                    "077a92922f8a24a096b0f869c419bd2615a645e525b39fcea67ad0ab27711c1b"},
+            {"zombie/characters/IsoGameCharacter", "addDirt", "(Lzombie/characterTextures/BloodBodyPartType;Ljava/lang/Integer;Z)V",
+                    "1fc4f0a57745d25bc70752b1bff259db4e46db31d2f97ab05f32df071f1d067d"},
+            {"zombie/characters/IsoPlayer", "syncVisuals", "()V", "f251f256413e8331abae30c196369a807893d83cc917599ba874e8936de4e752"},
+            {"zombie/network/GameServer", "syncVisuals", "(Lzombie/characters/IsoPlayer;)V",
+                    "99a3c33cb3be6f98873f35d0621bf8c9c0df584e2cfa80a76e796c7c5d9665c0"},
+            {"zombie/network/GameServer", "syncHumanVisual", "(Lzombie/characters/IsoPlayer;)V",
+                    "bb68a3c2e045df2df55d607a5a1266ee4810fd445931981496b5d29ebc8b789f"},
+    };
+
+    /**
+     * W122 跌倒後把髒污送給本人與附近玩家（docs/patches.md 2ee）：存在理由（原版髒污迴圈之後、getPerkLevel 接 NextBool 沒中就
+     * return，只有破洞分支 syncVisuals；任一項變紅＝官方可能已修，先重估撤刀，不改斷言）、原版本體 SHA 鎖（含負對照）、同形手術、
+     * helper 契約（含日誌 handler 型別鎖負對照）。
+     */
+    static int checkFallDirtSync(Path jar, Path distJava) throws Exception {
+        int failed = 0;
+        String gc = "zombie/characters/IsoGameCharacter";
+        String player = "zombie/characters/IsoPlayer";
+        String helper = "zombie/mdc/FallDirtSync";
+        String perkDesc = "(Lzombie/characters/skills/PerkFactory$Perk;)I";
+        String dirtDesc = "(Lzombie/characterTextures/BloodBodyPartType;Ljava/lang/Integer;Z)V";
+        MethodNode vFall = methodFromJar(jar, gc, "fallenOnKnees", "(Z)V");
+        int dirtAt = -1;
+        int perkAt = -1;
+        int syncAt = -1;
+        boolean tailOk = false;
+        for (AbstractInsnNode in : vFall.instructions) {
+            int at = vFall.instructions.indexOf(in);
+            if (isCall(in, Opcodes.INVOKEVIRTUAL, gc, "addDirt", dirtDesc)) {
+                dirtAt = at;
+            } else if (isCall(in, Opcodes.INVOKEVIRTUAL, player, "syncVisuals", "()V")) {
+                syncAt = at;
+            } else if (isCall(in, Opcodes.INVOKEVIRTUAL, gc, "getPerkLevel", perkDesc)) {
+                perkAt = at;
+                AbstractInsnNode add = nextReal(in);
+                AbstractInsnNode roll = add == null ? null : nextReal(add);
+                AbstractInsnNode jump = roll == null ? null : nextReal(roll);
+                AbstractInsnNode ret = jump == null ? null : nextReal(jump);
+                tailOk = add != null && add.getOpcode() == Opcodes.IADD
+                        && roll != null && isCall(roll, Opcodes.INVOKESTATIC, "zombie/core/random/Rand", "NextBool", "(I)Z")
+                        && jump != null && jump.getOpcode() == Opcodes.IFNE && ret != null && ret.getOpcode() == Opcodes.RETURN;
+            }
+        }
+        failed += check("W122 存在理由：原版 fallenOnKnees(Z)V 的 addDirt、getPerkLevel、IsoPlayer.syncVisuals 各恰 1 個、依序出現；"
+                        + "getPerkLevel 之後依序 IADD → Rand.NextBool(I)Z → IFNE → RETURN（沒中破洞就不同步）；Rand.NextBool(I)Z 恰 4 個",
+                countExactCalls(vFall, Opcodes.INVOKEVIRTUAL, gc, "addDirt", dirtDesc) == 1
+                && countExactCalls(vFall, Opcodes.INVOKEVIRTUAL, gc, "getPerkLevel", perkDesc) == 1
+                && countExactCalls(vFall, Opcodes.INVOKEVIRTUAL, player, "syncVisuals", "()V") == 1
+                && countExactCalls(vFall, Opcodes.INVOKESTATIC, "zombie/core/random/Rand", "NextBool", "(I)Z") == 4
+                && dirtAt >= 0 && dirtAt < perkAt && perkAt < syncAt && tailOk);
+        failed += shaLocks(jar, "W122", FALL_DIRT_LOCKED);
+        String fallFrom = "INVOKEVIRTUAL " + gc + ".getPerkLevel " + perkDesc;
+        String fallTo = "INVOKESTATIC " + helper + ".getPerkLevel (L" + gc + ";Lzombie/characters/skills/PerkFactory$Perk;)I";
+        String rollFrom = "INVOKESTATIC zombie/core/random/Rand.NextBool (I)Z";
+        String rollTo = "INVOKESTATIC " + helper + ".nextBool (I)Z";
+        String vFallText = methodText(vFall);
+        failed += check("W122 手術後：fallenOnKnees 唯一的 getPerkLevel 與 4 個 Rand.NextBool 同形改道 FallDirtSync，其餘指令與 frames 不變",
+                vFallText.split(java.util.regex.Pattern.quote(fallFrom), -1).length == 2
+                && vFallText.split(java.util.regex.Pattern.quote(rollFrom), -1).length == 5
+                && methodText(method(distJava, gc, "fallenOnKnees", "(Z)V"))
+                        .equals(vFallText.replace(fallFrom, fallTo).replace(rollFrom, rollTo)));
+        ClassNode fds = classNode(distJava, helper);
+        String fdsBad = logHandlerViolations(fds);
+        MethodNode fdsGet = declaredMethod(fds, "getPerkLevel", "(L" + gc + ";Lzombie/characters/skills/PerkFactory$Perk;)I");
+        MethodNode fdsArm = declaredMethod(fds, "arm", "(L" + gc + ";)V");
+        MethodNode fdsRoll = declaredMethod(fds, "nextBool", "(I)Z");
+        MethodNode fdsTake = declaredMethod(fds, "take", "()L" + player + ";");
+        MethodNode fdsAfter = declaredMethod(fds, "afterRoll", "(L" + player + ";Z)Z");
+        MethodNode fdsReq = declaredMethod(fds, "request", "(L" + player + ";)V");
+        String armText = fdsArm == null ? "" : methodText(fdsArm);
+        failed += check("W122 helper 契約：catch 只有 RuntimeException／LinkageError、每個 DebugLog.log 都在含這兩種的 try 內；"
+                        + "getPerkLevel 沒有 try、恰 1 個回傳與 1 次原版 getPerkLevel（例外照原樣外拋）；"
+                        + "nextBool 恰為 take → ILOAD 0 → Rand.NextBool(I)Z → afterRoll → IRETURN（先清記號再取亂數、亂數原樣交回）；"
+                        + "arm 排除 IsoAnimal 與 onlineId、不呼叫 syncVisuals；take 不同步；afterRoll 只經 request 同步；"
+                        + "request 恰 1 次 IsoPlayer.syncVisuals 且在 try 內" + fdsBad,
+                fdsBad.isEmpty() && fdsGet != null && fdsGet.tryCatchBlocks.isEmpty() && countOpcode(fdsGet, Opcodes.IRETURN) == 1
+                && countExactCalls(fdsGet, Opcodes.INVOKEVIRTUAL, gc, "getPerkLevel", perkDesc) == 1
+                && countCalls(fdsGet, helper, "getPerkLevel") == 0
+                && fallRollFlow(fdsRoll, helper, player)
+                && fdsArm != null && armText.contains("INSTANCEOF zombie/characters/animals/IsoAnimal")
+                && armText.contains("GETFIELD " + player + ".onlineId")
+                && countExactCalls(fdsArm, Opcodes.INVOKEVIRTUAL, player, "syncVisuals", "()V") == 0
+                && fdsTake != null && countCalls(fdsTake, helper, "request") == 0
+                && countExactCalls(fdsTake, Opcodes.INVOKEVIRTUAL, player, "syncVisuals", "()V") == 0
+                && fdsAfter != null && countExactCalls(fdsAfter, Opcodes.INVOKEVIRTUAL, player, "syncVisuals", "()V") == 0
+                && countCalls(fdsAfter, helper, "request") == 1
+                && fdsReq != null && countExactCalls(fdsReq, Opcodes.INVOKEVIRTUAL, player, "syncVisuals", "()V") == 1
+                && callsInTry(fdsReq, Opcodes.INVOKEVIRTUAL, player, "syncVisuals", "()V") == 1);
+        MethodNode flipped = declaredMethod(classNode(distJava, helper), "nextBool", "(I)Z");
+        MethodNode swapped = declaredMethod(classNode(distJava, helper), "nextBool", "(I)Z");
+        boolean rollMutable = fallRollFlow(flipped, helper, player) && fallRollFlow(swapped, helper, player);
+        if (rollMutable) {
+            AbstractInsnNode ret = flipped.instructions.getLast();
+            while (ret.getOpcode() != Opcodes.IRETURN) {
+                ret = ret.getPrevious();
+            }
+            flipped.instructions.insertBefore(ret, new InsnNode(Opcodes.ICONST_1));
+            flipped.instructions.insertBefore(ret, new InsnNode(Opcodes.IXOR));
+            AbstractInsnNode take = swapped.instructions.getFirst();
+            while (take.getOpcode() != Opcodes.INVOKESTATIC) {
+                take = take.getNext();
+            }
+            AbstractInsnNode roll = take.getNext();
+            while (!isCall(roll, Opcodes.INVOKESTATIC, "zombie/core/random/Rand", "NextBool", "(I)Z")) {
+                roll = roll.getNext();
+            }
+            // 可執行的改寫：先取亂數再 take，SWAP 把兩個參數排回 afterRoll(玩家, 結果) 的順序
+            swapped.instructions.remove(take);
+            swapped.instructions.insert(roll, take);
+            swapped.instructions.insert(take, new InsnNode(Opcodes.SWAP));
+        }
+        failed += check("W122 nextBool 資料流負對照：回傳值翻轉、take 改在亂數之後（SWAP 補參數順序）都會紅",
+                rollMutable && !fallRollFlow(flipped, helper, player) && !fallRollFlow(swapped, helper, player));
+        ClassNode fdsWide = classNode(distJava, helper);
+        ClassNode fdsBare = classNode(distJava, helper);
+        MethodNode wideLog = declaredMethod(fdsWide, "log", "(Ljava/lang/String;)V");
+        MethodNode bareAnnounce = declaredMethod(fdsBare, "announce", "()V");
+        boolean fdsMutable = wideLog != null && !wideLog.tryCatchBlocks.isEmpty()
+                && bareAnnounce != null && !bareAnnounce.tryCatchBlocks.isEmpty();
+        if (fdsMutable) {
+            wideLog.tryCatchBlocks.get(0).type = "java/lang/Throwable";
+            bareAnnounce.tryCatchBlocks.clear();
+        }
+        failed += check("W122 例外型別鎖負對照：log 的 catch 放寬成 Throwable、announce 的 log 拿掉 try 都會紅",
+                fdsMutable && !logHandlerViolations(fdsWide).isEmpty() && !logHandlerViolations(fdsBare).isEmpty());
+        return failed;
+    }
+
+    /** W122 nextBool 的實際指令恰為 take、ILOAD 0、Rand.NextBool(I)Z、afterRoll、IRETURN，沒有 try。 */
+    static boolean fallRollFlow(MethodNode m, String helper, String player) {
+        if (m == null || !m.tryCatchBlocks.isEmpty()) {
+            return false;
+        }
+        List<AbstractInsnNode> real = new ArrayList<>();
+        for (AbstractInsnNode in : m.instructions) {
+            if (in.getOpcode() >= 0) {
+                real.add(in);
+            }
+        }
+        return real.size() == 5
+                && isCall(real.get(0), Opcodes.INVOKESTATIC, helper, "take", "()L" + player + ";")
+                && real.get(1) instanceof VarInsnNode load && load.getOpcode() == Opcodes.ILOAD && load.var == 0
+                && isCall(real.get(2), Opcodes.INVOKESTATIC, "zombie/core/random/Rand", "NextBool", "(I)Z")
+                && isCall(real.get(3), Opcodes.INVOKESTATIC, helper, "afterRoll", "(L" + player + ";Z)Z")
+                && real.get(4).getOpcode() == Opcodes.IRETURN;
     }
 
     /** W96：helper 依賴的原版本體（取樣器的取樣、重設與車輛判斷；AntiCheatSpeed 先 resetMovable 再比速度；登入時間；原版踢人）。 */

@@ -50,6 +50,7 @@ bash -c "$(curl -fsSL https://github.com/Minidoracat/MinidoracatJavaPatchFor42/r
 
 - 遊戲更新前不必先移除：遊戲一更新，修補就自動停用、照原版執行。遊戲更新或 Steam 驗證檔案讓修補停用時，再貼一次這一行（遊戲換了新版本時，要等對應的新包發布）。
 - 有裝 PZ_Optimization 或其他替換遊戲 class 的 MOD 時，裝相容版（安裝器會建議）。
+- Chad Optimizer 不能和本包一起用，相容版也一樣；0.3.12 起，安裝器在啟動設定裡看到它就會停下。
 - Linux 只支援原生版：Steam 強制用 Proton 時裝的是 Windows 版，安裝器會停下來說明怎麼改。
 
 不貼指令的下載方式、遊戲記憶體上限、和替換遊戲 class 的 MOD 一起用、Windows 智慧型應用程式控制、macOS 與 Linux 細節、Linux 手動安裝與自行建置，見[完整安裝說明](docs/client.md)。
@@ -60,7 +61,7 @@ bash -c "$(curl -fsSL https://github.com/Minidoracat/MinidoracatJavaPatchFor42/r
 - **資料遺失**：寫入閘在損毀的 chunk 存檔蓋掉玩家建築之前擋下。動物離線補算不再重複、漏算或被截短（以前會讓牲畜無故死亡、長得太慢、回來像沒吃沒喝），幼體長大時也不再因為附近剛好同號的別種動物整隻消失。另外修了吊掛的屍體變回活動物、拿不起來的幽靈物品、移不掉的殘留物件，以及 `Map=` 列了不存在的資料夾時整張地圖的建築消失。（[資料完整性](docs/catalog.md#資料完整性chunk動物與車輛遺失)）
 - **主執行緒耗時**：動物視線與聽覺、物品登記、玩家視線、停著的車、尋路重建都大幅變便宜（例：動物聽覺每幀 4.34 → 0.69 ms）。多數項目的結果與原版相同；風險較高的預設是只量測的 observe 模式。（[效能](docs/catalog.md#效能主執行緒耗時)）
 - **頻寬**：動物完整快照重送（佔出向流量 38–40%）、製作站廣播（17.5%）、`VehicleCollide` 迴圈（單一 client 每秒 239 包）。（[網路](docs/catalog.md#網路頻寬與重送迴圈)）
-- **多人同步 bug**：讀條卡在 100%、殭屍隱形、隊友不在地圖上、車卡在地板下、動物區域消失或重複、PVE 死亡被公告成擊殺，以及物品很多的屍體放不進車廂或容器（64 KB 以內）。（[多人同步正確性](docs/catalog.md#多人同步正確性)、[W120](docs/patches.md#2ec)）
+- **多人同步 bug**：讀條卡在 100%、殭屍隱形、隊友不在地圖上、車卡在地板下、動物區域消失或重複、PVE 死亡被公告成擊殺、物品很多的屍體放不進車廂或容器（64 KB 以內），以及跌倒弄髒的衣物在自己畫面上還是乾淨的。（[多人同步正確性](docs/catalog.md#多人同步正確性)、[W120](docs/patches.md#2ec)、[W122](docs/patches.md#2ee)）
 - **帳號與濫用**：伺服器端多驗證幾種 client 請求（建造、物件圖、物品資料與數值、書本已讀頁數、物件資料、衣物狀態、車輛碰撞授權），Steam 模式也擋 IP 封鎖，每個 Steam ID 的帳號數上限，並記下步行瞬移和不在駕駛座的人移動車輛。（[帳號與濫用](docs/catalog.md#帳號與濫用)）
 - **log 噪音**：已知的洗版訊息不再印出，反作弊與未知警告照常輸出。（[log 噪音](docs/catalog.md#log-噪音)）
 - **Linux native 崩潰**：尋路函式庫的崩潰與記憶體洩漏、Steam 網路函式庫的越界讀取。（[Native 防護](docs/catalog.md#native-防護linux-dedicated-server)）

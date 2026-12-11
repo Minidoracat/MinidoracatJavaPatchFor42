@@ -37,6 +37,11 @@ import zombie.debug.DebugLog;
  * 行尾的 W81 v2 欄位把兩組再拆開（只觀測、每次呼叫 O(1)）：{@code rbMin}、rb／nr 各分成敗、nr 依重建後第幾個呼叫
  * （{@code nrPos}）、rb 依前一週期呼叫數（{@code rbGap}）；判讀見 docs/patches.md 2cp。
  *
+ * <p><b>慢搜尋取樣</b>（2026-12-09）：每個 beat 視窗記下最慢的非重建（nr）呼叫，成功、失敗各取前
+ * {@code -Dmdc.pathfindSlowTop}（未設 3、上限 10、{@code 0|off} 停用）名，beat 之後每筆一行 {@code slow}：
+ * 耗時、native 回傳值、請求者（動物記類型與 ID）、起訖 x,y,z、請求的目標數、這次是第幾個目標、重建後序位。
+ * 固定陣列、先比門檻才寫，不配置物件；停用時不讀請求欄位。
+ *
  * <p>所有簿記只在尋路執行緒（單寫者），log 在同一執行緒以 {@code DebugLog.log} 寫出（與 ChunkSaveIsolation、
  * ChunkWriteGuard 等非主執行緒 helper 相同）。簿記失敗只計 {@code anomalies}。
  * kill switch {@code -Dmdc.pathfindProbe=0|off}：四個入口都只委派原版，不讀時鐘、不計數。
@@ -127,6 +132,25 @@ public final class MdcPathfindProbe {
     private static final Hist[] CAT_WAIT = {new Hist(), new Hist(), new Hist(), new Hist(), new Hist()};
     private static long waitMax;
 
+    // 慢搜尋取樣（視窗）：槽位 kind × SLOW_N + i，kind 0＝成功、1＝失敗；只有 SLOW_FILL 以內的槽位有效
+    static final int SLOW_MAX = 10;
+    static final int SLOW_N = parseSlowTop(System.getProperty("mdc.pathfindSlowTop"));
+    private static final long[] SLOW_NS = new long[2 * SLOW_N];
+    private static final int[] SLOW_RESULT = new int[2 * SLOW_N];
+    private static final int[] SLOW_CAT = new int[2 * SLOW_N];
+    private static final String[] SLOW_TYPE = new String[2 * SLOW_N];
+    private static final int[] SLOW_ID = new int[2 * SLOW_N];
+    /** 每槽 6 個：startX、startY、startZ、targetX、targetY、targetZ。 */
+    private static final float[] SLOW_XYZ = new float[12 * SLOW_N];
+    private static final int[] SLOW_TARGETS = new int[2 * SLOW_N];
+    private static final int[] SLOW_TARGET = new int[2 * SLOW_N];
+    private static final long[] SLOW_POS = new long[2 * SLOW_N];
+    private static final int[] SLOW_FILL = new int[2];
+    /** 表滿之後的門檻（表內最小耗時）；表沒滿時不看。 */
+    private static final long[] SLOW_MIN = new long[2];
+    /** 目前請求的第幾個目標（1＝第一個；findShortestPathOfMultiple 的第 2 個以後遞增）；只在取樣開著時維護。 */
+    private static int slowTarget;
+
     // 累計（不歸零）
     private static long totalCalls;
     private static long waitDropped;
@@ -137,6 +161,23 @@ public final class MdcPathfindProbe {
 
     static boolean parseEnabled(String raw) {
         return raw == null || !("0".equals(raw.trim()) || "off".equalsIgnoreCase(raw.trim()));
+    }
+
+    /** {@code -Dmdc.pathfindSlowTop}：未設或無法解析是 3，{@code 0|off} 停用，1–{@value #SLOW_MAX} 照用。 */
+    static int parseSlowTop(String raw) {
+        if (raw == null) {
+            return 3;
+        }
+        String v = raw.trim();
+        if ("off".equalsIgnoreCase(v)) {
+            return 0;
+        }
+        try {
+            int n = Integer.parseInt(v);
+            return n >= 0 && n <= SLOW_MAX ? n : 3;
+        } catch (NumberFormatException e) {
+            return 3;
+        }
     }
 
     /** 取代 {@code PathfindNativeThread.updateThread} 內 8 個 {@code ConcurrentLinkedQueue.poll()}。 */
@@ -293,7 +334,15 @@ public final class MdcPathfindProbe {
         if (failed) {
             fails++;
         }
-        if (request == lastRequest) {
+        boolean sameRequest = request == lastRequest;
+        if (SLOW_N > 0) {
+            slowTarget = sameRequest ? slowTarget + 1 : 1;
+            int kind = failed ? 1 : 0;
+            if (!rebuild && (SLOW_FILL[kind] < SLOW_N || ns > SLOW_MIN[kind])) {
+                sampleSlow(request, kind, result, ns);
+            }
+        }
+        if (sameRequest) {
             // findShortestPathOfMultiple 對同一個請求的第 2 個以後目標
             extra++;
             return;
@@ -316,6 +365,54 @@ public final class MdcPathfindProbe {
             if (wait > waitMax) {
                 waitMax = wait;
             }
+        }
+    }
+
+    /** 把這次呼叫寫進 kind 表：沒滿就接在後面，滿了蓋掉表內最快的一筆，再更新門檻。 */
+    private static void sampleSlow(PathFindRequest request, int kind, int result, long ns) {
+        int base = kind * SLOW_N;
+        int fill = SLOW_FILL[kind];
+        int slot;
+        if (fill < SLOW_N) {
+            slot = base + fill;
+        } else {
+            slot = base;
+            for (int i = base + 1; i < base + SLOW_N; i++) {
+                if (SLOW_NS[i] < SLOW_NS[slot]) {
+                    slot = i;
+                }
+            }
+        }
+        Mover mover = request.mover;
+        SLOW_NS[slot] = ns;
+        SLOW_RESULT[slot] = result;
+        SLOW_CAT[slot] = category(mover);
+        if (mover instanceof IsoAnimal animal) {
+            SLOW_TYPE[slot] = animal.getAnimalType();
+            SLOW_ID[slot] = animal.getAnimalID();
+        } else {
+            SLOW_TYPE[slot] = null;
+            SLOW_ID[slot] = 0;
+        }
+        int x = slot * 6;
+        SLOW_XYZ[x] = request.startX;
+        SLOW_XYZ[x + 1] = request.startY;
+        SLOW_XYZ[x + 2] = request.startZ;
+        SLOW_XYZ[x + 3] = request.targetX;
+        SLOW_XYZ[x + 4] = request.targetY;
+        SLOW_XYZ[x + 5] = request.targetZ;
+        SLOW_TARGETS[slot] = 1 + request.targetXyz.size() / 3;
+        SLOW_TARGET[slot] = slowTarget;
+        SLOW_POS[slot] = sinceRb;
+        if (fill < SLOW_N) {
+            SLOW_FILL[kind] = ++fill;
+        }
+        if (fill == SLOW_N) {
+            long min = Long.MAX_VALUE;
+            for (int i = base; i < base + SLOW_N; i++) {
+                min = Math.min(min, SLOW_NS[i]);
+            }
+            SLOW_MIN[kind] = min;
         }
     }
 
@@ -372,11 +469,16 @@ public final class MdcPathfindProbe {
             announced = true;
             windowStartNs = now;
             DebugLog.log(TAG + "首次生效（純觀測，每 " + BEAT_NS / 1_000_000_000L
-                    + " 秒一行；-Dmdc.pathfindProbe=0|off 停用）");
+                    + " 秒一行；-Dmdc.pathfindProbe=0|off 停用；慢搜尋取樣成功、失敗各前 " + SLOW_N
+                    + " 名，-Dmdc.pathfindSlowTop=0|off 停用）");
         } else if (now - windowStartNs >= BEAT_NS) {
             String line = formatWindow(now);
+            String[] slow = formatSlow();
             resetWindow(now);
             DebugLog.log(line);
+            for (String s : slow) {
+                DebugLog.log(s);
+            }
         }
     }
 
@@ -442,6 +544,53 @@ public final class MdcPathfindProbe {
                 .append(" rbGap=").append(avgMs1(GAP_NS[0], GAP_N[0])).append('/').append(avgMs1(GAP_NS[1], GAP_N[1]))
                 .append('/').append(avgMs1(GAP_NS[2], GAP_N[2]))
                 .append(" rbGapN=").append(GAP_N[0]).append('/').append(GAP_N[1]).append('/').append(GAP_N[2]);
+        return sb.toString();
+    }
+
+    /**
+     * 慢搜尋取樣，每筆一行，成功在前、各依耗時由大到小：
+     * {@code slow kind=ok|fail rank=<n> ms=<耗時> result=<native 回傳> mover=<類別>[:<動物類型>#<動物 ID>]
+     * from=<x>,<y>,<z> to=<x>,<y>,<z> targets=<目標數> target=<第幾個> pos=<重建後序位>}。沒有樣本就是空陣列。
+     */
+    static String[] formatSlow() {
+        String[] lines = new String[SLOW_FILL[0] + SLOW_FILL[1]];
+        int out = 0;
+        for (int kind = 0; kind < 2; kind++) {
+            int base = kind * SLOW_N;
+            int fill = SLOW_FILL[kind];
+            boolean[] done = new boolean[fill];
+            for (int rank = 1; rank <= fill; rank++) {
+                int best = -1;
+                for (int i = 0; i < fill; i++) {
+                    if (!done[i] && (best < 0 || SLOW_NS[base + i] > SLOW_NS[base + best])) {
+                        best = i;
+                    }
+                }
+                done[best] = true;
+                lines[out++] = slowLine(kind, rank, base + best);
+            }
+        }
+        return lines;
+    }
+
+    private static String slowLine(int kind, int rank, int slot) {
+        int x = slot * 6;
+        StringBuilder sb = new StringBuilder(220);
+        sb.append(TAG).append("slow kind=").append(kind == 0 ? "ok" : "fail")
+                .append(" rank=").append(rank)
+                .append(" ms=").append(fixed(SLOW_NS[slot] / 1e6, 1))
+                .append(" result=").append(SLOW_RESULT[slot])
+                .append(" mover=").append(CAT_NAMES[SLOW_CAT[slot]]);
+        if (SLOW_CAT[slot] == CAT_ANIMAL) {
+            sb.append(':').append(SLOW_TYPE[slot]).append('#').append(SLOW_ID[slot]);
+        }
+        sb.append(" from=").append(fixed(SLOW_XYZ[x], 2)).append(',').append(fixed(SLOW_XYZ[x + 1], 2))
+                .append(',').append(fixed(SLOW_XYZ[x + 2], 2))
+                .append(" to=").append(fixed(SLOW_XYZ[x + 3], 2)).append(',').append(fixed(SLOW_XYZ[x + 4], 2))
+                .append(',').append(fixed(SLOW_XYZ[x + 5], 2))
+                .append(" targets=").append(SLOW_TARGETS[slot])
+                .append(" target=").append(SLOW_TARGET[slot])
+                .append(" pos=").append(SLOW_POS[slot]);
         return sb.toString();
     }
 
@@ -516,6 +665,7 @@ public final class MdcPathfindProbe {
             h.clear();
         }
         waitMax = 0L;
+        java.util.Arrays.fill(SLOW_FILL, 0);
     }
 
     /** 對數直方圖：每倍頻 4 桶（微秒），p95 誤差 ≤ 25%。 */
@@ -637,6 +787,20 @@ public final class MdcPathfindProbe {
     static void recordForTest(boolean rebuild, int result, long ns) {
         pendingWorld = rebuild;
         record(new PathFindRequest(), result, 0L, ns);
+    }
+
+    /** 同上，但用給定的請求（測多目標與量測用，不配置）。 */
+    static void recordForTest(PathFindRequest request, boolean rebuild, int result, long ns) {
+        pendingWorld = rebuild;
+        record(request, result, 0L, ns);
+    }
+
+    static int[] slowFillForTest() {
+        return SLOW_FILL.clone();
+    }
+
+    static String[] slowForTest() {
+        return formatSlow();
     }
 
     static long[] enqForTest() {

@@ -402,7 +402,7 @@ delegate fatal 均不進 sink/sink nonfatal 不改結果/sink fatal precedence),
 (本次連續超標已持續毫秒數)才是持續停擺的證據;patchedStallSamples>0＝4GB
 天花板也被地板追上(重開遊戲歸零,並回饋根治版優先度)。
 
-**與 server 部署完全隔離**：`build-client.ps1` 輸出 `work/out-client-modular`、`dist-client-modular/pkg` 與 `output/MinidoracatClientPatches-42.22.2-0.3.11.zip`（42.21.0 時為 `-42.21.0-0.2.11`），不寫入 server manifest。**0.3.0 起改用 Java agent 載入**（42.22 起官方 jar 簽章，見文件開頭）：包裡是一個 `MinidoracatClientPatches.jar`（`AgentJarBuilder --modules` 建置，每個模組一組手術後的 class 與 helper）和一個 agent 載入器 `mdc-agent-loader.dll`，安裝器把兩個檔放進 `.mdc-patches/`，並在 `ProjectZomboid64.json` 頂層 `vmArgs` 最前面加一條 `-agentpath:.mdc-patches/mdc-agent-loader.dll=.mdc-patches/MinidoracatClientPatches.jar=modules=<模組>`；官方 jar 與 classpath 都不動。相對路徑可用，因為原版 json 的 `-Djava.library.path=win64/;.` 本身就以遊戲資料夾為工作目錄。不能直接寫 `-javaagent`：遊戲啟動器 `ProjectZomboid64.exe` 自己載入 `jvm.dll`，JVM 為 `-javaagent` 載入 `jre64\bin\instrument.dll` 時找不到同資料夾的 `java.dll`／`jli.dll`，遊戲起不來（`Could not find agent library instrument on the library path, with error: Can't find dependent libraries`，9950X3D 實機與本機重現）；經 `java.exe` 啟動沒有這個問題，所以 `AgentLoadCheck` 測不到。載入器（`patcher/agent-loader/mdc-agent-loader.c`，只連 `kernel32`）先以完整路徑載入那兩個 DLL，再把 `Agent_OnLoad` 原樣轉給 `instrument.dll`；`build-client.ps1` 用 `launcher-probe` 照啟動器的方式建 JVM（不經 `java.exe`、`PATH` 只留 Windows 自己的資料夾），釘住「`-javaagent` 起不來（原版前提）、經載入器則 `ARMED`」，另釘兩件事：agent jar 不存在時由 `instrument.dll` 報錯、JVM 不啟動；啟動參數少了 `=<agent jar>` 時載入器印 `DISARMED`、照原版開（JVM 這時交來的參數是 NULL，`instrument.dll` 不檢查就讀）。Linux 沒有這個問題（`libinstrument.so` 的 RPATH 是 `$ORIGIN`，正式服以同樣方式建 JVM 實測載入得了），伺服器照用 `-javaagent`。已知限制：`-agentpath:` 寫的是相對路徑，Windows 照 DLL 搜尋順序找它（先找 `ProjectZomboid64.exe` 所在的遊戲資料夾）；遊戲資料夾裡的載入器不見時，會繼續到 `System32`、`Windows`、工作目錄與 `PATH` 各資料夾底下找同一個相對路徑（實測）。要利用這點得先能寫入那些資料夾；維持相對路徑是因為搬動遊戲資料夾後不必重裝。`Install-Patches.bat` 選裝 `core`、`profiler`、`client-fixes-standard`／`client-fixes-lowmem`／`client-fixes-compat`（後三者互斥），驗 jar／agent jar／載入器的 SHA 後才寫入；`Uninstall-Patches.bat` 可只卸載所選模組（改寫那一條參數），全部卸載時拿掉參數與那兩個檔。json 只改自己那一條：只替換頂層 `vmArgs` 陣列的文字範圍、寫完重新解析驗證，其他字元、BOM 與換行原樣保留，卸載後逐位元組回到安裝前（唯一例外是玩家同意調高的 `-Xmx`，見下面「Windows 記憶體上限」）；重複的自家參數收成一條（直接以 `-javaagent:` 指向本包 jar 的寫法也算），其他 Java agent 不動、只列出來。交易先寫後刪，中斷可依 state 備份復原，不會留下 json 指向已刪除檔案的狀態：agent jar 或載入器不在時 JVM 直接起不來（jar 不在是 `Error opening zip file or JAR manifest missing`，遊戲 JRE Zulu 25 實測）。Steam 更新或驗證會把 json 換回原版，此時 status 回報「已安裝但沒有啟用」；遊戲更新換了 jar 時 agent 比對 SHA 不符就 DISARMED、照原版執行，所以 0.3.0 起不必搶在更新前卸載。`ProjectZomboid64.bat`／`ShowConsole.bat` 直接呼叫 `jre64\bin\java.exe`、不讀 json，用它們啟動時修補不會載入。從 0.2.x（state `schemaVersion` 1、loose class）升級時，同一筆交易刪掉舊的 loose class（逐檔 SHA 相符才刪，否則 exit 8），42.22 起留著它們本身就會 `SecurityException`；0.2.x 安裝只能整組卸載。舊版 TexPipeline v3.0 包（42.20.3／42.20.4 兩版建置，`deploy-client/legacy-packages.json`）只看整組檔案指紋、不看目前的 jar：殘留時安裝會在同一筆交易移除，卸載會整組移除（0.2.4 起）；認不出的殘檔仍拒碰，須先用舊包 `uninstall.bat`。不可在 JVM 執行中安裝或卸載。所有二進位產物只供合法持有遊戲者本機驗證，不入庫、不散布。
+**與 server 部署完全隔離**：`build-client.ps1` 輸出 `work/out-client-modular`、`dist-client-modular/pkg` 與 `output/MinidoracatClientPatches-42.22.2-0.3.13.zip`（42.21.0 時為 `-42.21.0-0.2.11`），不寫入 server manifest。**0.3.0 起改用 Java agent 載入**（42.22 起官方 jar 簽章，見文件開頭）：包裡是一個 `MinidoracatClientPatches.jar`（`AgentJarBuilder --modules` 建置，每個模組一組手術後的 class 與 helper）和一個 agent 載入器 `mdc-agent-loader.dll`，安裝器把兩個檔放進 `.mdc-patches/`，並在 `ProjectZomboid64.json` 頂層 `vmArgs` 最前面加一條 `-agentpath:.mdc-patches/mdc-agent-loader.dll=.mdc-patches/MinidoracatClientPatches.jar=modules=<模組>`；官方 jar 與 classpath 都不動。相對路徑可用，因為原版 json 的 `-Djava.library.path=win64/;.` 本身就以遊戲資料夾為工作目錄。不能直接寫 `-javaagent`：遊戲啟動器 `ProjectZomboid64.exe` 自己載入 `jvm.dll`，JVM 為 `-javaagent` 載入 `jre64\bin\instrument.dll` 時找不到同資料夾的 `java.dll`／`jli.dll`，遊戲起不來（`Could not find agent library instrument on the library path, with error: Can't find dependent libraries`，9950X3D 實機與本機重現）；經 `java.exe` 啟動沒有這個問題，所以 `AgentLoadCheck` 測不到。載入器（`patcher/agent-loader/mdc-agent-loader.c`，只連 `kernel32`）先以完整路徑載入那兩個 DLL，再把 `Agent_OnLoad` 原樣轉給 `instrument.dll`；`build-client.ps1` 用 `launcher-probe` 照啟動器的方式建 JVM（不經 `java.exe`、`PATH` 只留 Windows 自己的資料夾），釘住「`-javaagent` 起不來（原版前提）、經載入器則 `ARMED`」，另釘兩件事：agent jar 不存在時由 `instrument.dll` 報錯、JVM 不啟動；啟動參數少了 `=<agent jar>` 時載入器印 `DISARMED`、照原版開（JVM 這時交來的參數是 NULL，`instrument.dll` 不檢查就讀）。Linux 沒有這個問題（`libinstrument.so` 的 RPATH 是 `$ORIGIN`，正式服以同樣方式建 JVM 實測載入得了），伺服器照用 `-javaagent`。已知限制：`-agentpath:` 寫的是相對路徑，Windows 照 DLL 搜尋順序找它（先找 `ProjectZomboid64.exe` 所在的遊戲資料夾）；遊戲資料夾裡的載入器不見時，會繼續到 `System32`、`Windows`、工作目錄與 `PATH` 各資料夾底下找同一個相對路徑（實測）。要利用這點得先能寫入那些資料夾；維持相對路徑是因為搬動遊戲資料夾後不必重裝。`Install-Patches.bat` 選裝 `core`、`profiler`、`client-fixes-standard`／`client-fixes-lowmem`／`client-fixes-compat`（後三者互斥），驗 jar／agent jar／載入器的 SHA 後才寫入；`Uninstall-Patches.bat` 可只卸載所選模組（改寫那一條參數），全部卸載時拿掉參數與那兩個檔。json 只改自己那一條：只替換頂層 `vmArgs` 陣列的文字範圍、寫完重新解析驗證，其他字元、BOM 與換行原樣保留，卸載後逐位元組回到安裝前（唯一例外是玩家同意調高的 `-Xmx`，見下面「Windows 記憶體上限」）；重複的自家參數收成一條（直接以 `-javaagent:` 指向本包 jar 的寫法也算），其他 Java agent 不動、只列出來。交易先寫後刪，中斷可依 state 備份復原，不會留下 json 指向已刪除檔案的狀態：agent jar 或載入器不在時 JVM 直接起不來（jar 不在是 `Error opening zip file or JAR manifest missing`，遊戲 JRE Zulu 25 實測）。Steam 更新或驗證會把 json 換回原版，此時 status 回報「已安裝但沒有啟用」；遊戲更新換了 jar 時 agent 比對 SHA 不符就 DISARMED、照原版執行，所以 0.3.0 起不必搶在更新前卸載。`ProjectZomboid64.bat`／`ShowConsole.bat` 直接呼叫 `jre64\bin\java.exe`、不讀 json，用它們啟動時修補不會載入。從 0.2.x（state `schemaVersion` 1、loose class）升級時，同一筆交易刪掉舊的 loose class（逐檔 SHA 相符才刪，否則 exit 8），42.22 起留著它們本身就會 `SecurityException`；0.2.x 安裝只能整組卸載。舊版 TexPipeline v3.0 包（42.20.3／42.20.4 兩版建置，`deploy-client/legacy-packages.json`）只看整組檔案指紋、不看目前的 jar：殘留時安裝會在同一筆交易移除，卸載會整組移除（0.2.4 起）；認不出的殘檔仍拒碰，須先用舊包 `uninstall.bat`。不可在 JVM 執行中安裝或卸載。所有二進位產物只供合法持有遊戲者本機驗證，不入庫、不散布。
 
 **Windows 記憶體上限（0.3.4 起）**：原版 `ProjectZomboid64.json` 和 Mac 的 `Info.plist` 一樣是 `-Xmx3072m` 加 ZGC，Windows 安裝器照 Mac 的規則與同一張建議值表（32 GB 以上 8192 MB、16 GB 以上 6144、12 GB 以上 4096，`Get-RecommendedMb` 與 `PatchInstaller.recommendedMb` 要一起改）。啟動器把參數排成「頂層 `vmArgs`、命令列、`windows` 區段」，JVM 取最後一條 `-Xmx`／`-XX:MaxHeapSize`（實測命令列的 `-Xmx8g` 蓋過 json 的 `-Xmx32072m`），所以整份 json（含 `windows` 區段）剛好一條、在頂層、格式是 `-Xmx<1–7 位數>[mM]` 或 `-Xmx<1–5 位數>[gG]` 才認得；認不得時互動不問、照常安裝。互動安裝在衝突與變造檢查之後、「已是目標狀態」判斷之前，目前值低於建議值才問（Enter 或 `Y` 調高），選單與 `-Action install` 都走這裡；新值在同一筆寫入裡換掉那一個元素（`New-LauncherBytes` 第三個參數），驗證照舊比對「只有 `vmArgs` 變成預期值」。`-MemoryMb N`（至少 3072，否則 code 2）不詢問直接套用；找不到可改的 `-Xmx`，或有 `-Xms`／`-XX:InitialHeapSize`／`-XX:MinHeapSize` 不是「認得的 `-Xms` 且不大於目標」時 code 7、什麼都不寫（實測 `-Xms4096m -Xmx3072m` JVM 起不來）。移除時不改回，完成訊息說明怎麼回到 3072；status 顯示目前上限。Windows 的依據是 2026-10-08 連正式服 MOD 組的觀測（回收後低點 2.55–2.9 GB，上限 12 GB 時高點 5.0–6.2 GB），不是閃退實例，所以詢問文案寫「可能不夠用」；Windows 實機只驗到 json 的值生效（console `max: 8192 Mb`），三檔建議值只有 8192 在 macOS 版進過遊戲。已知限制：Steam 啟動選項裡自己寫的 `-Xmx` 會蓋過 json（文件註記，不偵測）。安裝器測試 71–80 涵蓋三種記憶體大小的詢問、已裝後只改記憶體、不該問的情況、六種認不得的寫法、`-MemoryMb`、英文介面、BOM／CRLF 與其他 agent 下卸載只差 `-Xmx`、選單路徑、沒有安裝紀錄時的移除說明；測試用環境變數 `MDC_PATCHES_TEST_RAM_GB` 固定實體記憶體大小。
 
@@ -421,6 +421,8 @@ delegate fatal 均不進 sink/sink nonfatal 不改結果/sink fatal precedence),
 **和其他替換遊戲 class 的 MOD 並存（client 包 0.2.10 起；0.3.0 改為 agent）**：PZ_Optimization（Workshop 3805285544）也替換 `AnimationPlayer`、`ImageData`、`TextureID`、`TextureIDAssetManager`、`WorldStreamer`、`IsoChunk`、`RoomDef`、`FBORenderCutaways`（2026-10-29 本機訂閱的版本另換 `FBORenderCell`；2026-12-06 讀 GitHub 上的 42.22.2 版另有 `IsoGridSquare`），同一個 class 只能載入一份。第三個互斥變體 `client-fixes-compat`（`PatchConfig.clientCompat()`，Patcher／LoadCheck／SmokeCheck 的 mode 是 `client-compat`）只含 BaseVehicle、VehiclePacket、VirtualVehicle、SymbolsRenderData、WorldMapBaseSymbol、InventoryItem 六個 class 的手術（W54、W61–W63、W65、W108、W117、W120；自建房間 XL 樹已在 42.22.2 退役，見 [§2bl](#2bl)），ClassPatch 直接取自 `client(false)`，手術與完整版逐位相同；貼圖、串流、W55、W57、W84、W100、W101、W116 不在內，W68 要鎖住全部呼叫點，所以 IsoBuilding、DataRoot、MetaGridPacket 也不裝。agent 只換從官方 jar 載入的 class：遊戲資料夾裡別人的 class 家族檔案（`X.class` 或 `X$*.class`）蓋掉本包要修補的 class 時，那個 class 的手術不會生效，安裝器以 code 7 拒絕；完整版衝突、相容版不衝突時，互動選單建議相容版，code 7 訊息也指向它，並要求玩家不要只刪列出的檔案。[issue #1](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/1) 的玩家只刪了外層 class，留下的 PZ_Optimization `AnimationPlayer$L_*` 把暫存欄位改成每個實例一份，原版與本包的 `AnimationPlayer` 仍用 `getstatic` 讀，第一次更新角色動畫就丟 `IncompatibleClassChangeError`，主執行緒結束、遊戲直接關閉。其他落在官方 jar package 裡的外來 loose class 只警告：42.22 起它們本身就會 `SecurityException`（Zulu 25 實測）。`ProjectZomboid64.json` 的 classpath 只准 `.` 排在 `projectzomboid.jar` 前面：PZ_Optimization 的 AOT 快取（預設開）把 classpath 換成 `pzopt/aot/pzopt.jar` 並把 loose class 打包進去，安裝會拒絕並說明怎麼關；卸載只要 `vmArgs` 可編輯就照常拿掉自己那一條。`MdcPatchRuntime` 只認 state `schemaVersion` 2：agent jar 路徑與 SHA、helper 所在的 jar、已安裝模組集合要和 `MdcAgent.status()` 回報的 `modules=` 相同，任一不符就 `compatible=false`。
 
 **PZ_Optimization 的 agent 形態（client 包 0.3.8 起）**：42.22 起 PZ_Optimization 改成 Java agent（`-javaagent:pzopt/agent/pzopt-agent.jar`，換掉 `pzopt/overrides/` 底下的 class，不再放 loose class），它的安裝器同樣把自己排在 `vmArgs` 最前面，兩邊都得支援兩種順序。安裝器（Windows `Get-PzoptOverlaps`、Mac `pzoptOverrides()`）在 `pzopt/agent/pzopt-agent.jar` 存在時，把 `pzopt/overrides/` 裡外層名稱落在要裝的模組 `patchedClasses` 的 class 當成衝突（code 7，選單與 quick 改推相容版，profiler 也會撞到 `LuaCaller`）；agent jar 不在（卸載殘留）就不算；status 對已裝的模組做同一個比對，重疊就警告。不看 `-Dpzopt.*`：那是記憶體標記，舊形態也有。在 Java 載入層實測（遊戲 JRE、PZ_Optimization revision 3d39148846、42.22.2 jar）：相容版兩種順序兩邊都啟用；標準版排第一時本包 ARMED，但 PZ_Optimization 也換的 10 個 class 都印 `NOT APPLIED`（`mismatched=10`，其中 `FBORenderCell`、`FBORenderCutaways` 在它的 premain 就載入），W68 只剩半套（`IsoChunk.getRoom` 不經 `MetaGridLock`），所以安裝器擋這個組合；PZ_Optimization 排第一時本包 `DISARMED`（`FBORenderCutaways` 已被載入）。0.3.7 不論變體，排在前面都讓 PZ_Optimization 整個以原版執行，見上面「和別的 Java agent 並存」。
+
+**Chad Optimizer（client 包 0.3.12 起）**：Chad Optimizer（Workshop 3850632691）是 Java agent，三個平台都用 `-javaagent:chadboot/ChadBoot.jar`，並把 jar 放在遊戲根的 `chadboot/`；它有大量 retransformation incapable 的 transformer（`addTransformer(t, false)`），先改掉本包要換的 class，本包對那些 class 印 `NOT APPLIED`，誰排前面都一樣。Java 載入層實測（2026-12-09，0.3.11 正式包、Chad 當天版本、42.22.2 jar）：相容版 `patched=8 applied=5 mismatched=3`（`Core`、`BaseVehicle`、`InventoryItem`）、標準版 `patched=23 applied=10 mismatched=13`，兩種順序結果相同；`Core` 沒套上，`MdcPatchRuntime.renderEndFrameUI` 沒有呼叫點，主選單狀態框整個不出現。安裝器（Windows `Get-ChadState`、Mac／Linux `chadState()`）分兩級：啟動設定（頂層與巢狀 vmArgs、Mac 的 `JVMOptions`）有 `-javaagent:` 而路徑檔名是 `chadboot.jar`（不分大小寫，比 Chad 自己只認相對路徑的規則寬）＝active，安裝、quick、互動選單都 code 7、不寫任何檔，選單在問要裝什麼之前就擋；只有 `chadboot/ChadBoot.jar` 檔案＝files，警告後照裝（Steam 換回原版 json 或它沒移除乾淨時它不會載入，硬擋會讓已不用它的玩家沒有安全的出路）；status 兩級都警告。不放進 `Get-InstallPlan` 的 conflicts：那裡的收尾文案講 class 檔與改裝相容版，相容版對 Chad 沒用。不讀 `ProjectZomboid64.site.json`（安裝器整體還不支援它）。看不到的情況：經 ZombieBuddy 第一次載入、還沒寫進啟動設定；寫在 Steam 啟動選項；Chad 舊 launcher 的 agent（`ChadBoot.jar` 裡 `launcher-agents.txt` 列的 `ChadAgentPz.jar` 等檔名）。安裝器測試 104–107。
 
 舊版 v3.0 包登記的路徑裡有四個是原版 class（`TextureIDAssetManager`、`ImageData`、`TextureID`、`WorldStreamer`），PZ_Optimization 也換它們。只有自家 helper（`zombie/mdc/…`、`Minidoracat…`）或內容等於舊版那一份時，才把這些路徑上的檔案當成認不出的舊版包擋下；否則交給一般衝突檢查，不然相容版也會被誤擋（安裝器測試 57）。
 
@@ -4557,15 +4559,19 @@ console（第一幀一行首次生效，之後每 5 分鐘一行；frames／pass
 - 入隊與輪次的簿記在原版呼叫之前，`findPath` 的計時包住原版呼叫、記帳在之後；原版呼叫只有一次、參數原樣、回傳值原樣、例外原樣上拋（不計入 `calls`，另計 `thrown`）；簿記自己的 RuntimeException 只計 `anomalies`。所有簿記都在尋路執行緒上（單寫者），log 也在同一執行緒用 `DebugLog.log` 寫，與 ChunkSaveIsolation、ChunkWriteGuard 等非主執行緒 helper 相同。
 - 重建分組：native 旗標在世界變動任務後成立、下一次 native `findPath` 後清除。探針以「上次 native `findPath` 之後有沒有執行過世界變動任務」把每次呼叫分成 `rb`（付重建）與 `nr`（不付）。兩個偏差方向相反：native 對 `loadId` 過期的 chunk 不設旗標，所以 `rb` 次數是上界；高階區域在之後第一次被搜尋碰到時才重算，有一部分會落在 `nr` 呼叫裡，所以 `rb − nr` 的差是重建成本的下界。
 - 探針成本（本機 `build.ps1` [9zp/10] 量測，native 換成立即回傳的替身）：每個請求（一次 `addRequest`＋一次 `findPath`）多 71 ns；每輪另有一次 `nanoTime` 與幾個計數。相對每個請求至少 25 ms，約百萬分之 3。
+- 慢搜尋取樣（2026-12-09 加）：每分鐘的彙總看不出慢的是哪個請求者、從哪裡到哪裡。`findPath` 記帳時，非重建（`nr`）的呼叫若比表內最快的一筆慢（或表還沒滿），就寫進固定陣列：成功、失敗各一張表，各留 `-Dmdc.pathfindSlowTop` 名（未設 3）。每筆記耗時、native 回傳值、請求者類別（動物另記類型與動物 ID，格式同 `AnimalAwayProbe` 的 `<類型>#<ID>`）、請求的起點與終點 x,y,z、請求的目標數（1＋`targetXyz` 筆數）、這次是第幾個目標（`findShortestPathOfMultiple` 的第 2 個以後 ≥ 2）、重建後第幾個呼叫。只在尋路執行緒寫、不配置物件。本機 A/B（只差 `pathfindSlowTop`，各跑 3 次）：每個請求的探針成本取樣開 75–76 ns、關 75 ns，差不到 1 ns；每次都進表的最壞情況多 7 ns；beat 組行連 3 筆 `slow` 行多約 2 µs（每分鐘一次）。
 
 console（開服第一輪一行，之後每 60 秒一行，數字都是這 60 秒內的值，`total` 除外）：
 
 ```text
-[MinidoracatJavaPatch][PathfindProbe] 首次生效（純觀測，每 60 秒一行；-Dmdc.pathfindProbe=0|off 停用）
+[MinidoracatJavaPatch][PathfindProbe] 首次生效（純觀測，每 60 秒一行；-Dmdc.pathfindProbe=0|off 停用；慢搜尋取樣成功、失敗各前 3 名，-Dmdc.pathfindSlowTop=0|off 停用）
 [MinidoracatJavaPatch][PathfindProbe] beat sec=<視窗秒數> rounds=<輪數> roundMsAvg=<每輪平均 ms> roundMsMax=<最長一輪 ms> worldRounds=<有世界變動的輪數> chunk=<n> square=<n> vehicle=<n> enq=<玩家>/<有目標殭屍>/<其他> calls=<native findPath 次數> extra=<多目標的第 2 個以後> fail=<n> thrown=<n> busyPct=<native 耗時佔視窗 %> usAvg=<µs> usP95=<µs> usMax=<µs> rb=<n>/<平均 µs>/<p95 µs> nr=<n>/<平均 µs>/<p95 µs> rebuildPct=<%|n/a> waitMs=<平均>/<p95>/<最大> player=<n>/<失敗>/<平均 µs>/<平均等待 ms>/<p95 等待 ms> aggroZombie=… zombie=… animal=… other=… otherTasks=<n> waitDropped=<n> anomalies=<n> total=<累計 calls>
+[MinidoracatJavaPatch][PathfindProbe] slow kind=<ok|fail> rank=<名次> ms=<耗時> result=<native 回傳值> mover=<player|aggroZombie|zombie|animal:<類型>#<動物 ID>|other> from=<x>,<y>,<z> to=<x>,<y>,<z> targets=<目標數> target=<第幾個目標> pos=<重建後第幾個呼叫>
 ```
 
 欄位說明：`roundMs` 是相鄰兩次 `update()` 的間隔（含執行緒閒置等通知的時間）。`enq` 是請求進優先佇列的次數，與各請求者的 `n` 相減就是被取消或還在排的。`waitMs` 從請求進優先佇列算到它第一次 native `findPath` 開始，不含主執行緒送出到尋路執行緒下一輪撿起的那一段（最多一輪，看 `roundMsAvg`）。p95 是每倍頻 4 桶的直方圖上界（誤差 ≤ 25%，不超過最大值）。`rebuildPct = rb 次數 ×（rb 平均 − nr 平均）÷ 總耗時`。請求者依 mover 類別分：`animal`（`IsoAnimal`）、`player`（其他 `IsoPlayer`）、`aggroZombie`（`IsoZombie` 且 `target` 非 null）、`zombie`、`other`。
+
+`slow` 行緊接在同一分鐘的 `beat` 行後面，每筆一行，成功在前，各依耗時由大到小（沒有樣本就沒有這幾行）；只取 `nr` 呼叫，`rb` 的耗時大多是重建，不代表這次搜尋本身。`to` 是這次 native 搜尋實際用的終點：多目標請求的第 2 個以後是當時換上的那個目標。`pos` 和 `nrPos` 同一個計數（開服到第一次重建前是 0），用來分辨重建後第一批搜尋替整片區域補做延後初始化的情形。座標是 `PathFindRequest` 的 float 原值，取兩位小數。
 
 **判讀**（上線後看晚峰幾行）：
 - `busyPct` 接近 100 且 `roundMsAvg` 遠大於 50：成本瓶頸。看 `rebuildPct`：≥ 30% 值得做世界變動批次化閘門（把重建從每輪一次攤到每 T 毫秒一次；k 輪攤一次時每個請求成本約剩 `1 − rebuildPct × (1 − 1/k)`，30%、k=5 約 1.3 倍吞吐，50% 約 1.7 倍）；< 15% 不值得（全部拿掉也只有約 1.18 倍），改看 `usP95`／`fail` 高的請求者（例如失敗請求很貴時考慮負快取）。
@@ -4573,7 +4579,7 @@ console（開服第一輪一行，之後每 60 秒一行，數字都是這 60 �
 - `animal` 的等待 p95 遠大於其他：嚴格優先序讓動物排最後，屬原版取捨。
 - `anomalies`、`otherTasks`、`waitDropped` 應為 0；`thrown` 非 0 代表 native 尋路丟例外（原版照樣處理）。
 
-**kill switch**：`-Dmdc.pathfindProbe=0|off`，需重啟；關掉後四個入口都只委派，不讀時鐘、不計數、不寫 log。
+**kill switch**：`-Dmdc.pathfindProbe=0|off`，需重啟；關掉後四個入口都只委派，不讀時鐘、不計數、不寫 log。只關慢搜尋取樣用 `-Dmdc.pathfindSlowTop=0|off`（1–10 是每張表的名次數，其他值與無法解析落回 3），需重啟；關掉後不讀請求欄位、不寫取樣表、不印 `slow` 行，其餘欄位不變。
 
 **部署**：manifest 新增 `zombie/pathfind/nativeCode/MdcPathfindProbe.class`、`MdcPathfindProbe$Hist.class` 與 `PathfindNativeThread.class`、`PathRequestTask.class`（+4 個 class，`PatchInfo.class` 換新）。上線後確認 console 有「首次生效」一行，之後每分鐘一行 `beat`。
 
@@ -4581,7 +4587,7 @@ console（開服第一輪一行，之後每 60 秒一行，數字都是這 60 �
 
 **守門與驗證**：
 - SmokeCheck：存在理由——`updateThread` 恰 8 個 `ConcurrentLinkedQueue.poll`、1 個 `PathfindNative.update` 緊接 `iconst_2; istore`（`requestsPerUpdate = 2`）、1 個 `RequestQueue.isEmpty`；`Sync.endFrame` 恰一個 `50000000L`；`findPath(PathFindRequest)` 恰 1 個 `PathfindNative.findPath`；`PathRequestTask.execute` 恰 1 個 `addRequest`。任一變了，beat 的輪次與重建分組要重新解讀。手術後三個方法除了被改道的呼叫，方法文字（含 frames）與原版相同，兩個 class 其餘方法不變；helper 的 `poll`／`update`／`addRequest` 各恰一次呼叫原版，`findPath` 的 on／off 兩條路各一次。
-- `MdcPathfindProbeTest`（`build.ps1` [9zp/10]，on、off 兩個 JVM，自驗 argv 與實際開關相符）：走 dist 內手術後的真 `updateThread`、`findPath(PathFindRequest)`、`PathRequestTask.execute`（測試 JVM 沒有 native 庫，兩個 native 入口丟 `UnsatisfiedLinkError`，正好驗原版例外原樣上拋）：chunk、格子、載具任務照原順序各執行一次、`taskReturnQueue` 收到同一批任務、請求進原版同一個優先佇列（同一物件、原順序）；以覆寫 `findPath` 的替身驗回傳原版值、參數同一物件、原版恰一次、`RuntimeException` 與 `Error` 同一物件上拋；on 的請求者分類、多目標、失敗、`rb`／`nr` 分組與一行欄位正確；off 全部零計數（原版負對照）；最後量每個請求的探針成本（上限 20 µs，實測 71 ns）。
+- `MdcPathfindProbeTest`（`build.ps1` [9zp/10]，on、off 與 on＋`pathfindSlowTop=off` 三個 JVM，自驗 argv 與實際開關相符）：走 dist 內手術後的真 `updateThread`、`findPath(PathFindRequest)`、`PathRequestTask.execute`（測試 JVM 沒有 native 庫，兩個 native 入口丟 `UnsatisfiedLinkError`，正好驗原版例外原樣上拋）：chunk、格子、載具任務照原順序各執行一次、`taskReturnQueue` 收到同一批任務、請求進原版同一個優先佇列（同一物件、原順序）；以覆寫 `findPath` 的替身驗回傳原版值、參數同一物件、原版恰一次、`RuntimeException` 與 `Error` 同一物件上拋；on 的請求者分類、多目標、失敗、`rb`／`nr` 分組與一行欄位正確；慢搜尋取樣的前 3 名、成功失敗分表、重建輪不算、多目標第 2 個目標的序號與終點、滿表後擠掉最快一筆、隨視窗歸零，每行都能用固定 regex 解析；off 與取樣 off 全部零筆（原版負對照）；最後量每個請求的探針成本（上限 20 µs；2026-10-25 實測 71 ns，2026-12-09 取樣開 75–76 ns、關 75 ns）與取樣最壞成本（上限 2 µs）。
 
 **退場**：判讀完、決定（或不做）批次化閘門之後可以關掉或撤刀。
 
@@ -6198,9 +6204,12 @@ console（一包一行；三種額度各算各的，每 10 秒：一般 20 行�
 [MinidoracatJavaPatch][ObjectModDataGuard] pkt=<封包> target=<類別>@<x>,<y>,<z> ops=<add|set|del>:<鍵>[(<舊值>><新值>)],… dist=<格數> connectionPlayers=<…> action=<restored|logged> add=<n> set=<n> del=<n> foreign=<n> exempt=<n> suppressed=<n> anomalies=<n>.
 [MinidoracatJavaPatch][ObjectModDataGuard] pkt=<封包> target=<類別>@<x>,<y>,<z> foreign dist=<格數> connectionPlayers=<…> action=<refused|logged> ….
 [MinidoracatJavaPatch][ObjectModDataGuard] pkt=<封包> target=<…> reason=<例外類別> dist=<…> connectionPlayers=<…> action=<dropped|restore-failed|logged> ….
+[MinidoracatJavaPatch][ObjectModDataGuard] stats mode=<observe|enforce> ReceiveModData seen=<n> judged=<n> exempt=<n> reported=<n>; ObjectModData …; ContainerModData …[; other …]; add=<n> set=<n> del=<n> foreign=<n> suppressed=<n> anomalies=<n>.
 ```
 
 `add`＝封包多帶了保留鍵，`set`＝值不同（父鍵被換成不是表的值記 `set:<父鍵>.*`），`del`＝封包少帶。值只印字串、數字與布林，其他印種類；鍵與值裡的 `, : ( ) > =` 與空白印成底線。`dist` 是這條連線最近的玩家到目標的水平格數。這些行不一定是惡意：伺服器剛改過保留鍵、客戶端那份還沒更新時送出的封包會記 `set` 或 `del`。
+
+`stats` 行是開服以來的累計，每 5 分鐘最多一行，由下一包到達時印（沒有封包就不印，關服前最後不到 5 分鐘的量不會印出），不受上面的額度限制。依封包種類各四個數：`seen` 是 `parse` 收到幾包，`judged` 是進到判斷的包數（`seen` 減 `judged` 是進了 `parse` 卻沒走到判斷的包：目標不存在、原版自己就不寫表，或解析提前中止；兩者分不開），`exempt` 是有管理選單權限、照原版的包數，`reported` 是記了一行（或被額度吃掉）的包數；`other` 四個數都是 0 時不印。off 不印。
 
 **開關**：`-Dmdc.objectModDataGuard=observe|enforce|off`（`0` 也是 off），預設 observe，需重啟。off 照原版。
 
@@ -6286,6 +6295,8 @@ console（`kept`／`logged`、`anomaly` 合計每 10 秒最多 20 行，超過�
 ```
 
 `kept` 行不一定是惡意：客戶端狀態比伺服器舊（例如剛縫補、洗淨或伺服器剛調整狀態而客戶端尚未收到同步）時也會記一行。
+
+差異裡的補丁一律印「伺服器`>`送來的」：補丁物件印 `等級/布料/破洞(0|1)`，沒有補丁物件印 `-`；外觀補丁印 bitmask（1＝一般布、2＝丹寧、4＝皮革，多種相加）。`patch~ part=<部位> obj=<伺服器>><送來>`（`SyncItemFields`、`SyncClothing`、observe 的 `SyncVisuals`）；on 的 `SyncVisuals` 是 `patch~ part=<部位> vis=<伺服器>><送來> obj=<伺服器的補丁物件>`。尾端的 ` dup` 只有 `SyncItemFields`、`SyncClothing` 會印，而且只在伺服器原本就有那個部位的補丁、同一包又出現第二次時；`SyncVisuals` 比的是套用後每個部位最後的補丁，不知道同一部位出現幾次，所以沒有 ` dup` 不代表沒有重複。`patch+` 的 `fabric=` 在外觀同一部位有多種布料時印 `m<bitmask>`。
 
 **開關**：`-Dmdc.clothingStateGuard=on|observe|off`（`0` 也是 off），預設 `on`，需重啟。`observe` 只記差異、完全照原版套用；on 與 observe 記錄的差異有兩處不同：`SyncVisuals` 的 on 只比外觀（補丁物件與尾端耐久直接留伺服器值、不計數，補丁差異由外觀補丁旗標判定；`observe` 另比對補丁物件與尾端 `cond=現值→舊值`），`SyncItemFields` 只有補丁外觀不同、補丁物件相同時不計數。`observe` 會在交回原版前結算已辨識的補丁差異，輸出仍受限流。`off` 照原版不記。和 W102、W103、W112、W114 的開關互不影響。
 
@@ -6493,6 +6504,46 @@ console（`kept`／`logged`、`anomaly` 合計每 10 秒最多 20 行，超過�
 裝這刀的伺服器另外跑過 30 件（32.9 KB）與 50 件（54.7 KB）的屍體抬起、放進車廂、過伺服器重啟、取出、放下，逐件相同；70 件（超過 64 KB）照原版溢位。
 
 **部署**：伺服器 agent 包；client 包 0.3.11 的 standard、lowmem、compat。
+
+---
+
+<a id="2ee"></a>
+## 2ee. 跌倒弄髒的衣物沒有送給本人（W122，server，預設 on）
+
+**症狀**：多人遊戲裡玩家絆倒、翻欄杆跌倒或從高處摔下時，伺服器在衣物上加了髒污，玩家自己（和附近的人）卻看不到；之後客戶端一送自己的衣物外觀，W115 之前伺服器那份就被蓋回乾淨（原版多人等於跌倒不會髒），W115 之後伺服器留著、客戶端每送一次就記一行 `[ClothingStateGuard] kept via=SyncVisuals where=own … dirt-=`（本服 2026-12-06～12-08 每天 230～494 行、12～13 個帳號）。
+
+**根因**（javap 對 42.22.2 jar）：`IsoGameCharacter.fallenOnKnees(boolean)` 整段包在 `if (!GameClient.client)`，多人時只在伺服器跑。不是 god mode 時迴圈 4 次 `addDirt(part, Rand.Next(2,6), false)`（髒污落在蓋住那個部位的衣物 `ItemVisual`，沒有衣物才落在身體 `HumanVisual`），接著 `Rand.NextBool(4 + getPerkLevel(Nimble))`：沒中就直接 `return`，只有中了的破洞分支最後才 `IsoPlayer.syncVisuals()` 把外觀送出去。所以只有約 1/(4+靈巧等級) 的跌倒，客戶端會收到這次與之前累積的髒污。呼叫點：`BumpedState`（絆倒）、`ClimbOverFenceState`（翻欄杆跌倒）、`IsoGameCharacter` 高處摔落；原版 Lua 不呼叫。
+
+實機重現（2026-12-07，專用伺服器＋一個客戶端，一般帳號，穿丹寧襯衫與長褲，照原版酒醉絆倒觸發）：原版第 1、2、4 次跌倒伺服器的衣物髒污加總各 +0.89、+1.07、+0.64，本機 0 變化；第 3 次中了破洞分支，本機才一次收到全部；之後本機送出外觀，伺服器掉回本機的值。帶 W115 時伺服器留著，console 記三行 `kept … dirt-=`。
+
+**手術**：helper `zombie/mdc/FallDirtSync`；沿用 `IsoGameCharacter` 既有的 ClassPatch（W34、W88 共用），`fallenOnKnees (Z)V` 方法內改道 5 個呼叫（5 hits，各 3 bytes，堆疊形狀與 frames 不變）：唯一的 `INVOKEVIRTUAL getPerkLevel(PerkFactory$Perk)I` 改到 `FallDirtSync.getPerkLevel(IsoGameCharacter, Perk)`，4 個 `INVOKESTATIC Rand.NextBool(I)Z` 改到 `FallDirtSync.nextBool(I)`。`getPerkLevel` 剛好在髒污迴圈之後、破洞判定之前，god mode 與客戶端走不到；它照原版回傳技能等級，在伺服器、對象是玩家（不是動物）、`onlineId != -1` 時記下「下一次亂數是破洞判定」。`nextBool` 照原版取亂數；緊接的那一次（中間只有一個 `iadd`）沒中，才呼叫原版 `IsoPlayer.syncVisuals()`，送的和破洞分支同一組：`SyncClothing`、`SyncVisuals`、`HumanVisual` 都用 `sendToRelative` 送給本人與附近玩家。中了就只留原版在破洞與流血之後那一次：`HumanVisual` 的封包是 RELIABLE、不保證順序（`SyncClothing`、`SyncVisuals` 是 RELIABLE_ORDERED），同一次跌倒送兩份不同的身體外觀，較早那份晚到時會蓋掉這次的破洞與血。其他 3 次 `NextBool` 照原樣回傳。
+
+W122 發起的同步全服在任意 1 秒內最多 10 次（記最近 10 次的時間，最舊那次未滿 1 秒就不送），超過的那次照原版不送、只計 `throttled`。單一玩家正常跌倒相隔好幾秒、用不完名額，多人同時跌倒則共用這個上限，所以 `throttled` 增加不代表有人異常；它防的是異常頻繁的跌倒讓伺服器多送外觀。
+
+**例外與降級**：原版 `getPerkLevel`、`Rand.NextBool` 不包 try，例外照原版外拋（這時不同步）；記下的玩家在取亂數之前就清掉，亂數丟例外也不會留到下一次跌倒。`syncVisuals()` 丟 `RuntimeException`／`LinkageError` 時記 `anomaly`、不外拋，原版照常結束；`Error` 照常外拋。記錄失敗不影響同步與回傳值。
+
+console（`requested`、`anomaly` 合計每 10 秒最多 20 行，超過只計 `suppressed`）：
+
+```text
+[MinidoracatJavaPatch][FallDirtSync] 首次生效（-Dmdc.fallDirtSync=0|off 照原版）mode=<on|off>
+[MinidoracatJavaPatch][FallDirtSync] requested player=<帳號> #<n> throttled=<n> suppressed=<n> anomalies=<n>
+[MinidoracatJavaPatch][FallDirtSync] anomaly reason=<例外類別> anomalies=<n>
+```
+
+`requested` 只表示呼叫了原版 `syncVisuals()` 而且沒有丟例外，不保證封包送到：原版對還沒連妥的連線不送，送出失敗只記在原版自己的例外記錄。帳號裡的空白、控制字元與 `[ ] |` 印成底線。
+
+**已知限制**：客戶端在收到伺服器這一包之前已經送出的外觀封包晚到時，W115 仍會記一次 `kept … dirt-=`（可用 `requested` 行的時間與帳號對出來）。伺服器送出的外觀也會蓋掉客戶端剛加、還沒上傳的髒污，到下次同步才補齊；原版破洞分支與被攻擊時本來就這樣（推測，沒實測）。其他只在伺服器加髒、或只在客戶端減髒的來源這刀不處理。中破洞時沿用原版那一次；沒中而且沒超過上限時，W122 多請求同一組 3 種外觀封包（原版只有約 1/(4+靈巧等級) 中破洞的跌倒會送），超過上限時不補送。不同次跌倒之間、或跌倒與其他外觀更新之間，原版 `HumanVisual` 本來就不保證順序，這刀不處理。
+
+**開關**：`-Dmdc.fallDirtSync=on|off`（`0` 也是 off），預設 on，需重啟。off 照原版。
+
+**守門與驗證**：
+- SmokeCheck：存在理由——原版 `fallenOnKnees(Z)V` 的 `addDirt`、`getPerkLevel`、`IsoPlayer.syncVisuals` 各恰 1 次且依序出現，`getPerkLevel` 之後是 `IADD`、`Rand.NextBool(I)Z`、`IFNE`、`RETURN`，`Rand.NextBool(I)Z` 恰 4 次（變紅代表官方可能已修，先評估撤刀）；`fallenOnKnees`、`addDirt`、`IsoPlayer.syncVisuals`、`GameServer.syncVisuals`、`GameServer.syncHumanVisual` 五個原版方法本體 SHA 鎖（配負對照）；手術後方法文字等於原版只換那 5 個呼叫；helper 契約（原版 `getPerkLevel`、`Rand.NextBool` 不在 try 裡，記錄身分時排除動物與 `onlineId`；`nextBool` 的指令恰為取出記下的玩家、原版 `Rand.NextBool`、`afterRoll`、回傳，配「回傳值翻轉」「先取亂數再取出（補回參數順序）」兩個負對照；`afterRoll` 只經 `request` 同步、`syncVisuals` 在 try 裡；日誌 handler 型別鎖）。「只有沒中才同步」由 `FallDirtSyncTest` 的逐筆比對鎖。
+- `FallDirtSyncTest`（`build.ps1` 的 on、off、logthrow 三個 JVM）：把 jar 原版與手術後的 `fallenOnKnees(Z)V` 各搬成 static 方法、外部呼叫換成替身後逐筆比對事件順序；手術後的 `FallDirtSync.nextBool` 是真的，經真的 `Rand.NextBool` 取亂數，亂數由換進 `RandStandard` 的腳本化 `Random` 供給。原版沒中破洞時零同步、中了恰 1 次；on 沒中時在破洞判定之後多 1 次同步，中了只有原版那 1 次；off 兩種都和原版相同；god mode、客戶端、殭屍、動物、單機、`onlineId == -1` 不送；原版 `getPerkLevel` 丟例外時原樣外拋、不同步，下一次跌倒照常；破洞判定的亂數丟例外時原樣外拋、不同步，記下的玩家不留到下一次；`syncVisuals` 丟例外時不外拋、`Error` 照拋；連跌 12 次只送 10 次；時間窗用給定的時間值測、不靠等待：同一刻 10 次後，差 1 ns 滿 1 秒的那次拒絕、恰滿 1 秒才再放行，時間錯開時只歸還到期的名額；日誌限量；logthrow 在第一次跌倒前就讓日誌一寫就丟例外，首次生效行與 `requested` 行都爆掉時照送，改丟 `OutOfMemoryError` 時照常外拋。
+- 實機（2026-12-09，專用伺服器＋一個客戶端，一般帳號；只實測絆倒，翻欄杆與高處摔落讀碼確認走同一個方法，沒有另跑）：on 跌 10 次，每次跌完本機與伺服器一樣髒，`requested` 行數等於破洞判定沒中的次數，沒有 `kept … dirt-=`；加 `-Dmdc.clothingStateGuard=off` 時同樣每次一樣髒；W122 與 W115 都 off 時重現原版症狀。
+
+**部署**：伺服器 agent 包。patched class 不變（沿用 `IsoGameCharacter`），命中點 +5、helper +1。
+
+**退場**：`-Dmdc.fallDirtSync=off` 即回原版。官方讓沒中破洞的跌倒也送外觀，或 SmokeCheck 的存在理由／SHA 鎖轉紅時重估。撤刀時刪掉：`PatchConfig` 裡 `IsoGameCharacter` 的 `fallenOnKnees` 那個 `MethodOps`；SmokeCheck 的 `checkFallDirtSync`、`FALL_DIRT_LOCKED` 與註冊，並把 W88 檢查的 `patchedHere` 改回；`build.ps1` 的 `$helperEntries` 那一筆與 `[9zzza/10]`；`FallDirtSync.java` 與 `FallDirtSyncTest.java`。
 
 ---
 

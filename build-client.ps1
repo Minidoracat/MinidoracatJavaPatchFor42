@@ -11,7 +11,7 @@ if (-not (Test-Path -LiteralPath $JAVAC)) { throw '找不到 JDK 25' }
 $JAR = Join-Path $R 'work/projectzomboid.jar'
 if (-not (Test-Path -LiteralPath $JAR)) { throw '缺 work/projectzomboid.jar' }
 $GAME_VERSION = '42.23.0-RC2'
-$PACKAGE_VERSION = '0.3.11'
+$PACKAGE_VERSION = '0.3.13'
 $DIST = Join-Path $R 'dist-client-modular'
 $OUT = Join-Path $R 'work/out-client-modular'
 $GEN = Join-Path $R 'work/gen-client-modular'
@@ -688,6 +688,11 @@ package patches, the installer stops with code 7 and changes nothing.
   from PZ_Optimization's own jar first and the installer refuses and tells you why. The
   option takes effect at the next start: after turning it off, close the game, start it
   once more to the main menu and close it, then install.
+- Chad Optimizer (Workshop 3850632691, -javaagent:chadboot\ChadBoot.jar) cannot be used
+  with this package, not even the compatible version: it changes the same game classes
+  first, so most fixes do not take effect. The installer stops when the launch settings
+  have it. To use this package, remove Chad Optimizer first (Uninstall in its in-game
+  menu); do not delete the chadboot folder by hand.
 
 SAFETY
 - The installer only works on the exact game version it was built for: it checks the
@@ -811,6 +816,9 @@ $fixListZh
   Uninstall-PZ-Optimization.cmd），再安裝本包。
 - PZ_Optimization 的「Warm-start cache (Java AOT)」選項開著時，遊戲會先從它自己的 jar 載入 class，
   安裝器會說明原因並拒絕。選項下次啟動才生效：關掉後先關閉遊戲，再開一次遊戲到主選單後關閉，然後再安裝。
+- Chad Optimizer（Workshop 3850632691，-javaagent:chadboot\ChadBoot.jar）不能和本包一起用，相容版也一樣：
+  它會先改掉同一批遊戲 class，本包多數修補不會生效。啟動設定裡有它時安裝器會停下。要用本包，先移除它
+  （它遊戲內選單的移除（UNINSTALL））；不要手動刪 chadboot 資料夾。
 
 【以前裝過舊版】
 - 裝過有 Uninstall-Patches.bat 的版本：直接照上面安裝即可，會自動換成新版。
@@ -988,6 +996,11 @@ it finds them. When one of them replaces a class this package patches, the insta
 stops with code 7 and changes nothing. Do not delete just the files it lists: that mod's
 other files still need them. To keep that mod, install the compatible version (vehicle,
 map marker and corpse-carrying fixes only); the installer recommends it when another mod is in the way.
+Chad Optimizer (Workshop 3850632691, -javaagent:chadboot/ChadBoot.jar) cannot be used with
+this package, not even the compatible version: it changes the same game classes first, so
+most fixes do not take effect. The installer stops when the launch settings have it. To use
+this package, remove Chad Optimizer first (Uninstall in its in-game menu); do not delete the
+chadboot folder by hand.
 
 SAFETY
 - The installer only works on the exact game version it was built for: it checks the
@@ -1097,6 +1110,9 @@ Steam 更新或「驗證遊戲檔案的完整性」也可能把 Info.plist 換�
 安裝器看到時會提醒。它替換的 class 正好是本包要修補的時，安裝器會以 code 7 停止，不改任何檔案。
 不要只刪除它列出的檔案，那個 MOD 的其他檔案還需要它們。要保留那個 MOD，就裝相容版（只含車輛、地圖標記與搬屍體的修補）；
 有別的 MOD 擋著時，安裝器會建議你選它。
+Chad Optimizer（Workshop 3850632691，-javaagent:chadboot/ChadBoot.jar）不能和本包一起用，相容版也一樣：
+它會先改掉同一批遊戲 class，本包多數修補不會生效。啟動設定裡有它時安裝器會停下。要用本包，先移除它
+（它遊戲內選單的移除（UNINSTALL））；不要手動刪 chadboot 資料夾。
 
 【安全驗證】
 - 安裝器只接受對應版本的遊戲：寫入前會比對 projectzomboid.jar 與修補檔的 SHA-256；修補檔每次開遊戲也會再比對一次 jar。
@@ -1277,6 +1293,11 @@ it finds them. When one of them replaces a class this package patches, the insta
 stops with code 7 and changes nothing. Do not delete just the files it lists: that mod's
 other files still need them. To keep that mod, install the compatible version (vehicle,
 map marker and corpse-carrying fixes only); the installer recommends it when another mod is in the way.
+Chad Optimizer (Workshop 3850632691, -javaagent:chadboot/ChadBoot.jar) cannot be used with
+this package, not even the compatible version: it changes the same game classes first, so
+most fixes do not take effect. The installer stops when the launch settings have it. To use
+this package, remove Chad Optimizer first (Uninstall in its in-game menu); do not delete the
+chadboot folder by hand.
 
 SAFETY
 - The installer only works on the exact game version it was built for: it checks the
@@ -1400,6 +1421,9 @@ Steam 更新或「驗證遊戲檔案的完整性」也可能把 ProjectZomboid64
 安裝器看到時會提醒。它替換的 class 正好是本包要修補的時，安裝器會以 code 7 停止，不改任何檔案。
 不要只刪除它列出的檔案，那個 MOD 的其他檔案還需要它們。要保留那個 MOD，就裝相容版（只含車輛、地圖標記與搬屍體的修補）；
 有別的 MOD 擋著時，安裝器會建議你選它。
+Chad Optimizer（Workshop 3850632691，-javaagent:chadboot/ChadBoot.jar）不能和本包一起用，相容版也一樣：
+它會先改掉同一批遊戲 class，本包多數修補不會生效。啟動設定裡有它時安裝器會停下。要用本包，先移除它
+（它遊戲內選單的移除（UNINSTALL））；不要手動刪 chadboot 資料夾。
 
 【安全驗證】
 - 安裝器只接受對應版本的遊戲：寫入前會比對 projectzomboid.jar 與修補檔的 SHA-256；修補檔每次開遊戲也會再比對一次 jar。

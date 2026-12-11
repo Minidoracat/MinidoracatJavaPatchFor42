@@ -23,7 +23,8 @@ for /f "tokens=2 delims=:" %%C in ('chcp') do set "OLDCP=%%C"
 set "OLDCP=%OLDCP: =%"
 chcp 65001 >nul
 
-powershell -NoProfile -ExecutionPolicy Bypass -File "%SRC%Manage-Patches.ps1" -Action uninstall %*
+rem Full path: some PCs lack Windows PowerShell's folder in PATH (issue #5).
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%SRC%Manage-Patches.ps1" -Action uninstall %*
 set "RC=%ERRORLEVEL%"
 
 if not defined OLDCP goto :nocp

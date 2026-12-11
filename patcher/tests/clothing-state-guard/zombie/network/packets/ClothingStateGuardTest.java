@@ -869,6 +869,49 @@ public final class ClothingStateGuardTest {
                     after13e.size() == linesBefore13e + 1 && after13e.get(after13e.size() - 1).contains("\u2026"));
         }
 
+        // 13f. patch~ 重複部位（SyncClothing 同一部位送兩次、值都和伺服器一樣）：第二筆加 dup
+        // 13g. on：補丁外觀多種類（SyncVisuals 在沒有補丁的部位送 basic＋leather）印原始 mask m5，不和布料 3 混；observe：patch~ 印兩端補丁值
+        if (guard || observe) {
+            StubClothing cDup = clothing("Dup13f", 10, 0.0F, 0.0F, new int[0], new int[]{1}, new int[]{4}, new int[]{2}, new boolean[]{false});
+            me.getInventory().AddItem(cDup);
+            me.getWornItems().setItem(ItemBodyLocation.SHIRT, cDup);
+            sendClothing(me, conn, List.of(c1, cDup),
+                    List.of(copyPatchList(c1), List.of(new PatchSpec(1, 4, 2, false), new PatchSpec(1, 4, 2, false))));
+            expect("13f patch~ 重複部位印兩端值且加 dup", !rows(log, " patch~ part=1 obj=4/2/0>4/2/0 dup").isEmpty());
+        }
+        if (guard) {
+            StubClothing cMix = clothing("Mix13g", 10, 0.0F, 0.0F, new int[0], new int[0], new int[0], new int[0], new boolean[0]);
+            me.getInventory().AddItem(cMix);
+            me.getWornItems().setItem(ItemBodyLocation.SHIRT, cMix);
+            ItemVisual vMix = copySpec(cMix);
+            vMix.setBasicPatch(P3);
+            vMix.setLeatherPatch(P3);
+            sendVisuals(me, conn, List.of(c1.getVisual(), vMix),
+                    List.of(copyPatchList(c1), List.of()), new int[]{c1.getCondition(), cMix.getCondition()});
+            expect("13g 補丁外觀多種類印 fabric=m5", !rows(log, " patch+ part=3 lvl=? fabric=m5").isEmpty()
+                    && cMix.getVisual().getBasicPatch(P3) == 0.0F && cMix.getVisual().getLeatherPatch(P3) == 0.0F);
+            // 13h. on：伺服器外觀有補丁旗標、卻沒有補丁物件的部位，SyncVisuals 的 patch~ 印 obj=-
+            StubClothing cBare = clothing("Bare13h", 10, 0.0F, 0.0F, new int[0], new int[0], new int[0], new int[0], new boolean[0]);
+            cBare.getVisual().setBasicPatch(P2);
+            me.getInventory().AddItem(cBare);
+            me.getWornItems().setItem(ItemBodyLocation.SHIRT, cBare);
+            ItemVisual vBare = copySpec(cBare);
+            vBare.setDenimPatch(P2);
+            sendVisuals(me, conn, List.of(c1.getVisual(), vBare),
+                    List.of(copyPatchList(c1), List.of()), new int[]{c1.getCondition(), cBare.getCondition()});
+            expect("13h 伺服器沒有補丁物件時 patch~ 印 obj=-", !rows(log, " patch~ part=2 vis=1>3 obj=-").isEmpty());
+        } else if (observe) {
+            // observe 的 SyncVisuals 比對原版套用前後的補丁物件（2c 原版中途丟例外、走不到比對，這裡另送一包合法的）
+            StubClothing cObs = clothing("Obs13g", 10, 0.0F, 0.0F, new int[0], new int[]{1}, new int[]{5}, new int[]{1}, new boolean[]{false});
+            me.getInventory().AddItem(cObs);
+            me.getWornItems().setItem(ItemBodyLocation.SHIRT, cObs);
+            ItemVisual vObs = copySpec(cObs);
+            vObs.setDenimPatch(P1);
+            sendVisuals(me, conn, List.of(c1.getVisual(), vObs),
+                    List.of(copyPatchList(c1), List.of(new PatchSpec(1, 10, 2, true))), new int[]{c1.getCondition(), cObs.getCondition()});
+            expect("13g observe SyncVisuals patch~ 印套用前後兩端補丁值", !rows(log, " patch~ part=1 obj=5/1/0>10/2/1").isEmpty());
+        }
+
         // -----------------------------------------------------------------
         // 14. log 格式（observe 帶 cond=）、off 與 vanilla 驗證
         // -----------------------------------------------------------------
@@ -881,6 +924,12 @@ public final class ClothingStateGuardTest {
             expect("14 SyncVisuals log 含 hole-=", !rows(log, guard ? "hole-=2" : "hole-=1").isEmpty());
             expect("14 SyncVisuals log 含 blood-= 與 dirt-=", !rows(log, "blood-=").isEmpty() && !rows(log, "dirt-=").isEmpty());
             expect("14 patch+ / patch~ log 格式", !rows(log, "patch+ part=").isEmpty() && !rows(log, "patch~ part=").isEmpty());
+            // 方向一律「伺服器>送來的」：2a SyncItemFields 的 P1（伺服器 5/1/0、封包 10/3/hasHole）
+            expect("14 patch~ SyncItemFields 印兩端補丁值", !rows(log, " patch~ part=1 obj=5/1/0>10/3/1").isEmpty());
+            if (guard) {
+                // 2c SyncVisuals：P1 伺服器 basic（mask 1）、封包 denim（mask 2），伺服器補丁物件 5/1/0
+                expect("14 patch~ SyncVisuals 印外觀 mask 兩端與伺服器補丁", !rows(log, " patch~ part=1 vis=1>2 obj=5/1/0").isEmpty());
+            }
             if (observe) {
                 expect("14 observe 帶 cond= 差異", !rows(log, "cond=10\u21926").isEmpty());
             }
