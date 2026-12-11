@@ -42,7 +42,6 @@ public final class AnimalLoopSoundGateTest {
     static int vocalCalls;
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         String mode = args[0];
         boolean vanilla = mode.equals("vanilla");
         GameServer.server = true;

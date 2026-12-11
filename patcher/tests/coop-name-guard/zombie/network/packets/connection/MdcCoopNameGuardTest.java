@@ -41,7 +41,6 @@ public final class MdcCoopNameGuardTest {
     private static List<UdpConnection> connections;
 
     public static void main(String[] args) throws Exception {
-        RandStandard.INSTANCE.init();
         GameServer.server = true;
         String want = args.length > 0 ? args[0] : "enforce";
         int wantMode = switch (want) {
@@ -137,7 +136,7 @@ public final class MdcCoopNameGuardTest {
     // ------------------------------------------------------------ fixture
 
     private static void setUpWorld(String... accounts) throws Exception {
-        Core.gameSaveWorld = WORLD;
+        Core.gameSaveWorld(WORLD);
         Class.forName("org.sqlite.JDBC");
         Connection db = DriverManager.getConnection("jdbc:sqlite::memory:");
         try (Statement st = db.createStatement()) {

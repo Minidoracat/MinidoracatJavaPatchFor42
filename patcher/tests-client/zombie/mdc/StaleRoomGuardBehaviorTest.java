@@ -39,7 +39,6 @@ public final class StaleRoomGuardBehaviorTest {
 
     public static void main(String[] args) throws Exception {
         boolean off = args.length > 0 && args[0].equals("off");
-        RandStandard.INSTANCE.init();
         int failed = 0;
 
         IsoChunk stale = staleChunk(true);

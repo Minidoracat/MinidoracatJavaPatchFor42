@@ -49,7 +49,6 @@ public final class GameEntityTrafficTest {
     private static IsoGridSquare playerSquare;
 
     public static void main(String[] args) throws Exception {
-        RandStandard.INSTANCE.init();
         GameServer.server = true;
 
         String want = args.length > 0 ? args[0] : "enforce";
@@ -379,6 +378,7 @@ public final class GameEntityTrafficTest {
         setAny(player, "health", 1.0f);
         setDeclared(IsoMovingObject.class, player, "current", playerSquare);
         player.cheats = new PlayerCheats();
+        setDeclared(IsoPlayer.class, player, "extraInfoFlags", new PlayerCheats());
         setDeclared(IsoMovingObject.class, player, "x", x);
         setDeclared(IsoMovingObject.class, player, "y", y);
         c.players[slot] = player;

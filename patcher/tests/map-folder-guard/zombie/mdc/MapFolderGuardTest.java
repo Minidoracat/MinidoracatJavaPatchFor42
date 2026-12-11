@@ -163,7 +163,7 @@ public final class MapFolderGuardTest {
         GameServer.server = true;
         GameClient.client = false;
         GameServer.gameMap = list;
-        Core.gameMap = MISSING;
+        Core.gameMap(MISSING);
         logBuf.reset();
         ArrayList<String> got = MapFolderGuard.getLotDirectories(new IsoMetaGrid());
         List<String> rows = rows();
@@ -176,12 +176,12 @@ public final class MapFolderGuardTest {
         GameServer.server = true;
         GameClient.client = false;
         GameServer.gameMap = list;
-        Core.gameMap = list.split(";")[0].trim();   // GameServer.main：Core.gameMap＝第一項
+        Core.gameMap(list.split(";")[0].trim());   // GameServer.main：Core.gameMap＝第一項
         logBuf.reset();
         Round r = create("伺服器 " + list);
         r.gameMapSame = GameServer.gameMap == list;
         r.gameMap = GameServer.gameMap;
-        r.coreMap = Core.gameMap;
+        r.coreMap = Core.gameMap();
         ByteBuffer bb = ByteBuffer.allocate(4096);
         writeGameMap.invoke(null, new ByteBufferWriter(bb));
         bb.flip();
@@ -194,7 +194,7 @@ public final class MapFolderGuardTest {
         GameServer.server = false;
         GameClient.client = true;
         GameClient.gameMap = sent;
-        Core.gameMap = sent.contains(";") ? sent.split(";")[0].trim() : sent.trim();
+        Core.gameMap(sent.contains(";") ? sent.split(";")[0].trim() : sent.trim());
         logBuf.reset();
         try {
             return create("客戶端 " + sent);
@@ -266,7 +266,6 @@ public final class MapFolderGuardTest {
         Files.writeString(maps.resolve("Bravo").resolve("map.info"), "title=Bravo\n");
 
         // DebugLog 與 ZomboidFileSystem.searchFolders 的前置條件（server 才不碰 Core 的畫面迴圈）
-        RandStandard.INSTANCE.init();
         GameServer.server = true;
         logBuf = new ByteArrayOutputStream();
         DebugType.General.setLogSeverity(LogSeverity.All);

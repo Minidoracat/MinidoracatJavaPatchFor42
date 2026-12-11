@@ -35,7 +35,6 @@ public final class MdcUnseatedVehicleWatchTest {
     private static boolean oom;
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();   // DebugLog／setNetPlayerAuthorization 經 GameClient → ServerOptions 呼叫 Rand
         GameServer.server = true;
         if ("logthrow".equals(args[0])) {
             logThrow();

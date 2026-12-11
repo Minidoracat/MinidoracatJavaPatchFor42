@@ -10,7 +10,7 @@ $JAVAC = Join-Path $JDK 'bin/javac.exe'
 if (-not (Test-Path -LiteralPath $JAVAC)) { throw '找不到 JDK 25' }
 $JAR = Join-Path $R 'work/projectzomboid.jar'
 if (-not (Test-Path -LiteralPath $JAR)) { throw '缺 work/projectzomboid.jar' }
-$GAME_VERSION = '42.22.2'
+$GAME_VERSION = '42.23.0-RC4'
 $PACKAGE_VERSION = '0.3.13'
 $DIST = Join-Path $R 'dist-client-modular'
 $OUT = Join-Path $R 'work/out-client-modular'
@@ -96,8 +96,8 @@ $recipes = @(
     # 相容版：只裝 PZ_Optimization 這類 MOD 不替換的 class（PatchConfig.clientCompat），helper 只帶這幾刀用到的
     @{ id='client-fixes-compat'; mode='client-compat'; name='客戶端修復・相容版（只含車輛、地圖標記與搬屍體修補）'; nameEn='Client fixes - compatible (vehicle, map marker and corpse-carrying fixes only)'; version="v3.12-compat($sourceRef)"; requires=@('core'); group='client-fixes';
        helpers=@('zombie/mdc/PatchInfo.class', 'zombie/mdc/VehicleAnimGate.class', 'zombie/mdc/VehicleAnimGate$PoseState.class',
-                 'zombie/mdc/VehicleClampGuard.class', 'zombie/mdc/VehicleOrphanGuard.class', 'zombie/vehicles/MdcVehicleSinkGuard.class',
-                 'zombie/mdc/VehicleModelRebind.class', 'zombie/mdc/MapSymbolMemo.class', 'zombie/mdc/MapSymbolMemo$Slot.class',
+                 'zombie/mdc/VehicleClampGuard.class', 'zombie/vehicles/MdcVehicleSinkGuard.class',
+                 'zombie/mdc/MapSymbolMemo.class', 'zombie/mdc/MapSymbolMemo$Slot.class',
                  'zombie/mdc/CorpseItemBuffer.class') }
 )
 $modules = @()
@@ -230,24 +230,14 @@ foreach ($id in @('client-fixes-standard', 'client-fixes-lowmem', 'client-fixes-
         & $JAVA --enable-native-access=ALL-UNNAMED @jvmArgs -cp $cp zombie.mdc.VehicleClampGuardBehaviorTest $run[0]
         Assert-Ok "VehicleClampGuardBehaviorTest $($run[0]) $id"
     }
-    # W62／W63：on、只關 W62、只關 W63 各跑一次（關掉的那一把必須與原版相同，另一把照常）
-    foreach ($run in @(@('on', @()), @('updateOff', @('-Dmdc.vehicleOrphanUpdate=off')), @('recallOff', @('-Dmdc.driverRecallGuard=off')))) {
-        $jvmArgs = @($run[1])
-        & $JAVA --enable-native-access=ALL-UNNAMED @jvmArgs -cp $cp zombie.mdc.VehicleOrphanGuardBehaviorTest $run[0]
-        Assert-Ok "VehicleOrphanGuardBehaviorTest $($run[0]) $id"
-    }
+    # W62／W63（VehicleOrphanGuardBehaviorTest）已於 42.23.0-RC2 退役（官方已修）
     # W65：on 與 off 各跑一次（off＝kill switch 實跑，車照原版留在地板下、翻覆的也不扶正＝原版負對照）
     foreach ($run in @(@('on', @()), @('off', @('-Dmdc.vehicleSinkGuard=off')))) {
         $jvmArgs = @($run[1])
         & $JAVA --enable-native-access=ALL-UNNAMED @jvmArgs -cp $cp zombie.vehicles.MdcVehicleSinkGuardBehaviorTest $run[0]
         Assert-Ok "MdcVehicleSinkGuardBehaviorTest $($run[0]) $id"
     }
-    # W108：on 與 off 各跑一次（off＝kill switch 實跑，收養後 ModelInfo.part 仍指舊零件＝原版負對照）
-    foreach ($run in @(@('on', @()), @('off', @('-Dmdc.vehicleModelRebind=off')))) {
-        $jvmArgs = @($run[1])
-        & $JAVA --enable-native-access=ALL-UNNAMED @jvmArgs -cp $cp zombie.mdc.VehicleModelRebindBehaviorTest $run[0]
-        Assert-Ok "VehicleModelRebindBehaviorTest $($run[0]) $id"
-    }
+    # W108（VehicleModelRebindBehaviorTest）已於 42.23.0-RC2 退役（官方已修）
     # W117：on、verify、off 各跑一次（off＝kill switch 實跑）。主情境與之後一幀的摘要必須和原版相同；迴圈進行中改安全屋
     # 成員的那一幀 verify、off 和原版相同，on 必須不同（負對照：記憶真的生效、測試分得出差別）
     foreach ($run in @(@('on', @()), @('verify', @('-Dmdc.mapSymbolMemo=verify')), @('off', @('-Dmdc.mapSymbolMemo=off')))) {
@@ -449,14 +439,14 @@ $fixListEn = @"
 - Players, zombies and vehicles turn invisible (only the shadow and name tag remain).
 - Walking or driving into an area with player-built houses: an error in the
   bottom-right, the screen goes black and you are disconnected to the main menu
-  (a game bug since 42.21.0, still in 42.22.2; it happens when someone builds or tears
+  (a game bug since 42.21.0, still in 42.23.0-RC4; it happens when someone builds or tears
   something down nearby while that part of the map is loading).
 - Mod vehicles with many moving parts (KI5, rSemiTruck and similar) cost frame time
   even when parked: their doors, hoods and windows are re-animated every frame.
   Parked vehicles no longer recompute an unchanged pose (the picture stays the same).
 - Driving into a black area that has not loaded yet: the vehicle is suddenly thrown
   tens or hundreds of tiles away, into woods or water (a game bug since 42.21.0, still
-  in 42.22.2). It is now pulled back into the loaded area right next to it, as the game
+  in 42.23.0-RC4). It is now pulled back into the loaded area right next to it, as the game
   intends.
 - After a big fight the floor is covered in blood and the frame rate drops: each time a
   chunk is redrawn, the game scans the whole blood list of each of its 8 neighbours to
@@ -466,9 +456,6 @@ $fixListEn = @"
   drops while the map is open: for every marker on every frame, the game searches all of
   the server's factions and safehouses to see whether you share one with the marker's
   author. Each name is now looked up once per map redraw (the picture stays the same).
-- Single player: leave a car with the engine running and walk away; when you come back
-  its doors and hood are out of place and will not open. The door and hood models now
-  follow the car's current parts.
 - An item without a model throws an error every frame, on the floor or in your hand. It
   is now drawn as an icon on the floor and shows no model in your hand.
 - Stacked furniture: once one tile holds more than 8 different surface heights (for
@@ -484,7 +471,7 @@ If you have never seen these problems, you do not need this package.
 "@
 $modulesEn = @"
 - Client fixes: the standard variant raises the texture wait limit to 4 GiB (use it with
-  32 GB RAM or more); the low-memory variant keeps the vanilla 50 MiB limit. Choose one
+  32 GB RAM or more); the low-memory variant keeps the vanilla 64 MiB limit. Choose one
   of these two or the compatible version below.
   Both include the texture leak fixes, a chunk-streaming log for black-edge reports
   (logging only), the player-built room disconnect fix (a chunk whose rooms were rebuilt
@@ -497,19 +484,14 @@ $modulesEn = @"
   square that has not loaded, the game pulls it back into the chunk it is listed in, but
   that chunk may already have been unloaded and reused somewhere else; the vehicle is now
   pulled into the nearest adjacent loaded chunk instead, or, if no neighbour is loaded,
-  left where it is (the game has already stopped it) until that area loads. Two related
-  fixes for a vehicle left on an unloaded chunk with you aboard: the vehicle keeps
-  updating (vanilla stops sending its position and the engine goes silent), and the
-  server's old position no longer pulls the driver back when this client is driving it.
+  left where it is (the game has already stopped it) until that area loads.
   Both also include the room table race fix: the map-loading thread and a rebuild of
   nearby player-built buildings no longer change the same room tables at the same time
   (vanilla can disconnect you with an error such as "isoRoom is null"). Both also include
   a floor blood speed-up that keeps the picture identical: drawing a chunk only looks at
   the splats of its neighbours that lie near the shared edge instead of scanning their
   whole lists (checked against a full scan now and then; any difference switches it off
-  for the session). Both also include the car door fix: in single player, after you walk away
-  from a car with the engine running and come back, the door and hood models are rebound
-  to the car's current parts so they line up and open again. Both also include the fix
+  for the session). Both also include the fix
   for items without a model (vanilla throws an error every frame for such an item on the
   floor or in the hand; it is now drawn as an icon on the floor and shows no model in the
   hand) and the stacked furniture fix (more than 8 surface heights on one tile no longer
@@ -522,14 +504,14 @@ $modulesEn = @"
   player; on a server that step is done by the server and needs the same fix there; corpses
   over 64 KB behave as before).
   JVM flags -Dmdc.staleRoomHeal=off, -Dmdc.vehAnimSkip=off,
-  -Dmdc.boneReparentFast=off, -Dmdc.vehicleClampGuard=off, -Dmdc.vehicleOrphanUpdate=off,
-  -Dmdc.driverRecallGuard=off, -Dmdc.metaGridLock=off, -Dmdc.bloodSplatIndex=off,
-  -Dmdc.vehicleModelRebind=off, -Dmdc.itemModelNullGuard=off, -Dmdc.heldModelNullGuard=off,
+  -Dmdc.boneReparentFast=off, -Dmdc.vehicleClampGuard=off,
+  -Dmdc.metaGridLock=off, -Dmdc.bloodSplatIndex=off,
+  -Dmdc.itemModelNullGuard=off, -Dmdc.heldModelNullGuard=off,
   -Dmdc.surfaceOffsetGuard=off, -Dmdc.mapSymbolMemo=off and -Dmdc.corpseItemBuffer=off turn them off; -Dmdc.agent=off turns the whole package off (add them to vmArgs in
   ProjectZomboid64.json).
 - Client fixes, compatible version: only the fixes in classes that mods such as
   PZ_Optimization leave alone: the vehicle fixes (unchanged pose skip, teleport, vehicle
-  left on an unloaded chunk, vehicle under the floor, car doors after walking away), the
+  under the floor), the
   shared map marker speed-up and the loaded-corpse fix. The texture, room-disconnect,
   room-table, floor blood, item-without-model, stacked furniture and chunk-streaming fixes are not in it. Choose it only when
   you use such a mod.
@@ -542,17 +524,15 @@ $modulesEn = @"
 $fixListZh = @"
 - 隊友、殭屍、車輛看不到，只剩影子和名牌。
 - 走進或開車進入有自建房的區域時，右下角跳錯、畫面一黑，被斷線送回主選單
-  （42.21.0 起的官方 bug，42.22.2 仍在：那一帶地圖載入途中剛好有人在附近蓋或拆東西時發生）。
+  （42.21.0 起的官方 bug，42.23.0-RC4 仍在：那一帶地圖載入途中剛好有人在附近蓋或拆東西時發生）。
 - KI5、rSemiTruck 這類門、引擎蓋、車窗會動的模組車，停著也每幀重算動畫，車多的地方會卡；
   停著沒變的車不再重算（畫面不變）。
-- 開車開進還沒載入的黑色區域時，車突然被丟到幾十到幾百格外（樹林、水裡）（42.21.0 起的官方 bug，42.22.2 仍在）；
+- 開車開進還沒載入的黑色區域時，車突然被丟到幾十到幾百格外（樹林、水裡）（42.21.0 起的官方 bug，42.23.0-RC4 仍在）；
   改成照遊戲原意拉回旁邊已載入的地方。
 - 大戰之後地上滿是血跡、畫面變卡：每重畫一個 chunk，遊戲就把 8 個鄰居的血跡清單整份掃一遍，
   只為了找出靠近交界的那幾筆；改成直接查靠那一邊的血跡（畫面不變）。
 - 伺服器上分享給陣營或安全屋的地圖標記很多時，開著地圖畫面變卡：每一幀對每一則標記，遊戲都把全服的陣營和安全屋找一遍，
   看你和作者是不是同一個陣營或安全屋；改成每畫一次地圖，每個名字只找一次（畫面不變）。
-- 單機時引擎沒熄火就下車走遠，回來後車門、引擎蓋位置跑掉而且打不開；
-  改成讓門與引擎蓋的模型跟著車上現在的零件。
 - 沒有模型的物品放在地上或拿在手上，每幀都跳錯誤；改成地上畫成圖示、手上不掛模型。
 - 同一格疊出超過 8 種檯面高度（例如矮箱疊到第 9 層）後，在那格放上或拿走東西都跳錯誤、地上物品高度沒更新；
   改成所有高度都照算。
@@ -563,20 +543,17 @@ $fixListZh = @"
 "@
 $modulesZh = @"
 - 客戶端修復：標準版把貼圖等待門檻放寬到 4 GiB（建議 32GB 以上 RAM）；
-  省記憶體版保留原版 50 MiB 門檻。這兩版和下面的相容版三者擇一。另附黑邊時的串流紀錄（只記錄不改行為）。
+  省記憶體版保留原版 64 MiB 門檻。這兩版和下面的相容版三者擇一。另附黑邊時的串流紀錄（只記錄不改行為）。
   兩版都含自建房斷線修補：chunk 載入途中自建房被重建時，照遊戲更新已載入 chunk 的方式
   把格子重新綁到新房間，不再斷線。
   兩版也都含兩項車輛動畫加速，畫面與原版相同：零件姿勢沒變就不重算（不定期抽查一次完整重算，
   不一致就本次遊戲停用），以及模型沒有骨頭改掛時，每根骨頭的檢查不再配置物件。
   兩版都含開車瞬移修補：車開到還沒載入的格子時，遊戲會把車拉回它登記的 chunk，
   但那個 chunk 可能已經卸載並被重用到別處；改成拉進相鄰最近的已載入 chunk，相鄰都沒載入就留在原地（遊戲已經讓車停住）等載入。
-  兩版也含兩項相關修補（車上有你、車卻被留在已卸載的 chunk 上時）：車照常更新（原版會停止送位置、引擎聲消失），
-  以及你自己開的車不會再被伺服器的舊位置把駕駛拉回去。
   兩版也含房間表同時寫入修補：背景載入地圖和重建附近的自建建築不再同時改同一份房間表
   （原版會跳出「isoRoom is null」這類錯誤並斷線）。
   兩版也含地上血跡加速，畫面與原版相同：畫一個 chunk 時，鄰居的血跡只看靠交界那一邊的，不再整份掃過
   （不定期抽查一次整份掃描，不一致就本次遊戲停用）。
-  兩版也含車門修補：單機時引擎沒熄火下車走遠再回來，門與引擎蓋的模型改綁到車上現在的零件，位置對得上、也打得開。
   兩版也含沒有模型的物品修補（原版這種物品放在地上或拿在手上每幀都跳錯誤；改成地上畫成圖示、手上不掛模型），
   以及疊高家具修補（同一格超過 8 種檯面高度不再跳錯誤，地上物品照所有高度吸附）。
   兩版也含分享地圖標記加速，畫面與原版相同：畫一次地圖時，每個名字的陣營和安全屋只查一次，不再每則標記各查一次
@@ -584,12 +561,12 @@ $modulesZh = @"
   兩版也含屍體物品緩衝的修補（20,000 bytes 加大到 64 KB：抬起超過 20 KB 的屍體時不再每個 tick 跳 Lua 錯誤，
   單機把這種屍體放進車廂或容器不再失敗；連線時這一步由伺服器執行，伺服器也要有同一個修補；超過 64 KB 的照舊）。
   JVM 參數 -Dmdc.staleRoomHeal=off、-Dmdc.vehAnimSkip=off、-Dmdc.boneReparentFast=off、
-  -Dmdc.vehicleClampGuard=off、-Dmdc.vehicleOrphanUpdate=off、-Dmdc.driverRecallGuard=off、
-  -Dmdc.metaGridLock=off、-Dmdc.bloodSplatIndex=off、-Dmdc.vehicleModelRebind=off、
+  -Dmdc.vehicleClampGuard=off、
+  -Dmdc.metaGridLock=off、-Dmdc.bloodSplatIndex=off、
   -Dmdc.itemModelNullGuard=off、-Dmdc.heldModelNullGuard=off、-Dmdc.surfaceOffsetGuard=off、-Dmdc.mapSymbolMemo=off、-Dmdc.corpseItemBuffer=off 可分別關閉；-Dmdc.agent=off 關掉整包
   （加在 ProjectZomboid64.json 的 vmArgs）。
 - 客戶端修復・相容版：只含 PZ_Optimization 這類 MOD 不替換的 class 裡的修補：車輛修補
-  （靜止姿勢跳過、開車瞬移、車留在已卸載的 chunk、車掉到地板下、下車走遠後車門打不開）、分享地圖標記加速與屍體物品緩衝的修補；沒有貼圖、自建房斷線、房間表、地上血跡、沒有模型的物品、疊高家具與串流紀錄這幾項。
+  （靜止姿勢跳過、開車瞬移、車掉到地板下）、分享地圖標記加速與屍體物品緩衝的修補；沒有貼圖、自建房斷線、房間表、地上血跡、沒有模型的物品、疊高家具與串流紀錄這幾項。
   只在和這類 MOD 一起用時選它。
 - DevProfiler：效能分析工具，介面需另在遊戲 MOD 管理器啟用 MinidoracatDevProfilerFor42。
   installed 只代表檔案驗證通過；hook observed 才代表本次 JVM 走到該掛點。

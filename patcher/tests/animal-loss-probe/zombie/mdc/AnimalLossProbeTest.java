@@ -49,7 +49,6 @@ public final class AnimalLossProbeTest {
         String mode = args.length == 0 ? "on" : args[0];
         boolean on = !"off".equals(mode);
         boolean spareOn = !"spare-off".equals(mode);
-        zombie.core.random.RandStandard.INSTANCE.init();
         GameServer.server = true;
         logBuf = new ByteArrayOutputStream();
         DebugType.General.setLogSeverity(LogSeverity.All);

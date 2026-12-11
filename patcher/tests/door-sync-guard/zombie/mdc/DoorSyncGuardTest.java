@@ -63,7 +63,6 @@ public final class DoorSyncGuardTest {
 
     public static void main(String[] args) throws Exception {
         String mode = args[0];
-        zombie.core.random.RandStandard.INSTANCE.init();
         GameServer.server = true;
         logBuf = new ByteArrayOutputStream();
         DebugType.General.setLogSeverity(LogSeverity.All);

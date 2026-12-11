@@ -65,7 +65,6 @@ public final class WorldMapChangeCountTest {
         String mode = args.length == 0 ? "on" : args[0];
         on = "on".equals(mode);
         // DebugLog 格式化鏈與 ServerOptions／PacketTypes 靜態鏈的前置條件（同 SyncIsoObjectProbeTest）。
-        RandStandard.INSTANCE.init();
         GameServer.server = true;
         logBuf = new ByteArrayOutputStream();
         DebugType.General.setLogSeverity(LogSeverity.All);
@@ -299,6 +298,7 @@ public final class WorldMapChangeCountTest {
         IsoPlayer p = alloc(IsoPlayer.class);
         setAny(p, "health", 1.0f);
         p.cheats = new PlayerCheats();
+        setDeclared(IsoPlayer.class, p, "extraInfoFlags", new PlayerCheats());
         p.username = "Player-B";
         p.onlineId = ID;
         p.role = new Role("user");

@@ -73,7 +73,6 @@ public final class AnimalUpdateGuardTest {
     private static int failed;
 
     public static void main(String[] args) throws Exception {
-        RandStandard.INSTANCE.init();
         GameServer.server = true;
 
         final String mode = args.length > 0 ? args[0] : "enforce";
@@ -404,12 +403,12 @@ public final class AnimalUpdateGuardTest {
     private static Method guardEntry() throws ReflectiveOperationException {
         return Class.forName("zombie.mdc.AnimalUpdateGuard")
                 .getDeclaredMethod("onServerPacket", PacketTypes.PacketType.class,
-                        ByteBufferReader.class, UdpConnection.class);
+                        ByteBufferReader.class, UdpConnection.class, long.class);
     }
 
     private static Throwable invokeDirect(Method entry, PacketTypes.PacketType type, ByteBuffer payload) {
         try {
-            entry.invoke(null, type, new ByteBufferReader(payload), conn);
+            entry.invoke(null, type, new ByteBufferReader(payload), conn, 0L);
             return null;
         } catch (InvocationTargetException e) {
             return e.getCause();
@@ -649,12 +648,12 @@ public final class AnimalUpdateGuardTest {
         }
 
         @Override
-        public boolean isLimitExceeded(PacketTypes.PacketType packetType) {
+        public zombie.network.anticheats.Result validateRate(PacketTypes.PacketType packetType, long time) {
             this.delegated.merge(packetType, 1, Integer::sum);
             if (delegationFailure != null) {
                 throw delegationFailure;
             }
-            return false;
+            return zombie.network.anticheats.Result.ACCEPT;
         }
     }
 

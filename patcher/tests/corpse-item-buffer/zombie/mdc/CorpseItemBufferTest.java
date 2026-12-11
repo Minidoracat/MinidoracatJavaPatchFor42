@@ -32,7 +32,6 @@ public final class CorpseItemBufferTest {
         boolean isVanilla = "vanilla".equals(mode);
         boolean expectOn = "on".equals(mode);
 
-        RandStandard.INSTANCE.init();
 
         if (!isVanilla) {
             expect("旗標與 argv 相符（" + mode + "）", CorpseItemBuffer.enabledForTest() == expectOn);
@@ -121,7 +120,7 @@ public final class CorpseItemBufferTest {
         int wantLimit = src.length - 2 + 8;
         boolean headerOk = bd.limit() == wantLimit
                 && bd.get(0) == 'W' && bd.get(1) == 'V' && bd.get(2) == 'E' && bd.get(3) == 'R'
-                && bd.getInt(4) == 251;
+                && bd.getInt(4) == zombie.iso.IsoWorld.WorldVersion;
         boolean bodyOk = headerOk;
         if (bodyOk) {
             for (int i = 2; i < src.length; i++) {
@@ -131,7 +130,7 @@ public final class CorpseItemBufferTest {
                 }
             }
         }
-        expect(label + "：byteData 長度 " + bd.limit() + "（預期 " + wantLimit + "）、WVER+251 與內容逐位元一致",
+        expect(label + "：byteData 長度 " + bd.limit() + "（預期 " + wantLimit + "）、WVER+" + zombie.iso.IsoWorld.WorldVersion + " 與內容逐位元一致",
                 headerOk && bodyOk);
     }
 

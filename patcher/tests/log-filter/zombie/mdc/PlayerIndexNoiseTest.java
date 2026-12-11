@@ -27,7 +27,6 @@ public final class PlayerIndexNoiseTest {
     private static final ByteArrayOutputStream LOG = new ByteArrayOutputStream();
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();   // DebugLog 第一次寫行時經 GameClient → ServerOptions 呼叫 Rand
         ByteArrayOutputStream log = LOG;
         DebugType.Multiplayer.setLogSeverity(zombie.debug.LogSeverity.All);   // 先觸發 DebugLog 初始化：init 會把輸出串流設回 System.out／err
         DebugLog.getInstance().setStdOut(log);

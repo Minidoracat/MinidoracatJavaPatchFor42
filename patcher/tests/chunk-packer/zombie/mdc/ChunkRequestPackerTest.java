@@ -39,7 +39,6 @@ public final class ChunkRequestPackerTest {
         EXPECT_MERGE = APPLY && !noBudget;
 
         // 真路徑（packQueue 的 MODE 分流）需要已播種的全域 Rand（PlayerDownloadServer ctor 用 Rand 命名 worker）
-        RandStandard.INSTANCE.init();
         realPathModeDispatch();
 
         if (MODE == ChunkRequestPacker.MODE_OFF) {

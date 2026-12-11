@@ -1,4 +1,4 @@
-# build.ps1 — 建置 PZ 伺服器 loose-class patch
+﻿# build.ps1 — 建置 PZ 伺服器 loose-class patch
 # 需求：JDK 25（42.19 unstable jar 已是 class file v69）、lib/asm-*.jar 9.8、
 #       work/projectzomboid.jar（從目標伺服器拉取的權威 jar）
 $ErrorActionPreference = 'Stop'
@@ -117,7 +117,6 @@ $helperEntries = @(
     'zombie/mdc/AnimalSpawnGuard.class',
     'zombie/characters/animals/MdcAnimalCellSave.class',
     'zombie/characters/animals/MdcAnimalSave.class',
-    'zombie/mdc/AnimalMetaSnapshot.class',
     'zombie/mdc/AnimalDeathLedger.class',
     'zombie/mdc/ProcessItemsGuard.class',
     'zombie/mdc/ProcessItemsIndex.class',
@@ -165,14 +164,12 @@ $helperEntries = @(
     'zombie/mdc/SpriteUpdateGuard.class',
     'zombie/mdc/SpriteUpdateGuard$Ctx.class',
     'zombie/mdc/ZombieReuseOwner.class',
-    'zombie/network/packets/MdcLightSettingsGuard.class',
     'zombie/network/packets/MdcItemModDataGuard.class',
     'zombie/network/packets/MdcItemStatsGuard.class',
     'zombie/network/packets/MdcReadPagesGuard.class',
     'zombie/network/packets/MdcClothingStateGuard.class',
     'zombie/network/packets/MdcObjectModDataGuard.class',
     'zombie/network/packets/MdcObjectModDataGuard$Rules.class',
-    'zombie/network/packets/MdcWornItemGuard.class',
     'zombie/core/MdcTransactionExtraGuard.class',
     'zombie/mdc/PlayerLosFilter.class',
     'zombie/mdc/PlayerLosFilter$Filter.class',
@@ -183,12 +180,9 @@ $helperEntries = @(
     'zombie/mdc/PveDeathLog.class',
     'zombie/mdc/FallDirtSync.class',
     'zombie/mdc/IdleVehicleThrottle.class',
-    'zombie/vehicleNetworkSound/server/MdcVehicleSoundPrefilter.class',
-    'zombie/vehicleNetworkSound/server/MdcVehicleSoundPrefilter$1.class',
     'zombie/mdc/NearVehicleSneakGate.class',
     'zombie/mdc/AnimalLoopSoundGate.class',
     'zombie/mdc/AnimalLoopSoundGate$Timed.class',
-    'zombie/mdc/BodyLastStateGate.class',
     'zombie/characters/animals/MdcAnimalProbes.class',
     'zombie/characters/animals/MdcAnimalProbes$Fluids.class',
     'zombie/entity/MdcFluidDrySkip.class',
@@ -576,12 +570,7 @@ Assert-Ok "MdcAnimalSaveTest（animalOwnClock=0，時鐘照原版寫存檔當下
 java "-Dmdc.animalCellSave=0" -cp "$R\work\out;$R\dist\java;$TJ" zombie.characters.animals.MdcAnimalSaveTest nocellsave
 Assert-Ok "MdcAnimalSaveTest（animalCellSave=0，W50 隨 W37 停用）"
 
-Write-Host "[9r5/10] 畜牧區補算每隻一次（W38）＋動物死亡帳本（W39）行為驗證＋kill switch（獨立 JVM）..."
-# W38 走 dist 內手術後的真 DesignationZoneAnimal.doMeta：off 組態重現 42.22.2 原版幼體被補算「動物總數」次；on 每隻恰一次。
-java -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.AnimalMetaSnapshotTest on
-Assert-Ok "AnimalMetaSnapshotTest（on，出貨組態）"
-java "-Dmdc.animalMetaSnapshot=0" -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.AnimalMetaSnapshotTest off
-Assert-Ok "AnimalMetaSnapshotTest（animalMetaSnapshot=0，原版重現）"
+Write-Host "[9r5/10] 動物死亡帳本（W39）行為驗證＋kill switch（獨立 JVM；W38 已於 42.23.0-RC2 退役）..."
 java -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.AnimalDeathLedgerTest on
 Assert-Ok "AnimalDeathLedgerTest（on，出貨組態）"
 java "-Dmdc.animalDeathLedger=0" -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.AnimalDeathLedgerTest off
@@ -863,14 +852,7 @@ Assert-Ok "MdcPathfindGateTest（T=1000＋adaptive off，v1 計時負對照）"
 java -Xverify:all "-Dmdc.pathfindGateHoldMaxMs=off" -cp "$R\work\out;$R\dist\java;$TJ" zombie.pathfind.nativeCode.MdcPathfindGateTest hold-off
 Assert-Ok "MdcPathfindGateTest（T=1000＋關閘上限 off，v2 不封頂）"
 
-Write-Host "[9zw/10] 燈具設定同步驗證（W82）：客戶端真 write＋伺服器真 parse＋轉發用的真 write，打掉燈泡、關燈照原版，電量略落後與旁觀者晚到的打燈封包不記 log、讀壞的上一包不殘留；開燈、改可改裝、電池、裝或換燈泡、電量、耗電、顏色都不寫入伺服器、轉發伺服器值並每包記一行 log；距離：x、y 正負差 51 的連線打燈或關燈不寫入並記 outOfRange=true，每軸剛好 50、差 3 層、同機一遠一近照收，判距離丟例外時不接受並記 anomalies；off 與 jar 原版照收（負對照）..."
-# on＝出貨組態；off＝kill switch；vanilla＝classpath 不含 dist（jar 原版 parse）。測試自驗 argv、開關與封包類別來源。
-java -Xverify:all -cp "$R\work\out;$R\dist\java;$TJ" zombie.network.packets.LightSettingsGuardTest on
-Assert-Ok "LightSettingsGuardTest（on，出貨組態）"
-java -Xverify:all "-Dmdc.lightSettingsCheck=off" -cp "$R\work\out;$R\dist\java;$TJ" zombie.network.packets.LightSettingsGuardTest off
-Assert-Ok "LightSettingsGuardTest（off，kill switch）"
-java -Xverify:all -cp "$R\work\out;$TJ" zombie.network.packets.LightSettingsGuardTest vanilla
-Assert-Ok "LightSettingsGuardTest（vanilla，jar 原版負對照）"
+# W82（LightSettingsGuardTest）已於 42.23.0-RC2 退役（官方已修）
 
 Write-Host "[9zx/10] 伺服器端玩家 LOS 過濾迭代器（W83）：同一批世界先跑 jar 原版 updateLOS 寫 trace，再跑 dist 手術後的 observe／on／off 逐行比對（例外、TestZombieSpotPlayer／spotted 序列、spottedList／lastSpotted、viewer／stats／每個物件的全部基本型別欄位）；視窗邊界 ±1 格與 z 邊界、自己、physics、車輛、沒有格子、grapple-only、玩家、動物、survivor、睡著、PlayerData 重複（互斥視窗、第一筆不是 BusyInMain）／缺少、status 不是 BusyInMain、迴圈中改清單（含最後一個元素）、null 與非 IsoMovingObject 元素、非主執行緒；私有亂數各 1/64 抽比對與原版計時（固定種子下的精確次數、原版計時不呼叫 isCouldSee、observe 其餘呼叫回原版迭代器本身）；violation：迴圈中位置漂移由比對抓到後本次啟動停用；phase50／phase64：固定順序輪流時非 0 位置的玩家漂移也會被抓到；刀 3 網格 grid-off／grid-observe／grid-on（on 本身就是預設 grid observe）：同一批 trace 比對之外，交出的序列逐件等於刀 1、移動 ≤ MARGIN、清單增減與換幀重建、沒格子後拿到格子、自己在網格外，移動超過 MARGIN 時 on 由比對抓到後停用、observe 只計數..."
 # 全部帶 -XX:hashCode=2（identity hash 固定，兩個 JVM 的 HashSet 迭代順序相同才能逐行比對）與 -XX:-OmitStackTraceInFastThrow（熱路徑 NPE 保留訊息）。
@@ -972,16 +954,7 @@ Assert-Ok "IdleVehicleThrottleTest（off，kill switch）"
 java -Xverify:all -cp "$R\work\out;$TJ" zombie.mdc.IdleVehicleThrottleTest vanilla 8
 Assert-Ok "IdleVehicleThrottleTest（vanilla，jar 原版負對照）"
 
-Write-Host "[9zzd/10] 車輛聲音網路相關性預篩（W90）：300 台隨機車（引擎、喇叭、倒車蜂鳴、vehicleId=-1）× 12 條隨機連線 × 600 輪，真 Manager.update 的一輪開始＋真 getVehiclesRelevantToConnection 逐條（內容與順序）等於原版迴圈；六種聲源各自成立與全部關閉的確定性案例逐條等於原版、少一個條件的替身預篩至少一個案例不同（車門警報被引擎條件涵蓋）；on 沒有連線的一輪不建清單；observe 每 16 輪、on 每 256 輪比對；一輪開始後改車的狀態（違反前提）在比對那一輪抓到並停用、停用後等於原版、心跳照印；off 不比對不印；原版負對照（jar 的 Manager）..."
-$vspCp = "$R\work\out;$R\dist\java;$TJ"
-java -Xverify:all -cp $vspCp zombie.vehicleNetworkSound.server.MdcVehicleSoundPrefilterTest observe
-Assert-Ok "MdcVehicleSoundPrefilterTest（observe，出貨組態）"
-java -Xverify:all "-Dmdc.vehicleSoundPrefilter=on" -cp $vspCp zombie.vehicleNetworkSound.server.MdcVehicleSoundPrefilterTest on
-Assert-Ok "MdcVehicleSoundPrefilterTest（on，預篩）"
-java -Xverify:all "-Dmdc.vehicleSoundPrefilter=off" -cp $vspCp zombie.vehicleNetworkSound.server.MdcVehicleSoundPrefilterTest off
-Assert-Ok "MdcVehicleSoundPrefilterTest（off，kill switch）"
-java -Xverify:all -cp "$R\work\out;$TJ" zombie.vehicleNetworkSound.server.MdcVehicleSoundPrefilterTest vanilla
-Assert-Ok "MdcVehicleSoundPrefilterTest（vanilla，jar 原版負對照）"
+# W90（MdcVehicleSoundPrefilterTest）已於 42.23.0-RC2 退役（官方已修）
 
 Write-Host "[9zze/10] checkIsNearVehicle 只在潛行時跑（W91）：真 checkIsNearVehicle 八種組合（潛行 × 3.5 格內有車 × 呼叫前 nearWallCrouching）呼叫後的玩家狀態等於原版；潛行照原版、不潛行 on 跳過；原版加了副作用的替身 observe 第一次、on 抽查時抓到並停用，停用後照原版、心跳照印；off 每次呼叫原版；原版負對照（jar：潛行而且車在 3.5 格內才寫）..."
 $nvsCp = "$R\work\out;$R\dist\java;$TJ"
@@ -1018,18 +991,7 @@ Assert-Ok "AnimalRelevancyHoistTest（on，用快取）"
 java -Xverify:all "-Dmdc.animalRelevancyHoist=off" -cp $arhCp zombie.mdc.AnimalRelevancyHoistTest off
 Assert-Ok "AnimalRelevancyHoistTest（off，kill switch：每對重算）"
 
-Write-Host "[9zzh/10] 伺服器跳過 setBodyPartsLastState（W94）：真 BodyDamage.setBodyPartsLastState（3 個部位），observe／off 照原版抄、on 在伺服器不抄、客戶端照抄，玩家／動物分開計數、observe 每 64 次量一次，心跳；日誌鏈拋例外（首次生效、心跳）那次照原版抄寫、拋 OutOfMemoryError 時照常外拋；原版負對照（jar：原版會抄）..."
-$blsCp = "$R\work\out;$R\dist\java;$TJ"
-java -Xverify:all -cp $blsCp zombie.mdc.BodyLastStateGateTest observe
-Assert-Ok "BodyLastStateGateTest（observe，出貨組態）"
-java -Xverify:all "-Dmdc.bodyLastStateSkip=on" -cp $blsCp zombie.mdc.BodyLastStateGateTest on
-Assert-Ok "BodyLastStateGateTest（on，伺服器跳過）"
-java -Xverify:all "-Dmdc.bodyLastStateSkip=off" -cp $blsCp zombie.mdc.BodyLastStateGateTest off
-Assert-Ok "BodyLastStateGateTest（off，kill switch）"
-java -Xverify:all -cp $blsCp zombie.mdc.BodyLastStateGateTest logthrow
-Assert-Ok "BodyLastStateGateTest（logthrow observe，日誌拋例外照原版抄寫）"
-java -Xverify:all -cp "$R\work\out;$TJ" zombie.mdc.BodyLastStateGateTest vanilla
-Assert-Ok "BodyLastStateGateTest（vanilla，jar 原版負對照）"
+# W94（BodyLastStateGateTest）已於 42.23.0-RC2 退役（Bandages.update 改為在伺服器執行，前提不再成立）
 
 Write-Host "[9zzi/10] 動物與液體容器純觀測（W95）：a0 照原版呼叫 updateVirtualAnimals、loadedCells 掃描（cell／chunk／idle／moving／足跡）；F1 回原版同一個陣列、抽樣數 rainCatcher > 0 與其中汽油容器、降水幀數；sim 只在主執行緒每 16 幀數一幀（沒人收得到而且閒置的比例、懷孕壓力 > 80），sim 例外不計入 animals 並記例外類別訊息；日誌鏈拋例外（首次生效、心跳、anomaly）時 a0／F1 照原版完成、拋 OutOfMemoryError 時照常外拋；off 原樣轉呼叫不計數..."
 $apCp = "$R\work\out;$R\dist\java;$TJ"
@@ -1081,17 +1043,7 @@ Assert-Ok "ItemModDataGuardTest（vanilla，jar 原版負對照）"
 java -Xverify:all -cp "$R\work\out;$R\dist\java;$TJ" zombie.network.packets.ItemModDataGuardTest logthrow
 Assert-Ok "ItemModDataGuardTest（logthrow on，日誌拋例外時保護照做、Error 照常外拋）"
 
-Write-Host "[9zzn/10] 穿戴同步驗證（W103）：真 processServer；封包列的穿戴物在伺服器背包裡找不到時，observe 各記一行、清單不動，背包查不到的項目沒有漏記；enforce 整包判斷完才從清單拿掉、背包裡有的照穿，顯示用物品（傷口與繃帶的模型、原版化妝品；種類與位置都對）留在清單照原版處理、已經穿著的再同步一次也留著，位置不對、假報成這類種類或表外的化妝品種類照樣拿掉；同一包前面的項目改變穿戴欄時結果相同；off 與 jar 原版不記（負對照）；客戶端給的種類字串進 log 前清過；判斷途中出例外時清單不動；logthrow：日誌拋例外時照做、Error 照常外拋..."
-java -Xverify:all -cp "$R\work\out;$R\dist\java;$TJ" zombie.network.packets.WornItemGuardTest observe
-Assert-Ok "WornItemGuardTest（observe，出貨組態）"
-java -Xverify:all "-Dmdc.wornItemGuard=enforce" -cp "$R\work\out;$R\dist\java;$TJ" zombie.network.packets.WornItemGuardTest enforce
-Assert-Ok "WornItemGuardTest（enforce）"
-java -Xverify:all "-Dmdc.wornItemGuard=off" -cp "$R\work\out;$R\dist\java;$TJ" zombie.network.packets.WornItemGuardTest off
-Assert-Ok "WornItemGuardTest（off，kill switch）"
-java -Xverify:all -cp "$R\work\out;$TJ" zombie.network.packets.WornItemGuardTest vanilla
-Assert-Ok "WornItemGuardTest（vanilla，jar 原版負對照）"
-java -Xverify:all "-Dmdc.wornItemGuard=enforce" -cp "$R\work\out;$R\dist\java;$TJ" zombie.network.packets.WornItemGuardTest logthrow
-Assert-Ok "WornItemGuardTest（logthrow enforce，日誌拋例外時照做、Error 照常外拋）"
+# W103（WornItemGuardTest）已於 42.23.0-RC2 退役（官方已修：SyncClothingPacket.process 僅客戶端建立缺項）
 
 Write-Host "[9zzo/10] 衣物換型種類驗證（W104）：原物腳本列的換型種類（短名、加 module、原物自己的種類）照原版；物品交易帶不在清單的種類時 on 回傳原物、不建，observe 只記、照原版建；換型動作帶不在清單的種類（含衍生類別、物品解析不到、種類不是字串、缺參數）時 on 不建構、回失敗；off 與 jar 原版照建不記（負對照）；判斷出例外時 on 擋下；種類字串進 log 前清過；logthrow：日誌拋例外時照做、Error 照常外拋..."
 java -Xverify:all -cp "$R\work\out;$R\dist\java;$TJ" zombie.core.TransactionExtraGuardTest on

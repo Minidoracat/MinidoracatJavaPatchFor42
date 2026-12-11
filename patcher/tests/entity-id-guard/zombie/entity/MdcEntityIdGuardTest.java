@@ -33,7 +33,6 @@ public final class MdcEntityIdGuardTest {
     }
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         boolean on = !(args.length > 0 && "off".equals(args[0]));
         expect("開關與 argv 相符（" + (on ? "on" : "off") + "）", MdcEntityIdGuard.ENABLED == on);
         expect("反射取得 idToEntityMap", MdcEntityIdGuard.mapResolvedForTest());

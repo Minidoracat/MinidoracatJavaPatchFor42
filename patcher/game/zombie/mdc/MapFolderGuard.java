@@ -83,8 +83,8 @@ public final class MapFolderGuard {
         String before = GameServer.gameMap;
         String after = String.join(";", kept) + (kept.size() == 1 ? ";" : "");   // 一項時留 ';'：仍走原版的清單分支
         GameServer.gameMap = after;
-        if (before != null && before.equals(Core.gameMap)) {
-            Core.gameMap = after;   // 原版 getLotDirectories 剛把 Core.gameMap 設成 GameServer.gameMap
+        if (before != null && before.equals(Core.gameMap())) {
+            Core.gameMap(after);   // 原版 getLotDirectories 剛把 Core.gameMap 設成 GameServer.gameMap
         }
         log("Map= 有 " + missing.size() + " 個地圖資料夾不存在：" + names + "。已從伺服器與送給客戶端的地圖清單拿掉，其餘 "
                 + kept.size() + " 張地圖照常載入建築（其中 " + behind

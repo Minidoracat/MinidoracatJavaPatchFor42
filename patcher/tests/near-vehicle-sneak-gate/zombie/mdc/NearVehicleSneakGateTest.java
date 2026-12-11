@@ -24,7 +24,6 @@ public final class NearVehicleSneakGateTest {
     static BaseVehicle car;
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         String mode = args[0];
         boolean vanilla = mode.equals("vanilla");
         IsoCell cell = alloc(IsoCell.class);

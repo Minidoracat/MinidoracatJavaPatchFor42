@@ -49,7 +49,6 @@ public final class VehicleRelevancyGateTest {
     private static float radius;
 
     public static void main(String[] args) throws Exception {
-        RandStandard.INSTANCE.init();
         GameServer.server = true;
 
         String want = args.length > 0 ? args[0] : "observe";

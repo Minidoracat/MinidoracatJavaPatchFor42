@@ -65,7 +65,6 @@ public final class IsoObjectAddDeferTest {
     }
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         GameServer.server = true;
         String arg = args.length > 0 ? args[0] : "";
         boolean addOn = !arg.equals("off");

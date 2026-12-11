@@ -1014,6 +1014,8 @@ public final class PlayerLosFilterTest {
             Target t = alloc(Target.class);
             position(t, x, y, z, noSquare);
             setField(t, "forwardDirection", new Vector2(0, 1));
+            setField(t, "cheats", new zombie.characters.PlayerCheats());
+            setField(t, "extraInfoFlags", new zombie.characters.PlayerCheats());
             return t;
         }
 
@@ -1295,6 +1297,7 @@ public final class PlayerLosFilterTest {
         setField(v, "remote", true);
         v.username = "Tester-A";
         setField(v, "cheats", new zombie.characters.PlayerCheats());
+        setField(v, "extraInfoFlags", new zombie.characters.PlayerCheats());
         v.range = 6.0F;
         return v;
     }
@@ -1324,7 +1327,6 @@ public final class PlayerLosFilterTest {
     // ---- 環境 ----
 
     private static void setup() throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         Field rand = zombie.core.random.RandAbstract.class.getDeclaredField("rand");
         rand.setAccessible(true);
         rand.set(zombie.core.random.RandStandard.INSTANCE, new Random(1L));

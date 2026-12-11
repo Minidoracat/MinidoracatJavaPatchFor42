@@ -33,26 +33,28 @@ public final class AnimalCatchUpAccrualTest {
         GameTime.setInstance(gt);
 
         // 1. 載入中累積了 20 小時，補 10 小時（03:00 起，不跨午夜）。
+        //    42.23 原版（off）：newHours = 260 + 10*5 = 310, age = floor(310/24) = 12，且不觸發 growUp（未跨午夜）。
         Farm a = farm(10, 260, at(9, 3));
         a.updateStatsAway(10);
-        check("餘數 20＋10：on 成長一次（age 15、剩 6 小時）；off 丟掉餘數、不成長", a,
-                on ? 15 : 10, on ? 366 : 240, on ? 1 : 0, 10, at(9, 13));
+        check("餘數 20＋10：on 成長一次（age 15、剩 6 小時）；off 42.23 原版 age 12、hours 310、不觸發 growUp", a,
+                on ? 15 : 12, on ? 366 : 310, on ? 1 : 0, 10, at(9, 13));
 
-        // 2. 補 0 小時（doMeta 對一直載入中的動物）：on 完全不動；off 丟掉 20 小時餘數。
+        // 2. 補 0 小時（doMeta 對一直載入中的動物）：on 與 42.23 原版皆保留餘數（260）。
         Farm b = farm(10, 260, at(9, 3));
         b.updateStatsAway(0);
-        check("補 0 小時：on 保留餘數；off 歸零", b, 10, on ? 260 : 240, 0, 0, at(9, 3));
+        check("補 0 小時：on 與 42.23 原版皆保留餘數", b, 10, 260, 0, 0, at(9, 3));
 
         // 3. 無餘數、補 48 小時（跨兩個午夜）：兩種語意結果相同。
         Farm c = farm(10, 240, at(8, 0));
         c.updateStatsAway(48);
         check("無餘數 48 小時：兩者皆 age 20、成長兩次", c, 20, 480, 2, 48, at(10, 0));
 
-        // 4. 餘數 10＋補 40 小時（12:00 起，跨兩個午夜）：on 累積 50 小時＝兩次成長、剩 2；off 只加一次 mod。
+        // 4. 餘數 10＋補 40 小時（12:00 起，跨兩個午夜）：on 累積 50 小時＝兩次成長、剩 2；
+        //    off 42.23 原版 newHours = 250 + 40*5 = 450, age = floor(450/24) = 18，午夜 growUp 兩次。
         Farm d = farm(10, 250, at(8, 12));
         d.updateStatsAway(40);
-        check("餘數 10＋40：on age 20、剩 2 小時；off age 15、午夜 growUp 兩次", d,
-                on ? 20 : 15, on ? 482 : 360, 2, 40, at(10, 4));
+        check("餘數 10＋40：on age 20、剩 2 小時；off 42.23 原版 age 18、hours 450、午夜 growUp 兩次", d,
+                on ? 20 : 18, on ? 482 : 450, 2, 40, at(10, 4));
 
         // 5. 直接呼叫（牲畜拖車 Lua TrailerAnimalFood 以零件上次更新推算的 200 小時）：頭部過濾同樣截成 168 小時，
         //    兩種語意都成長 7 次；時鐘照原版從目前時鐘往後推進 168 小時。

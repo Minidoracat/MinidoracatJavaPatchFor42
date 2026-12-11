@@ -401,7 +401,6 @@ public final class MapSymbolMemoBehaviorTest {
         Field uf = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
         uf.setAccessible(true);
         unsafe = (sun.misc.Unsafe) uf.get(null);
-        RandStandard.INSTANCE.init();
         GameClient.client = true;
         GameClient.username = "me";
 
