@@ -2,10 +2,10 @@
 
 **English** | [繁體中文](catalog.md) · [Back to README](../README.md)
 
-Every patch in this repository, by area: what goes wrong in vanilla, what the patch does and whether we have reported it to TIS. The link in the first column opens the technical write-up of that patch in [patches.en.md](patches.en.md) (root cause with bytecode evidence, safety argument, checks, measured results). On 42.23.0-RC2 the server patches change 94 classes at 303 patch sites, with 123 helper classes.
+Every patch in this repository, by area: what goes wrong in vanilla, what the patch does and whether we have reported it to TIS. The link in the first column opens the technical write-up of that patch in [patches.en.md](patches.en.md) (root cause with bytecode evidence, safety argument, checks, measured results). On 42.23.0-RC4 the server patches change 94 classes at 308 patch sites, with 124 helper classes.
 
 
-Status is the default on 42.23.0-RC2. Every server patch has a `-Dmdc.*` kill switch (see its section) unless
+Status is the default on 42.23.0-RC4. Every server patch has a `-Dmdc.*` kill switch (see its section) unless
 noted. **TIS**: a topic number links to our forum report; "draft" means a report is written but not posted;
 "not reported" means no report yet. Patches retired because 42.22.2–42.23.0-RC2 fixed the issue (or invalidated the premise) are listed under
 [Fixed upstream](#fixed-upstream).

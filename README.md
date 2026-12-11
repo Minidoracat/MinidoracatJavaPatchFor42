@@ -2,7 +2,7 @@
 
 **English** | [繁體中文](README.zh-TW.md)
 
-Unofficial bytecode patches for **Project Zomboid Build 42** (currently **42.23.0-RC2** `pre-release`). They fix vanilla bugs and hot spots we found while running a busy multiplayer server. There are two parts:
+Unofficial bytecode patches for **Project Zomboid Build 42** (currently **42.23.0-RC4** `pre-release`). They fix vanilla bugs and hot spots we found while running a busy multiplayer server. There are two parts:
 
 - **Client patch package** for players (Windows, macOS and Linux): fixes invisible players and zombies, several disconnects and vehicle teleports. [What it fixes](#client-patches-what-they-fix) · [Install](#client-patches-install)
 - **Server patches** for dedicated server owners: keep the main loop from freezing, stop chunks, animals and vehicles from being lost, and cut main-thread time and bandwidth. [What they fix](#server-patches-what-they-fix) · [Build and deploy](#server-build-and-deploy)
