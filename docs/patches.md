@@ -6518,7 +6518,7 @@ console（`kept`／`logged`、`anomaly` 合計每 10 秒最多 20 行，超過�
 
 **手術**：helper `zombie/mdc/FallDirtSync`；沿用 `IsoGameCharacter` 既有的 ClassPatch（W34、W88 共用），`fallenOnKnees (Z)V` 方法內改道 5 個呼叫（5 hits，各 3 bytes，堆疊形狀與 frames 不變）：唯一的 `INVOKEVIRTUAL getPerkLevel(PerkFactory$Perk)I` 改到 `FallDirtSync.getPerkLevel(IsoGameCharacter, Perk)`，4 個 `INVOKESTATIC Rand.NextBool(I)Z` 改到 `FallDirtSync.nextBool(I)`。`getPerkLevel` 剛好在髒污迴圈之後、破洞判定之前，god mode 與客戶端走不到；它照原版回傳技能等級，在伺服器、對象是玩家（不是動物）、`onlineId != -1` 時記下「下一次亂數是破洞判定」。`nextBool` 照原版取亂數；緊接的那一次（中間只有一個 `iadd`）沒中，才呼叫原版 `IsoPlayer.syncVisuals()`，送的和破洞分支同一組：`SyncClothing`、`SyncVisuals`、`HumanVisual` 都用 `sendToRelative` 送給本人與附近玩家。中了就只留原版在破洞與流血之後那一次：`HumanVisual` 的封包是 RELIABLE、不保證順序（`SyncClothing`、`SyncVisuals` 是 RELIABLE_ORDERED），同一次跌倒送兩份不同的身體外觀，較早那份晚到時會蓋掉這次的破洞與血。其他 3 次 `NextBool` 照原樣回傳。
 
-W122 發起的同步全服在任意 1 秒內最多 10 次（記最近 10 次的時間，最舊那次未滿 1 秒就不送），超過的那次照原版不送、只計 `throttled`。單一玩家正常跌倒相隔好幾秒、用不完名額，多人同時跌倒則共用這個上限，所以 `throttled` 增加不代表有人異常；它防的是異常頻繁的跌倒讓伺服器多送外觀。
+W122 發起的同步全服在任意 1 秒內最多 10 次（記最近 10 次的時間，最舊那次未滿 1 秒就不送；上限與 [W123](#2ef) 共用），超過的那次照原版不送、只計 `throttled`。單一玩家正常跌倒相隔好幾秒、用不完名額，多人同時跌倒或流血則共用這個上限，所以 `throttled` 增加不代表有人異常；它防的是異常頻繁的跌倒讓伺服器多送外觀。
 
 **例外與降級**：原版 `getPerkLevel`、`Rand.NextBool` 不包 try，例外照原版外拋（這時不同步）；記下的玩家在取亂數之前就清掉，亂數丟例外也不會留到下一次跌倒。`syncVisuals()` 丟 `RuntimeException`／`LinkageError` 時記 `anomaly`、不外拋，原版照常結束；`Error` 照常外拋。記錄失敗不影響同步與回傳值。
 
@@ -6543,7 +6543,46 @@ console（`requested`、`anomaly` 合計每 10 秒最多 20 行，超過只計 `
 
 **部署**：伺服器 agent 包。patched class 不變（沿用 `IsoGameCharacter`），命中點 +5、helper +1。
 
-**退場**：`-Dmdc.fallDirtSync=off` 即回原版。官方讓沒中破洞的跌倒也送外觀，或 SmokeCheck 的存在理由／SHA 鎖轉紅時重估。撤刀時刪掉：`PatchConfig` 裡 `IsoGameCharacter` 的 `fallenOnKnees` 那個 `MethodOps`；SmokeCheck 的 `checkFallDirtSync`、`FALL_DIRT_LOCKED` 與註冊，並把 W88 檢查的 `patchedHere` 改回；`build.ps1` 的 `$helperEntries` 那一筆與 `[9zzza/10]`；`FallDirtSync.java` 與 `FallDirtSyncTest.java`。
+**退場**：`-Dmdc.fallDirtSync=off` 即回原版。官方讓沒中破洞的跌倒也送外觀，或 SmokeCheck 的存在理由／SHA 鎖轉紅時重估。撤刀時刪掉：`PatchConfig` 裡 `IsoGameCharacter` 的 `fallenOnKnees` 那個 `MethodOps`；SmokeCheck 的 `checkFallDirtSync`、`FALL_DIRT_LOCKED` 與註冊，並把 W88 檢查的 `patchedHere` 改回；`build.ps1` 的 `$helperEntries` 那一筆與 `[9zzza/10]`；`FallDirtSync.java` 與 `FallDirtSyncTest.java`。（若 [W123](#2ef) 仍在服役，撤 W122 前要把 `FallDirtSync.allowRate` 的限流邏輯搬進 `BleedBloodSync`，並把 `FALL_DIRT_LOCKED` 的三個 `syncVisuals` SHA 鎖搬進 `BLEED_BLOOD_LOCKED`。）
+
+---
+
+<a id="2ef"></a>
+## 2ef. 流血沾到衣物的血沒有送給本人（W123，server，預設 on）
+
+**症狀**：多人遊戲裡玩家身上有未包紮的流血傷口時，伺服器持續在衣物與皮膚上加血，但玩家自己從頭到尾看不到；之後客戶端一送自己的外觀，W115 之前伺服器那份衣物上的血就被蓋回 0（原版多人等於流血不會弄髒衣服），W115 之後伺服器留著、客戶端每送一次就記一行 `[ClothingStateGuard] kept via=SyncVisuals where=own … blood-=`（本服 2026-12-09～12-12 出現成串記錄，單一玩家 40 分鐘曾記到 127 行，另有同部位多層衣物同值的情況）。
+
+**根因**（javap 對 42.22.2 jar）：`BodyDamage.Update()` 在 `GameClient.client` 且玩家活著時直接返回（本機玩家也是），所以流血加血只在伺服器執行。伺服器上每個部位的 `BodyPart.DamageUpdate()` 在 `getBleedingTime() > 0 && !bandaged()` 時，以 `Rand.NextBool(Rand.AdjustForFramerate(1000))` 機率呼叫 `parentChar.addBlood(BloodBodyPartType.FromIndex(BodyPartType.ToIndex(getType())), false, false, true)`（`allLayers=true`；伺服器鎖定 10 FPS、每幀約 1/333，平均每個流血部位約 33 秒加一次血）。`IsoGameCharacter.addBlood` 只改伺服器那份 `HumanVisual` 與衣物 `ItemVisual`、設 `updateModelTextures=true`，在伺服器上完全不發外觀同步封包；`BodyDamage.Update()` 走完 17 個部位的 `DamageUpdate()` 迴圈與 `calculateOverallHealth()` 後也沒有補送。
+
+實機重現原版與 W115 症狀（2026-12-11，專用伺服器＋一個客戶端，一般帳號穿丹寧襯衫與長褲，左前臂與右大腿流血 11 秒）：原版伺服器兩件衣物血量增至 0.098、本機為 0（本機看得到傷口在流血，但衣物沒血），本機送出外觀後伺服器被蓋回 0；帶 W115 時伺服器留著 0.098，console 記出 `kept via=SyncVisuals where=own … blood-=0.05`。W123 實機 E2E（2026-12-13，同一情境，流血 180 秒、每 11 秒比對一次伺服器與本機的衣物血與皮膚血）：W123 開（預設）時 17 次比對兩邊都相同（伺服器衣物血上升 6 次、本機每次都跟上），本機送出外觀後伺服器不變，console 沒有 `kept … blood-=`；關掉 W115、只開 W123 也一樣（17 次相同，上升 13 次）；關掉 W123、只開 W115 時伺服器衣物血 0.067、皮膚血 0.047、本機都是 0，本機送出外觀後伺服器衣物血留著、皮膚血被蓋成 0（W115 不管皮膚），console 記 `kept … blood-=0.07`。
+
+**手術**：helper `zombie/mdc/BleedBloodSync`；新開兩個 ClassPatch（`BodyPart` 與 `BodyDamage` 原本都沒有 ClassPatch），共改道 3 個呼叫（合計 3 hits，各 3 bytes，堆疊形狀與 frames 不變）：`BodyPart.DamageUpdate()V` 唯一的 `INVOKEVIRTUAL IsoGameCharacter.addBlood(BloodBodyPartType;ZZZ)V`（javap offset 297，前接 `iconst_0, iconst_0, iconst_1`，整個 `BodyPart` class 只有這一個）改到 `BleedBloodSync.addBlood`；`BodyDamage.Update()V` 非 god mode 分支在 `DamageUpdate` 迴圈前唯一的 `INVOKEVIRTUAL BodyDamage.getNumPartsBleeding()I`（javap offset 101，前面 `aload_0`、後面 `iconst_2`→`imul`，整個 `BodyDamage` class 只有這一個）改到 `BleedBloodSync.getNumPartsBleeding`；緊接 `DamageUpdate` 迴圈後唯一的 `INVOKEVIRTUAL BodyDamage.calculateOverallHealth()V`（javap offset 2153）改到 `BleedBloodSync.calculateOverallHealth`（`BodyDamage` 另一個呼叫在別的方法，不動）。入口改道是走到補送點之前必經的一步（殭屍、動物、客戶端活著的玩家、god mode 在它之前就 return，也到不了補送點），先把單一 static `pending` 參考清成 `null` 再照原版回傳流血部位數（off 時也照清，off 本來就不做記號，不影響行為）。加血點照原版加血，在伺服器對非動物的 `IsoPlayer`（`onlineId != -1`）記下 `pending` 參考（不需要 map 或斷線／死亡清理）；`DamageUpdate()` 全 jar 只有 `BodyDamage.Update()` 一個呼叫者，所以記號會在同一次 `Update()` 的迴圈結束後被取走。補送點先取出 `pending` 並清成 `null`，再照原版算完 `calculateOverallHealth()`，最後比對 `player.getBodyDamage() == bd` 才呼叫原版 `IsoPlayer.syncVisuals()`（與 [W122](#2ee) 相同的一組：`SyncClothing`、`SyncVisuals`、`HumanVisual`，`sendToRelative` 送給本人與附近玩家）。同一次 `Update()` 有多個部位一起中加血，也只在迴圈結束後送 1 次；不做跨 tick 去抖動，因為每個流血部位自然頻率已低至約每 33 秒一次。
+
+全服發起的同步上限與 [W122](#2ee) 共用 `FallDirtSync.allowRate`（任意 1 秒內最多 10 次），超過的那次照原版不送、各自計 `throttled`。它防的是異常頻繁的更新讓伺服器多送外觀；異常時兩刀會共用同一個預算。
+
+**例外與降級**：原版 `getNumPartsBleeding`、`addBlood` 與 `calculateOverallHealth` 都不包 try，例外照原版外拋；`addBlood` 丟例外時不留記號，`getNumPartsBleeding()` 與 `calculateOverallHealth()` 丟例外時 `pending` 已在呼叫原版之前清成 `null`；若 `DamageUpdate` 中途丟例外導致前一個部位的記號殘留，之後不論同一幀或後續幀、同一位或別位玩家再次走到 `BodyDamage.Update()` 的補送點，都要先經過入口 `getNumPartsBleeding`，它會在迴圈前先把殘留記號清掉，絕不帶進無加血的 `Update()`。`syncVisuals()` 丟 `RuntimeException`／`LinkageError` 時記 `anomaly`、不外拋；`Error` 照常外拋。記錄失敗不影響同步與原版回傳。
+
+console（首次在伺服器流血加血時印生效狀態；`requested` 與 `anomaly` 共用一個記錄閘，前 3 行立刻印，之後每 5 分鐘最多 1 行，每行帶最新累計值，不另外計 `suppressed`；第一次 `anomaly` 不受記錄閘限制、一定印出以保留例外類別，之後才照共用閘）：
+
+```text
+[MinidoracatJavaPatch][BleedBloodSync] 首次生效（-Dmdc.bleedBloodSync=0|off 照原版）mode=<on|off>
+[MinidoracatJavaPatch][BleedBloodSync] requested player=<帳號> #<n> throttled=<n> anomalies=<n>
+[MinidoracatJavaPatch][BleedBloodSync] anomaly reason=<例外類別> anomalies=<n>
+```
+
+`requested` 只表示呼叫了原版 `syncVisuals()` 而且沒有丟例外，不保證封包送到。帳號裡的空白、控制字元與 `[ ] |` 印成底線。
+
+**已知限制**：客戶端剛加、還沒上傳的近戰濺血或其他外觀變化，若剛好碰上伺服器補送快照，會被暫時蓋掉直到下一次同步（原版被殭屍攻擊與 W122 本來就有這個行為；推測，未實測），上線後 `kept … blood-=` 會大幅下降但不會完全歸零；登入時就已經存在的舊落差要等下一次伺服器補送才消。`HumanVisual` 封包是 RELIABLE、不保證順序，兩次極接近的補送亂序時皮膚血可能回退；伺服器仍持有較新值時，之後的補送才能校正。另外 W115 只保護衣物，不保護皮膚（實測：W115 開、W123 關時，本機送出外觀後伺服器皮膚血從 0.0941 變 0，衣物留著）。`SyncClothing` 會以伺服器穿戴清單為準，只在客戶端自己 `setWornItem` 的模組行為同 W122。每位流血玩家對附近每人多送三個封包，最壞由全服每秒 10 次上限擋住。其他加血路徑（殭屍攻擊被護甲擋下後的提早出口等）這刀不處理。
+
+**開關**：`-Dmdc.bleedBloodSync=on|off`（`0` 也是 off），預設 on，需重啟。off 時 `arm` 不設記號，入口只多一次 `pending = null` 寫入、補送點只多一次 static 讀取，行為同原版。
+
+**守門與驗證**：
+- SmokeCheck：存在理由——原版 `BodyPart.DamageUpdate()V` 恰 1 個 `IsoGameCharacter.addBlood`（全 class 也恰 1 個），前三個指令為 `ICONST_0`、`ICONST_0`、`ICONST_1`，恰 1 個 `Rand.NextBool(I)Z` 後接 `IFEQ` 跳到 `addBlood` 下一條，內 0 個 `IsoPlayer.syncVisuals`；原版 `BodyDamage.Update()V` 恰 1 個 `isGodMod`、1 個 `getNumPartsBleeding`（全 class 也恰 1 個，順序為 `ALOAD 0` → `getNumPartsBleeding` → `ICONST_2` → `IMUL`，位在 `isGodMod` 之後、`DamageUpdate` 迴圈之前）、1 個 `BodyPart.DamageUpdate` 與 1 個 `calculateOverallHealth`（順序為 `DamageUpdate` → `IINC` → `GOTO` → `ALOAD 0` → `calculateOverallHealth`），內 0 個 `syncVisuals`；全 jar 呼叫 `BodyPart.DamageUpdate` 的只有 `BodyDamage.Update`（任一變紅代表官方可能已改，先重估撤刀）。SHA 鎖（配負對照）：`BodyPart.DamageUpdate()V`、`BodyDamage.Update()V`、`BodyDamage.getNumPartsBleeding()I`、`BodyDamage.calculateOverallHealth()V`、`IsoGameCharacter.addBlood(BloodBodyPartType;ZZZ)V`（三個 `syncVisuals` 沿用 `FALL_DIRT_LOCKED`）。手術後 `DamageUpdate` 只換 `addBlood`、`Update` 只換 `getNumPartsBleeding` 與 `calculateOverallHealth`、兩 class 其餘方法不變、整個 `BodyDamage` class 裡 `BleedBloodSync.getNumPartsBleeding` 與 `calculateOverallHealth` 各恰 1 個。helper 契約：`getNumPartsBleeding` 沒有 try，實際指令恰為 `ACONST_NULL` → `PUTSTATIC pending` → `ALOAD 0` → 原版 `getNumPartsBleeding` → `IRETURN`（配 2 條各自獨立的負對照：拿掉入口清除、把 `ACONST_NULL` 換成非 null 值並保留指令數與 `PUTSTATIC` 位置）；`addBlood` 沒有 try、恰 1 次原版呼叫、0 個 `syncVisuals`；`arm` 檢查 `INSTANCEOF IsoAnimal` 與 `GETFIELD onlineId` 並寫入 `pending`；`calculateOverallHealth` 沒有 try、順序為 `GETSTATIC pending` → `ACONST_NULL`／`PUTSTATIC pending`（清除）→ 原版呼叫 → `request`（配 4 條各自獨立的負對照：把清除搬到原版呼叫之後、把 `request` 搬到原版呼叫之前、把 `ACONST_NULL` 換成非 null 值並保留指令數與 `PUTSTATIC` 位置、拿掉 `PUTSTATIC`）；`request` 恰 1 次 `FallDirtSync.allowRate(J)Z` 且在唯一的、位於 try 內的 `syncVisuals` 之前，catch 呼叫 `logAnomaly`；`logAnomaly` 以 `anomalyLogged` 放行首次 `anomaly`、其後經 `lineDue` 共用閘；日誌 handler 型別鎖（配 `logAnomaly` 放寬成 `Throwable`、`announce` 拿掉 try 兩個負對照）。
+- `BleedBloodSyncTest`（`build.ps1` `[9zzzb/10]` 的 on、off、logthrow 三個 JVM）：把 jar 原版與手術後的 `BodyPart.DamageUpdate()V` 各搬成 nestmate static 方法、換掉 139 個外部呼叫、`addBlood` 不換由 `RecordingPlayer` 虛擬分派記錄；`BodyDamage` 填 17 個空 `BodyPart` 跑真 `calculateOverallHealth()` 與 `getNumPartsBleeding()`。涵蓋全部案例：原版中加血在健康計算後零同步；on 加血點不送、補送點算完血量後恰 1 次同步、再補送不送；沒中零同步；同一次兩部位都中在健康計算後與原版完整事件比對（off 逐筆相同、on 僅尾端多 1 個 `syncVisuals`）；off 全部同原版且首次生效行恰 1 次；殭屍、真 `IsoAnimal`、`onlineId=-1`、`GameServer.server=false` 同原版且計數不動；記號 A 遇上 B 的 `bd` 不送且清記號；原版 `addBlood` 丟例外原樣外拋且不留記號；第一部位真的命中加血（顯式驗 `pending`）後第二部位 `addBlood` 丟例外，同一幀同人再進入沒命中 `Update` 時入口 `getNumPartsBleeding` 立即清掉殘留記號且補送點不送；`calculateOverallHealth` 丟例外原樣外拋且記號已清；入口 `getNumPartsBleeding` 對有流血部位回傳與原版相同計數並清記號、原版拋例外時原樣外拋且記號已清；日誌閘用滿前 3 行（並驗 `requested` 累加）後第一次 `syncVisuals` 丟 `IllegalStateException` 仍必印第 1 行 `anomaly`，第二次丟 `NoClassDefFoundError` 不外拋且受共用閘抑制，閘重開後照印，丟 `OutOfMemoryError` 外拋；同一秒 12 次得 `requested 10`、`throttled 2` 且用滿後 `FallDirtSync.allowRate` 拒；記錄閘純函式 `lineDue(long)` 前 3 行放、之後差 1 ns 滿 5 分鐘拒、恰滿放；logthrow 首次生效與 `requested` 行都爆掉時照送且 `anomalies` 增加、改丟 `OutOfMemoryError` 外拋。
+
+**部署**：伺服器 agent 包。patched class +2（`BodyPart`、`BodyDamage`）、命中點 +3、helper +1。
+
+**退場**：`-Dmdc.bleedBloodSync=off` 即回原版。官方讓伺服器流血加血同步外觀，或 SmokeCheck 的存在理由／SHA 鎖轉紅時重估。撤刀時刪掉：`PatchConfig` 的 `bleedPart` 與 `bleedBody` 兩個 `ClassPatch`；SmokeCheck 的 `checkBleedBloodSync`、`BLEED_BLOOD_LOCKED`、`bleedEntryFlow`、`bleedFlushFlow` 與註冊；`build.ps1` 的 `$helperEntries` 那一筆與 `[9zzzb/10]`；`BleedBloodSync.java` 與 `BleedBloodSyncTest.java`；並把 W122 文件與 Javadoc 的共用上限說明拿掉。
 
 ---
 

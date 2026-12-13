@@ -24,8 +24,9 @@ import zombie.network.GameServer;
  * {@code sendToRelative} 送給本人與附近玩家）。中了就只留原版在破洞與流血之後的那一次：{@code HumanVisual} 的封包不保證
  * 順序，送兩份不同的快照，晚到的舊快照會蓋掉新的。
  *
- * <p>W122 發起的同步全服在任意 1 秒內最多 {@value #RATE_CAP} 次（記最近 {@value #RATE_CAP} 次的時間），超過的照原版不送、
- * 只計 {@code throttled}：單一玩家正常跌倒相隔好幾秒、用不完名額，多人同時跌倒則共用這個上限；它防異常頻繁的跌倒讓伺服器多送外觀。
+ * <p>W122 發起的同步全服在任意 1 秒內最多 {@value #RATE_CAP} 次（記最近 {@value #RATE_CAP} 次的時間，上限與 W123
+ * {@link BleedBloodSync} 共用），超過的照原版不送、只計 {@code throttled}：單一玩家正常跌倒相隔好幾秒、用不完名額，
+ * 多人同時跌倒則共用這個上限；它防異常頻繁的跌倒讓伺服器多送外觀。
  *
  * <p>首次呼叫印一行生效狀態；每次發起同步一行，與 anomaly 行共用限量 20 行／10 秒。{@code requested} 只表示呼叫了原版
  * {@code syncVisuals()} 而且沒有丟例外，不保證封包送到（原版對沒連妥的連線不送，送出失敗只記在原版的例外記錄）。
@@ -123,7 +124,7 @@ public final class FallDirtSync {
         logRequested(player);
     }
 
-    /** 任意 1 秒內最多 {@value #RATE_CAP} 次：放滿且最舊那次未滿 1 秒就拒，拒絕不佔位。{@code now} 是單調時間（正式路徑 {@code System.nanoTime()}）。 */
+    /** 任意 1 秒內最多 {@value #RATE_CAP} 次（與 W123 {@link BleedBloodSync} 共用）：放滿且最舊那次未滿 1 秒就拒，拒絕不佔位。{@code now} 是單調時間（正式路徑 {@code System.nanoTime()}）。 */
     static boolean allowRate(long now) {
         if (rateFilled == RATE_CAP && now - rateTimes[rateNext] < RATE_WINDOW_NS) {
             return false;
