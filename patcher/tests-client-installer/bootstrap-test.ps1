@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 $text = [IO.File]::ReadAllText($Boot)
 $script:FakeZip = $Zip
 $zipName = Split-Path -Leaf $Zip
-if ($zipName -notmatch '^MinidoracatClientPatches-[^-]+-(.+)\.zip$') { throw "unexpected zip name $zipName" }
+if ($zipName -notmatch '^MinidoracatClientPatches-.+-([^-]+)\.zip$') { throw "unexpected zip name $zipName" }
 $version = $Matches[1]
 $script:Fails = 0
 function Check([bool]$ok, [string]$what) {

@@ -1,5 +1,5 @@
-﻿# build-client.ps1 — 同一個套件包含共用核心、Profiler、client 修復的三個變體，打成一個 Java agent jar（MdcAgent 多模組）。
-# 只產出 dist-client-modular／output；不安裝、不啟動遊戲、不動 server manifest。
+﻿# build-client.ps1 — RC4 本機測試包：只包含共用核心（core）與 DevProfiler（profiler），打成一個 Java agent jar（MdcAgent 多模組）。
+# 不含三個 client-fixes 變體；只產出 dist-client-modular／output；不安裝、不啟動遊戲、不動 server manifest。
 param()
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -10,7 +10,7 @@ $JAVAC = Join-Path $JDK 'bin/javac.exe'
 if (-not (Test-Path -LiteralPath $JAVAC)) { throw '找不到 JDK 25' }
 $JAR = Join-Path $R 'work/projectzomboid.jar'
 if (-not (Test-Path -LiteralPath $JAR)) { throw '缺 work/projectzomboid.jar' }
-$GAME_VERSION = '42.22.2'
+$GAME_VERSION = '42.23.0-rc4'
 $PACKAGE_VERSION = '0.3.13'
 $DIST = Join-Path $R 'dist-client-modular'
 $OUT = Join-Path $R 'work/out-client-modular'
@@ -87,18 +87,10 @@ $coreSources += "$GEN\zombie\mdc\MdcPatchBuildInfo.java"
 & $JAVAC -encoding UTF-8 -cp $JAR -d $coreHelpers @coreSources
 Assert-Ok 'javac common/profiler helpers'
 
-Write-Host '[3/8] 產生各模組 payload 與逐方法守門'
+Write-Host '[3/8] 產生各模組 payload 與逐方法守門（僅 core 與 profiler）'
 $recipes = @(
     @{ id='core'; mode='client-core'; name='核心元件（自動安裝）'; nameEn='Core components (installed automatically)'; version=$coreVersion; requires=@() },
-    @{ id='profiler'; mode='client-profiler'; name='DevProfiler 效能分析工具（模組開發者用）'; nameEn='DevProfiler performance tool (for mod developers)'; version=$coreVersion; requires=@('core') },
-    @{ id='client-fixes-standard'; mode='client'; name='客戶端修復・標準版（記憶體 32GB 以上）'; nameEn='Client fixes - standard (32 GB RAM or more)'; version="v3.12($sourceRef)"; requires=@('core'); group='client-fixes' },
-    @{ id='client-fixes-lowmem'; mode='client-lowmem'; name='客戶端修復・省記憶體版（記憶體 32GB 以下）'; nameEn='Client fixes - low memory (less than 32 GB RAM)'; version="v3.12-lowmem($sourceRef)"; requires=@('core'); group='client-fixes' },
-    # 相容版：只裝 PZ_Optimization 這類 MOD 不替換的 class（PatchConfig.clientCompat），helper 只帶這幾刀用到的
-    @{ id='client-fixes-compat'; mode='client-compat'; name='客戶端修復・相容版（只含車輛、地圖標記與搬屍體修補）'; nameEn='Client fixes - compatible (vehicle, map marker and corpse-carrying fixes only)'; version="v3.12-compat($sourceRef)"; requires=@('core'); group='client-fixes';
-       helpers=@('zombie/mdc/PatchInfo.class', 'zombie/mdc/VehicleAnimGate.class', 'zombie/mdc/VehicleAnimGate$PoseState.class',
-                 'zombie/mdc/VehicleClampGuard.class', 'zombie/mdc/VehicleOrphanGuard.class', 'zombie/vehicles/MdcVehicleSinkGuard.class',
-                 'zombie/mdc/VehicleModelRebind.class', 'zombie/mdc/MapSymbolMemo.class', 'zombie/mdc/MapSymbolMemo$Slot.class',
-                 'zombie/mdc/CorpseItemBuffer.class') }
+    @{ id='profiler'; mode='client-profiler'; name='DevProfiler 效能分析工具（模組開發者用）'; nameEn='DevProfiler performance tool (for mod developers)'; version=$coreVersion; requires=@('core') }
 )
 $modules = @()
 $moduleManifests = @{}
@@ -109,22 +101,6 @@ foreach ($recipe in $recipes) {
     $helperEntries = @()
     if ($id -eq 'core') {
         Copy-Item -Path "$coreHelpers\*" -Destination $payload -Recurse -Force
-        $helperEntries = @(Get-ClassEntries $payload)
-    } elseif ($id.StartsWith('client-fixes-')) {
-        $variantGen = Join-Path $GEN $id
-        & $JAVA -cp $OUT PatchInfoGen $variantGen client $recipe.version $built $jarSha.Substring(0, 8)
-        Assert-Ok "PatchInfoGen $id"
-        $fixSources = @((Get-ChildItem "$R\patcher\game-client" -Recurse -Filter '*.java').FullName)
-        $fixSources += "$variantGen\zombie\mdc\PatchInfo.java"
-        & $JAVAC -encoding UTF-8 -cp "$JAR;$coreHelpers" -d $payload @fixSources
-        Assert-Ok "javac $id"
-        if ($recipe.helpers) {
-            foreach ($entry in @(Get-ClassEntries $payload)) {
-                if ($recipe.helpers -notcontains $entry.path) { Remove-Item -LiteralPath (Join-Path $payload $entry.path) -Force }
-            }
-            Get-ChildItem -LiteralPath $payload -Recurse -Directory | Sort-Object { $_.FullName.Length } -Descending |
-                Where-Object { -not (Get-ChildItem -LiteralPath $_.FullName -Force) } | Remove-Item -Force
-        }
         $helperEntries = @(Get-ClassEntries $payload)
     }
     $manifestPath = Join-Path $DIST "manifests/$id.txt"
@@ -162,161 +138,13 @@ foreach ($recipe in $recipes) {
     Assert-Ok "SmokeCheck $id"
 }
 
-Write-Host '[5/8] 執行新核心與既有 client 修復行為測試（測試 jar）'
-$testSources = @((Get-ChildItem "$R\patcher\tests-client" -Recurse -Filter '*.java').FullName)
-$testSources += @((Get-ChildItem "$R\patcher\tests-profiler" -Recurse -Filter '*.java').FullName)
-# W116 的行為測試和伺服器 build.ps1 共用一份（兩邊 helper 同名、同欄位）
-$testSources += "$R\patcher\tests\surface-offset-guard\zombie\mdc\SurfaceOffsetGuardTest.java"
-# W120 的行為測試和伺服器 build.ps1 共用一份（兩邊 helper 同名、同欄位）
-$testSources += "$R\patcher\tests\corpse-item-buffer\zombie\mdc\CorpseItemBufferTest.java"
+Write-Host '[5/8] 執行核心與 profiler 行為測試（測試 jar）'
+$testSources = @((Get-ChildItem "$R\patcher\tests-profiler" -Recurse -Filter '*.java').FullName)
 if (Test-Path "$R\patcher\tests-client-common") {
     $testSources += @((Get-ChildItem "$R\patcher\tests-client-common" -Recurse -Filter '*.java').FullName)
 }
-& $JAVAC -encoding UTF-8 -cp "$OUT;$ASM_CP;$DIST\checks\client-fixes-standard;$JAR" -d $OUT @testSources
-Assert-Ok 'javac client behavior tests'
-# W117：在沒有手術的測試 jar 上跑一次原版，三個變體的 on／verify／off 都和它比對
-$symbolVanilla = & $JAVA --enable-native-access=ALL-UNNAMED -cp "$OUT;$TJ" zombie.worldMap.symbols.MapSymbolMemoBehaviorTest vanilla
-$code = $LASTEXITCODE
-$symbolVanilla | ForEach-Object { Write-Host $_ }
-if ($code -ne 0) { throw "MapSymbolMemoBehaviorTest vanilla 失敗 (exit=$code)" }
-$symbolBase = @{}
-foreach ($key in @('mapsym-digest', 'mapsym-mut', 'mapsym-after')) {
-    $symbolBase[$key] = @($symbolVanilla | Where-Object { $_ -like "$key=*" })
-    if ($symbolBase[$key].Count -ne 1) { throw "MapSymbolMemoBehaviorTest vanilla 沒有輸出 $key" }
-}
-# W120：在沒有手術的測試 jar 上跑一次原版（20,000 通過、20,001 拋 BufferOverflowException）
-& $JAVA --enable-native-access=ALL-UNNAMED -Xverify:all -cp "$OUT;$TJ" zombie.mdc.CorpseItemBufferTest vanilla
-Assert-Ok 'CorpseItemBufferTest vanilla'
-foreach ($id in @('client-fixes-standard', 'client-fixes-lowmem', 'client-fixes-compat')) {
-    $cp = "$OUT;$DIST\checks\$id;$TJ"
-    # 相容版只有車輛、W117 與 W120 的修補；貼圖、串流、W55、W57、W68、W84、W100、W116 的 class 不在它的 view 裡，只在完整版測
-    $full = $id -ne 'client-fixes-compat'
-    $simpleTests = if ($full) { @('zombie.mdc.TexturePipelineGuardBehaviorTest', 'zombie.core.textures.MinidoracatTextureLeakGuardBehaviorTest', 'zombie.mdc.ChunkStreamObserverBehaviorTest') } else { @() }
-    foreach ($test in $simpleTests) {
-        & $JAVA --enable-native-access=ALL-UNNAMED -cp $cp $test
-        Assert-Ok "$test $id"
-    }
-    # W54：出貨 on、verify、off（kill switch 實跑；off＝原版負對照）
-    foreach ($run in @(@('on', @()), @('verify', @('-Dmdc.vehAnimSkip=verify')), @('off', @('-Dmdc.vehAnimSkip=off')))) {
-        $jvmArgs = @($run[1])
-        & $JAVA --enable-native-access=ALL-UNNAMED @jvmArgs -cp $cp zombie.mdc.VehicleAnimGateBehaviorTest $run[0]
-        Assert-Ok "VehicleAnimGateBehaviorTest $($run[0]) $id"
-    }
-    if ($full) {
-        # W55：on 與 off 各跑一次，60 幀真動畫的姿勢摘要必須逐位相同
-        $digests = @{}
-        foreach ($run in @(@('on', @()), @('off', @('-Dmdc.boneReparentFast=off')))) {
-            $jvmArgs = @($run[1])
-            $runOutput = & $JAVA --enable-native-access=ALL-UNNAMED @jvmArgs -cp $cp zombie.mdc.BoneReparentFastPathBehaviorTest $run[0]
-            $code = $LASTEXITCODE
-            $runOutput | ForEach-Object { Write-Host $_ }
-            if ($code -ne 0) { throw "BoneReparentFastPathBehaviorTest $($run[0]) $id 失敗 (exit=$code)" }
-            $digests[$run[0]] = @($runOutput | Where-Object { $_ -like 'pose-digest=*' })
-        }
-        if ($digests['on'].Count -ne 1 -or $digests['on'][0] -ne $digests['off'][0]) {
-            throw "W55 姿勢摘要 on／off 不一致 $id：$($digests['on']) vs $($digests['off'])"
-        }
-        Write-Host "  W55 on／off 姿勢摘要相同（$id）"
-        # W57：on 與 off 各跑一次（off＝kill switch 實跑，結果必須與原版相同）
-        foreach ($run in @(@('on', @()), @('off', @('-Dmdc.staleRoomHeal=off')))) {
-            $jvmArgs = @($run[1])
-            & $JAVA --enable-native-access=ALL-UNNAMED @jvmArgs -cp $cp zombie.mdc.StaleRoomGuardBehaviorTest $run[0]
-            Assert-Ok "StaleRoomGuardBehaviorTest $($run[0]) $id"
-        }
-    }
-    # W61：on 與 off 各跑一次（off＝kill switch 實跑，車照原版被夾到過期 chunk 的角落＝原版負對照）
-    foreach ($run in @(@('on', @()), @('off', @('-Dmdc.vehicleClampGuard=off')))) {
-        $jvmArgs = @($run[1])
-        & $JAVA --enable-native-access=ALL-UNNAMED @jvmArgs -cp $cp zombie.mdc.VehicleClampGuardBehaviorTest $run[0]
-        Assert-Ok "VehicleClampGuardBehaviorTest $($run[0]) $id"
-    }
-    # W62／W63：on、只關 W62、只關 W63 各跑一次（關掉的那一把必須與原版相同，另一把照常）
-    foreach ($run in @(@('on', @()), @('updateOff', @('-Dmdc.vehicleOrphanUpdate=off')), @('recallOff', @('-Dmdc.driverRecallGuard=off')))) {
-        $jvmArgs = @($run[1])
-        & $JAVA --enable-native-access=ALL-UNNAMED @jvmArgs -cp $cp zombie.mdc.VehicleOrphanGuardBehaviorTest $run[0]
-        Assert-Ok "VehicleOrphanGuardBehaviorTest $($run[0]) $id"
-    }
-    # W65：on 與 off 各跑一次（off＝kill switch 實跑，車照原版留在地板下、翻覆的也不扶正＝原版負對照）
-    foreach ($run in @(@('on', @()), @('off', @('-Dmdc.vehicleSinkGuard=off')))) {
-        $jvmArgs = @($run[1])
-        & $JAVA --enable-native-access=ALL-UNNAMED @jvmArgs -cp $cp zombie.vehicles.MdcVehicleSinkGuardBehaviorTest $run[0]
-        Assert-Ok "MdcVehicleSinkGuardBehaviorTest $($run[0]) $id"
-    }
-    # W108：on 與 off 各跑一次（off＝kill switch 實跑，收養後 ModelInfo.part 仍指舊零件＝原版負對照）
-    foreach ($run in @(@('on', @()), @('off', @('-Dmdc.vehicleModelRebind=off')))) {
-        $jvmArgs = @($run[1])
-        & $JAVA --enable-native-access=ALL-UNNAMED @jvmArgs -cp $cp zombie.mdc.VehicleModelRebindBehaviorTest $run[0]
-        Assert-Ok "VehicleModelRebindBehaviorTest $($run[0]) $id"
-    }
-    # W117：on、verify、off 各跑一次（off＝kill switch 實跑）。主情境與之後一幀的摘要必須和原版相同；迴圈進行中改安全屋
-    # 成員的那一幀 verify、off 和原版相同，on 必須不同（負對照：記憶真的生效、測試分得出差別）
-    foreach ($run in @(@('on', @()), @('verify', @('-Dmdc.mapSymbolMemo=verify')), @('off', @('-Dmdc.mapSymbolMemo=off')))) {
-        $jvmArgs = @($run[1])
-        $runOutput = & $JAVA --enable-native-access=ALL-UNNAMED @jvmArgs -cp $cp zombie.worldMap.symbols.MapSymbolMemoBehaviorTest $run[0]
-        $code = $LASTEXITCODE
-        $runOutput | ForEach-Object { Write-Host $_ }
-        if ($code -ne 0) { throw "MapSymbolMemoBehaviorTest $($run[0]) $id 失敗 (exit=$code)" }
-        foreach ($key in @('mapsym-digest', 'mapsym-mut', 'mapsym-after')) {
-            $line = @($runOutput | Where-Object { $_ -like "$key=*" })
-            if ($line.Count -ne 1) { throw "MapSymbolMemoBehaviorTest $($run[0]) $id 沒有輸出 $key" }
-            $want = -not ($key -eq 'mapsym-mut' -and $run[0] -eq 'on')
-            if (($line[0] -eq $symbolBase[$key][0]) -ne $want) {
-                throw "W117 $key $($run[0]) $id $(if ($want) { '與原版不同' } else { '與原版相同（負對照失效）' })：$($line[0]) vs $($symbolBase[$key][0])"
-            }
-        }
-    }
-    Write-Host "  W117 on／verify／off 與原版摘要比對通過（$id）"
-    # W120：on 與 off 各跑一次（三個變體都裝；off＝kill switch 實跑，20,001 bytes 照原版拋 BufferOverflowException＝原版負對照）
-    foreach ($run in @(@('on', @()), @('off', @('-Dmdc.corpseItemBuffer=off')))) {
-        $jvmArgs = @($run[1])
-        & $JAVA --enable-native-access=ALL-UNNAMED -Xverify:all @jvmArgs -cp $cp zombie.mdc.CorpseItemBufferTest $run[0]
-        Assert-Ok "CorpseItemBufferTest $($run[0]) $id"
-    }
-    if ($full) {
-        # W68：on 與 off 各跑一次（off＝kill switch 實跑，重建與查房間照原版不互斥＝原版負對照）
-        foreach ($run in @(@('on', @()), @('off', @('-Dmdc.metaGridLock=off')))) {
-            $jvmArgs = @($run[1])
-            & $JAVA --enable-native-access=ALL-UNNAMED @jvmArgs -cp $cp zombie.mdc.MetaGridLockBehaviorTest $run[0]
-            Assert-Ok "MetaGridLockBehaviorTest $($run[0]) $id"
-        }
-        # W100／W101：on 與 off 各跑一次（off＝兩個 kill switch 實跑，沒有模型名稱的武器照原版丟 NPE＝原版負對照）
-        foreach ($run in @(@('on', @()), @('off', @('-Dmdc.itemModelNullGuard=off', '-Dmdc.heldModelNullGuard=off')))) {
-            $jvmArgs = @($run[1])
-            & $JAVA --enable-native-access=ALL-UNNAMED @jvmArgs -cp $cp zombie.mdc.ItemModelNullGuardBehaviorTest $run[0]
-            Assert-Ok "ItemModelNullGuardBehaviorTest $($run[0]) $id"
-        }
-        # W84：on、verify、off 各跑一次（手術後的 FBORenderCell 與 jar 原版在同一組替身下逐筆比對；off＝kill switch 實跑），
-        # 三次的 blood-digest 必須相同（原版跑在包過與沒包過的清單上結果一樣）
-        $bloodDigests = @{}
-        foreach ($run in @(@('on', @()), @('verify', @('-Dmdc.bloodSplatIndex=verify')), @('off', @('-Dmdc.bloodSplatIndex=off')))) {
-            $jvmArgs = @($run[1])
-            $runOutput = & $JAVA --enable-native-access=ALL-UNNAMED @jvmArgs -cp "$cp;$ASM_CP" zombie.mdc.BloodSplatIndexBehaviorTest $run[0]
-            $code = $LASTEXITCODE
-            $runOutput | ForEach-Object { Write-Host $_ }
-            if ($code -ne 0) { throw "BloodSplatIndexBehaviorTest $($run[0]) $id 失敗 (exit=$code)" }
-            $bloodDigests[$run[0]] = @($runOutput | Where-Object { $_ -like 'blood-digest=*' })
-        }
-        if ($bloodDigests['on'].Count -ne 1 -or $bloodDigests['on'][0] -ne $bloodDigests['verify'][0] -or $bloodDigests['on'][0] -ne $bloodDigests['off'][0]) {
-            throw "W84 blood-digest on／verify／off 不一致 $id：$($bloodDigests['on']) / $($bloodDigests['verify']) / $($bloodDigests['off'])"
-        }
-        Write-Host "  W84 on／verify／off blood-digest 相同（$id）"
-        # W116：on、off、logthrow 各跑一次（off＝kill switch 實跑，第 9 種高度照原版丟 Index 8 越界＝原版負對照；logthrow＝日誌丟例外時照常跑完、Error 照常外拋），on 與 off 8 種以內的 surface-digest 必須相同
-        $surfaceDigests = @{}
-        foreach ($run in @(@('on', @()), @('off', @('-Dmdc.surfaceOffsetGuard=off')), @('logthrow', @()))) {
-            $jvmArgs = @($run[1])
-            # 原版負對照比對越界訊息；不關 fast throw 的話 C2 編譯後丟沒有訊息的預配例外
-            $runOutput = & $JAVA --enable-native-access=ALL-UNNAMED -Xverify:all -XX:-OmitStackTraceInFastThrow @jvmArgs -cp $cp zombie.mdc.SurfaceOffsetGuardTest $run[0]
-            $code = $LASTEXITCODE
-            $runOutput | ForEach-Object { Write-Host $_ }
-            if ($code -ne 0) { throw "SurfaceOffsetGuardTest $($run[0]) $id 失敗 (exit=$code)" }
-            $surfaceDigests[$run[0]] = @($runOutput | Where-Object { $_ -like 'surface-digest=*' })
-        }
-        if ($surfaceDigests['on'].Count -ne 1 -or $surfaceDigests['on'][0] -ne $surfaceDigests['off'][0]) {
-            throw "W116 surface-digest on／off 不一致 $id：$($surfaceDigests['on']) / $($surfaceDigests['off'])"
-        }
-        Write-Host "  W116 on／off surface-digest 相同（$id）"
-    }
-}
+& $JAVAC -encoding UTF-8 -cp "$OUT;$ASM_CP;$DIST\checks\profiler;$JAR" -d $OUT @testSources
+Assert-Ok 'javac core/profiler behavior tests'
 $profilerTests = @(Get-ChildItem "$R\patcher\tests-profiler" -Recurse -Filter '*Test.java')
 if (Test-Path "$R\patcher\tests-client-common") {
     $profilerTests += @(Get-ChildItem "$R\patcher\tests-client-common" -Recurse -Filter '*Test.java')
@@ -328,7 +156,7 @@ foreach ($test in $profilerTests) {
     Assert-Ok $className
 }
 
-Write-Host "[6/8] 打包 agent jar（$AGENT_JAR_NAME，五個模組）並在官方簽章 jar 下驗證載入路徑"
+Write-Host "[6/8] 打包 agent jar（$AGENT_JAR_NAME，core 與 profiler 兩個模組）並在官方簽章 jar 下驗證載入路徑"
 $spec = Join-Path $DIST 'agent-modules.tsv'
 $specLines = @($recipes | ForEach-Object {
     $group = if ($_.group) { $_.group } else { '-' }
@@ -349,10 +177,8 @@ function Invoke-AgentLoadCheck([string]$Modules, [string[]]$ManifestIds, [string
     & $JAVA -Xverify:all "-javaagent:$agentJar=modules=$Modules" @JvmArgs -cp "$AGENT_CHECK;$GameJar" AgentLoadCheck $merged $Expect
     Assert-Ok "AgentLoadCheck $Expect modules=$Modules $($JvmArgs -join ' ')"
 }
-foreach ($variant in @('client-fixes-standard', 'client-fixes-lowmem', 'client-fixes-compat')) {
-    Invoke-AgentLoadCheck "core,$variant" @('core', $variant) 'armed'
-}
-Invoke-AgentLoadCheck 'core,profiler,client-fixes-standard' @('core', 'profiler', 'client-fixes-standard') 'armed'
+Invoke-AgentLoadCheck 'core' @('core') 'armed'
+Invoke-AgentLoadCheck 'core,profiler' @('core', 'profiler') 'armed'
 # 本包 premain 只能載入葉 class（錨點、helper 與 helper 的父型別）：排在後面的 agent（PZ_Optimization）看到它要換的 class
 # 已被載入就以原版執行。PreloadAgent 排在本包後面、不帶 class 名稱，只用來讀已載入的 class
 $preloadDir = Join-Path $R 'work/agentcheck-client-preload'
@@ -361,26 +187,24 @@ Copy-Item "$OUT\PreloadAgent.class" $preloadDir -Force
 Write-Utf8 "$preloadDir\manifest.mf" "Premain-Class: PreloadAgent`nCan-Retransform-Classes: true`n"
 & (Join-Path $JDK 'bin/jar.exe') --create --file "$preloadDir\preload-agent.jar" --manifest "$preloadDir\manifest.mf" -C $preloadDir PreloadAgent.class
 Assert-Ok 'jar preload-agent.jar'
-foreach ($variant in @('client-fixes-standard', 'client-fixes-lowmem', 'client-fixes-compat')) {
-    Invoke-AgentLoadCheck "core,$variant" @('core', $variant) 'armed' -JvmArgs @("-javaagent:$preloadDir\preload-agent.jar", '-Dmdc.check.preload=1')
-}
-Invoke-AgentLoadCheck 'core,profiler,client-fixes-standard' @('core', 'profiler', 'client-fixes-standard') 'armed' -JvmArgs @("-javaagent:$preloadDir\preload-agent.jar", '-Dmdc.check.preload=1')
-Invoke-AgentLoadCheck 'core,client-fixes-standard' @('core', 'client-fixes-standard') 'off' -JvmArgs @('-Dmdc.agent=off')
+Invoke-AgentLoadCheck 'core' @('core') 'armed' -JvmArgs @("-javaagent:$preloadDir\preload-agent.jar", '-Dmdc.check.preload=1')
+Invoke-AgentLoadCheck 'core,profiler' @('core', 'profiler') 'armed' -JvmArgs @("-javaagent:$preloadDir\preload-agent.jar", '-Dmdc.check.preload=1')
+Invoke-AgentLoadCheck 'core,profiler' @('core', 'profiler') 'off' -JvmArgs @('-Dmdc.agent=off')
 # helper 定義失敗（故障注入）：不啟用、要換的 class 以原版載入。client 包定義 helper 的期間沒有 class 被換上（實測還原 0 個）；
 # 換上後再還原的路徑由 build.ps1 [5b] 的 restored 驗（伺服器包定義 helper 時會先換上父型別）
-Invoke-AgentLoadCheck 'core,profiler,client-fixes-standard' @('core', 'profiler', 'client-fixes-standard') 'disarmed' -JvmArgs @('-Dmdc.agent.testFailDefine=1')
+Invoke-AgentLoadCheck 'core,profiler' @('core', 'profiler') 'disarmed' -JvmArgs @('-Dmdc.agent.testFailDefine=1')
 # 遊戲更新的情境：classpath 上的 projectzomboid.jar 不是建置基準（拿 bytes 不同的測試 jar 改名頂替）
 $mismatchDir = Join-Path $R 'work/agent-mismatch-client'
 New-Item -ItemType Directory -Path $mismatchDir -Force | Out-Null
 Copy-Item -LiteralPath $TJ -Destination "$mismatchDir\projectzomboid.jar" -Force
-Invoke-AgentLoadCheck 'core,client-fixes-standard' @('core', 'client-fixes-standard') 'disarmed' -GameJar "$mismatchDir\projectzomboid.jar"
-# 參數錯：缺依賴（只選變體不選 core）、同一組選兩個變體——一律不啟用
-Invoke-AgentLoadCheck 'client-fixes-standard' @('core', 'client-fixes-standard') 'disarmed'
-Invoke-AgentLoadCheck 'core,client-fixes-standard,client-fixes-lowmem' @('core', 'client-fixes-standard') 'disarmed'
-# 同一個 agent 給兩次（client 的 json 一條、Steam 啟動選項又一條）：照第一條 armed，第二條只印 IGNORED（第二條故意選另一個變體）
-$twice = (Invoke-AgentLoadCheck 'core,client-fixes-standard' @('core', 'client-fixes-standard') 'armed' -JvmArgs @("-javaagent:$agentJar=modules=core,client-fixes-lowmem", '-Dmdc.check.twice=1') | Out-String)
+Invoke-AgentLoadCheck 'core,profiler' @('core', 'profiler') 'disarmed' -GameJar "$mismatchDir\projectzomboid.jar"
+# 參數錯：缺依賴（只選 profiler 不選 core）、未知模組（要求不在本包內的變體）——一律不啟用
+Invoke-AgentLoadCheck 'profiler' @('core', 'profiler') 'disarmed'
+Invoke-AgentLoadCheck 'core,client-fixes-standard' @('core') 'disarmed'
+# 同一個 agent 給兩次（client 的 json 一條、Steam 啟動選項又一條）：照第一條 armed，第二條只印 IGNORED（第二條故意選不同子集）
+$twice = (Invoke-AgentLoadCheck 'core,profiler' @('core', 'profiler') 'armed' -JvmArgs @("-javaagent:$agentJar=modules=core", '-Dmdc.check.twice=1') | Out-String)
 Write-Host $twice
-if ($twice -notmatch '\[mdc-agent\] IGNORED:' -or $twice -notmatch '(?m)modules=core,client-fixes-standard\s*$') { throw '同一個 agent 給兩次：應印 [mdc-agent] IGNORED，狀態照第一條' }
+if ($twice -notmatch '\[mdc-agent\] IGNORED:' -or $twice -notmatch '(?m)modules=core,profiler\s*$') { throw '同一個 agent 給兩次：應印 [mdc-agent] IGNORED，狀態照第一條' }
 
 # agent 載入器。遊戲啟動器（ProjectZomboid64.exe）自己載入 jvm.dll，不經 java.exe：JVM 為 -javaagent 載入 instrument.dll 時
 # 找不到同資料夾的 java.dll／jli.dll，JVM 起不來。上面的 AgentLoadCheck 都經 java.exe，測不到這件事；這裡用 launcher-probe
@@ -396,15 +220,15 @@ $probeGame = Join-Path $R 'work/launcher-probe-game'
 if (Test-Path -LiteralPath $probeGame) { Remove-Item -LiteralPath $probeGame -Recurse -Force }
 New-Item -ItemType Directory -Path "$probeGame\.mdc-patches" -Force | Out-Null
 Copy-Item -LiteralPath $agentJar, $loaderDll -Destination "$probeGame\.mdc-patches"
-function Invoke-LauncherProbe([string]$AgentOption) {
+function Invoke-LauncherProbe([string]$AgentOption, [string]$GameDir = $probeGame, [string]$GameJar = $JAR) {
     $savedPath = $env:PATH
     $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-    Push-Location -LiteralPath $probeGame
-    try { $text = (& $probe $JDK "-Djava.class.path=$AGENT_CHECK;$JAR" $AgentOption 2>&1 | Out-String) }
+    Push-Location -LiteralPath $GameDir
+    try { $text = (& $probe $JDK "-Djava.class.path=$AGENT_CHECK;$GameJar" $AgentOption 2>&1 | Out-String) }
     finally { Pop-Location; $env:PATH = $savedPath }
     return [PSCustomObject]@{ Code = $LASTEXITCODE; Text = $text }
 }
-$probeModules = 'modules=core,client-fixes-standard'
+$probeModules = 'modules=core,profiler'
 # 原版前提：-javaagent 在啟動器的環境下 JVM 起不來。這條變紅＝JRE 或啟動器改了，先重估還需不需要載入器
 $probed = Invoke-LauncherProbe "-javaagent:.mdc-patches/$AGENT_JAR_NAME=$probeModules"
 if ($probed.Code -eq 0 -or $probed.Text -notmatch 'Could not find agent library instrument') {
@@ -446,154 +270,26 @@ $repoUrl = 'https://github.com/Minidoracat/MinidoracatJavaPatchFor42'
 $zipName = "MinidoracatClientPatches-$GAME_VERSION-$PACKAGE_VERSION.zip"
 # 修補清單與模組說明 Windows、macOS 兩份 README 共用
 $fixListEn = @"
-- Players, zombies and vehicles turn invisible (only the shadow and name tag remain).
-- Walking or driving into an area with player-built houses: an error in the
-  bottom-right, the screen goes black and you are disconnected to the main menu
-  (a game bug since 42.21.0, still in 42.22.2; it happens when someone builds or tears
-  something down nearby while that part of the map is loading).
-- Mod vehicles with many moving parts (KI5, rSemiTruck and similar) cost frame time
-  even when parked: their doors, hoods and windows are re-animated every frame.
-  Parked vehicles no longer recompute an unchanged pose (the picture stays the same).
-- Driving into a black area that has not loaded yet: the vehicle is suddenly thrown
-  tens or hundreds of tiles away, into woods or water (a game bug since 42.21.0, still
-  in 42.22.2). It is now pulled back into the loaded area right next to it, as the game
-  intends.
-- After a big fight the floor is covered in blood and the frame rate drops: each time a
-  chunk is redrawn, the game scans the whole blood list of each of its 8 neighbours to
-  find the few splats near the shared edge. The neighbours' splats are now looked up by
-  which edge they are near (the picture stays the same).
-- On a server with many map markers shared with factions or safehouses, the frame rate
-  drops while the map is open: for every marker on every frame, the game searches all of
-  the server's factions and safehouses to see whether you share one with the marker's
-  author. Each name is now looked up once per map redraw (the picture stays the same).
-- Single player: leave a car with the engine running and walk away; when you come back
-  its doors and hood are out of place and will not open. The door and hood models now
-  follow the car's current parts.
-- An item without a model throws an error every frame, on the floor or in your hand. It
-  is now drawn as an icon on the floor and shows no model in your hand.
-- Stacked furniture: once one tile holds more than 8 different surface heights (for
-  example low crates stacked nine high), placing or removing anything there throws an
-  error and floor items keep the wrong height. All the heights are now used.
-- Corpses carrying a lot of items (about 20 KB to 64 KB of item data): picking one up fills
-  the console with Lua errors (one per tick while the action runs), and in single player
-  putting it into a trunk or container fails and the corpse drops back on the ground. The
-  errors are gone and single-player storing works. On a server, storing is done by the
-  server, so it works only if the server has the same fix; a game you host yourself counts
-  as such a server (its server process does not load this package). Over 64 KB nothing changes.
-If you have never seen these problems, you do not need this package.
+- Local test package for Project Zomboid $GAME_VERSION (core + profiler only; client-fixes variants are not included).
+- Provides the shared core Lua bridge/status runtime and DevProfiler hooks for local profiling on $GAME_VERSION.
 "@
 $modulesEn = @"
-- Client fixes: the standard variant raises the texture wait limit to 4 GiB (use it with
-  32 GB RAM or more); the low-memory variant keeps the vanilla 50 MiB limit. Choose one
-  of these two or the compatible version below.
-  Both include the texture leak fixes, a chunk-streaming log for black-edge reports
-  (logging only), the player-built room disconnect fix (a chunk whose rooms were rebuilt
-  while it was loading is re-bound to the new rooms, the same way the game updates chunks
-  that are already loaded) and two vehicle animation speed-ups that keep the picture
-  identical: an unchanged vehicle part pose is not recomputed (checked against a full
-  recomputation now and then; any difference switches it off for the session), and a
-  per-bone check that allocates in vanilla is answered directly when the model has no
-  re-parented bones. Both also include the vehicle teleport fix: when a vehicle reaches a
-  square that has not loaded, the game pulls it back into the chunk it is listed in, but
-  that chunk may already have been unloaded and reused somewhere else; the vehicle is now
-  pulled into the nearest adjacent loaded chunk instead, or, if no neighbour is loaded,
-  left where it is (the game has already stopped it) until that area loads. Two related
-  fixes for a vehicle left on an unloaded chunk with you aboard: the vehicle keeps
-  updating (vanilla stops sending its position and the engine goes silent), and the
-  server's old position no longer pulls the driver back when this client is driving it.
-  Both also include the room table race fix: the map-loading thread and a rebuild of
-  nearby player-built buildings no longer change the same room tables at the same time
-  (vanilla can disconnect you with an error such as "isoRoom is null"). Both also include
-  a floor blood speed-up that keeps the picture identical: drawing a chunk only looks at
-  the splats of its neighbours that lie near the shared edge instead of scanning their
-  whole lists (checked against a full scan now and then; any difference switches it off
-  for the session). Both also include the car door fix: in single player, after you walk away
-  from a car with the engine running and come back, the door and hood models are rebound
-  to the car's current parts so they line up and open again. Both also include the fix
-  for items without a model (vanilla throws an error every frame for such an item on the
-  floor or in the hand; it is now drawn as an icon on the floor and shows no model in the
-  hand) and the stacked furniture fix (more than 8 surface heights on one tile no longer
-  throw an error; floor items snap to all of them). Both also include a shared map marker
-  speed-up that keeps the picture identical: within one map redraw, each name's faction and
-  safehouse are looked up once instead of once per marker (checked against a fresh lookup
-  now and then; any difference switches it off for the session). Both also include the
-  loaded-corpse fix (the 20,000-byte corpse buffer becomes 64 KB: no more Lua errors while
-  picking up a corpse over 20 KB, and putting it into a trunk or container works in single
-  player; on a server that step is done by the server and needs the same fix there; corpses
-  over 64 KB behave as before).
-  JVM flags -Dmdc.staleRoomHeal=off, -Dmdc.vehAnimSkip=off,
-  -Dmdc.boneReparentFast=off, -Dmdc.vehicleClampGuard=off, -Dmdc.vehicleOrphanUpdate=off,
-  -Dmdc.driverRecallGuard=off, -Dmdc.metaGridLock=off, -Dmdc.bloodSplatIndex=off,
-  -Dmdc.vehicleModelRebind=off, -Dmdc.itemModelNullGuard=off, -Dmdc.heldModelNullGuard=off,
-  -Dmdc.surfaceOffsetGuard=off, -Dmdc.mapSymbolMemo=off and -Dmdc.corpseItemBuffer=off turn them off; -Dmdc.agent=off turns the whole package off (add them to vmArgs in
+- Core components (core): shared Lua bridge, Lua reset hook and startup status display (installed automatically).
+  JVM flag -Dmdc.agent=off turns the whole package off (add them to vmArgs in
   ProjectZomboid64.json).
-- Client fixes, compatible version: only the fixes in classes that mods such as
-  PZ_Optimization leave alone: the vehicle fixes (unchanged pose skip, teleport, vehicle
-  left on an unloaded chunk, vehicle under the floor, car doors after walking away), the
-  shared map marker speed-up and the loaded-corpse fix. The texture, room-disconnect,
-  room-table, floor blood, item-without-model, stacked furniture and chunk-streaming fixes are not in it. Choose it only when
-  you use such a mod.
-- DevProfiler: performance tool for mod developers; its interface is the separate mod
+- DevProfiler (profiler): performance tool for mod developers; its interface is the separate mod
   MinidoracatDevProfilerFor42. "installed" means the files verified; "hook observed" means
   this game session actually reached the hook.
-- The player-built room XL tree fix of earlier packages is gone: 42.22.2 fixed it in the
-  game itself.
 "@
 $fixListZh = @"
-- 隊友、殭屍、車輛看不到，只剩影子和名牌。
-- 走進或開車進入有自建房的區域時，右下角跳錯、畫面一黑，被斷線送回主選單
-  （42.21.0 起的官方 bug，42.22.2 仍在：那一帶地圖載入途中剛好有人在附近蓋或拆東西時發生）。
-- KI5、rSemiTruck 這類門、引擎蓋、車窗會動的模組車，停著也每幀重算動畫，車多的地方會卡；
-  停著沒變的車不再重算（畫面不變）。
-- 開車開進還沒載入的黑色區域時，車突然被丟到幾十到幾百格外（樹林、水裡）（42.21.0 起的官方 bug，42.22.2 仍在）；
-  改成照遊戲原意拉回旁邊已載入的地方。
-- 大戰之後地上滿是血跡、畫面變卡：每重畫一個 chunk，遊戲就把 8 個鄰居的血跡清單整份掃一遍，
-  只為了找出靠近交界的那幾筆；改成直接查靠那一邊的血跡（畫面不變）。
-- 伺服器上分享給陣營或安全屋的地圖標記很多時，開著地圖畫面變卡：每一幀對每一則標記，遊戲都把全服的陣營和安全屋找一遍，
-  看你和作者是不是同一個陣營或安全屋；改成每畫一次地圖，每個名字只找一次（畫面不變）。
-- 單機時引擎沒熄火就下車走遠，回來後車門、引擎蓋位置跑掉而且打不開；
-  改成讓門與引擎蓋的模型跟著車上現在的零件。
-- 沒有模型的物品放在地上或拿在手上，每幀都跳錯誤；改成地上畫成圖示、手上不掛模型。
-- 同一格疊出超過 8 種檯面高度（例如矮箱疊到第 9 層）後，在那格放上或拿走東西都跳錯誤、地上物品高度沒更新；
-  改成所有高度都照算。
-- 身上物品很多的屍體（物品資料約 20 KB 到 64 KB）：抬起時 console 每個 tick 跳一個 Lua 錯誤，單機把它放進車廂或容器會失敗、屍體落回地上；
-  修補後不再跳錯，單機放得進去。連線時「放進容器」由伺服器執行，伺服器也有同一個修補才放得進去；
-  自己開主機也算（遊戲另外啟動的伺服器行程不載入這個修補包）。超過 64 KB 的照舊。
-沒遇過這些問題的人可以不用裝。
+- Project Zomboid $GAME_VERSION 本機測試包（僅含 core 與 profiler 兩個模組，不含三個 client-fixes 變體）。
+- 供 DevProfiler 在 $GAME_VERSION 上錄製效能資料用。
 "@
 $modulesZh = @"
-- 客戶端修復：標準版把貼圖等待門檻放寬到 4 GiB（建議 32GB 以上 RAM）；
-  省記憶體版保留原版 50 MiB 門檻。這兩版和下面的相容版三者擇一。另附黑邊時的串流紀錄（只記錄不改行為）。
-  兩版都含自建房斷線修補：chunk 載入途中自建房被重建時，照遊戲更新已載入 chunk 的方式
-  把格子重新綁到新房間，不再斷線。
-  兩版也都含兩項車輛動畫加速，畫面與原版相同：零件姿勢沒變就不重算（不定期抽查一次完整重算，
-  不一致就本次遊戲停用），以及模型沒有骨頭改掛時，每根骨頭的檢查不再配置物件。
-  兩版都含開車瞬移修補：車開到還沒載入的格子時，遊戲會把車拉回它登記的 chunk，
-  但那個 chunk 可能已經卸載並被重用到別處；改成拉進相鄰最近的已載入 chunk，相鄰都沒載入就留在原地（遊戲已經讓車停住）等載入。
-  兩版也含兩項相關修補（車上有你、車卻被留在已卸載的 chunk 上時）：車照常更新（原版會停止送位置、引擎聲消失），
-  以及你自己開的車不會再被伺服器的舊位置把駕駛拉回去。
-  兩版也含房間表同時寫入修補：背景載入地圖和重建附近的自建建築不再同時改同一份房間表
-  （原版會跳出「isoRoom is null」這類錯誤並斷線）。
-  兩版也含地上血跡加速，畫面與原版相同：畫一個 chunk 時，鄰居的血跡只看靠交界那一邊的，不再整份掃過
-  （不定期抽查一次整份掃描，不一致就本次遊戲停用）。
-  兩版也含車門修補：單機時引擎沒熄火下車走遠再回來，門與引擎蓋的模型改綁到車上現在的零件，位置對得上、也打得開。
-  兩版也含沒有模型的物品修補（原版這種物品放在地上或拿在手上每幀都跳錯誤；改成地上畫成圖示、手上不掛模型），
-  以及疊高家具修補（同一格超過 8 種檯面高度不再跳錯誤，地上物品照所有高度吸附）。
-  兩版也含分享地圖標記加速，畫面與原版相同：畫一次地圖時，每個名字的陣營和安全屋只查一次，不再每則標記各查一次
-  （不定期抽查一次重查，不一致就本次遊戲停用）。
-  兩版也含屍體物品緩衝的修補（20,000 bytes 加大到 64 KB：抬起超過 20 KB 的屍體時不再每個 tick 跳 Lua 錯誤，
-  單機把這種屍體放進車廂或容器不再失敗；連線時這一步由伺服器執行，伺服器也要有同一個修補；超過 64 KB 的照舊）。
-  JVM 參數 -Dmdc.staleRoomHeal=off、-Dmdc.vehAnimSkip=off、-Dmdc.boneReparentFast=off、
-  -Dmdc.vehicleClampGuard=off、-Dmdc.vehicleOrphanUpdate=off、-Dmdc.driverRecallGuard=off、
-  -Dmdc.metaGridLock=off、-Dmdc.bloodSplatIndex=off、-Dmdc.vehicleModelRebind=off、
-  -Dmdc.itemModelNullGuard=off、-Dmdc.heldModelNullGuard=off、-Dmdc.surfaceOffsetGuard=off、-Dmdc.mapSymbolMemo=off、-Dmdc.corpseItemBuffer=off 可分別關閉；-Dmdc.agent=off 關掉整包
-  （加在 ProjectZomboid64.json 的 vmArgs）。
-- 客戶端修復・相容版：只含 PZ_Optimization 這類 MOD 不替換的 class 裡的修補：車輛修補
-  （靜止姿勢跳過、開車瞬移、車留在已卸載的 chunk、車掉到地板下、下車走遠後車門打不開）、分享地圖標記加速與屍體物品緩衝的修補；沒有貼圖、自建房斷線、房間表、地上血跡、沒有模型的物品、疊高家具與串流紀錄這幾項。
-  只在和這類 MOD 一起用時選它。
-- DevProfiler：效能分析工具，介面需另在遊戲 MOD 管理器啟用 MinidoracatDevProfilerFor42。
+- 核心元件（core）：共用 Lua 橋接、Lua 重置掛點與啟動狀態顯示（自動安裝）。
+  JVM 參數 -Dmdc.agent=off 可關掉整包（加在 ProjectZomboid64.json 的 vmArgs）。
+- DevProfiler（profiler）：效能分析工具，介面需另在遊戲 MOD 管理器啟用 MinidoracatDevProfilerFor42。
   installed 只代表檔案驗證通過；hook observed 才代表本次 JVM 走到該掛點。
-- 舊版的自建房間 XL 樹修補已移除：42.22.2 官方已修好。
 "@
 $instructionsEn = @"
 Minidoracat Client Patches $PACKAGE_VERSION / Project Zomboid $GAME_VERSION
@@ -873,6 +569,50 @@ $modulesZh
 "@
 Write-Utf8 "$pkg\README-INSTALL.txt" $instructionsEn
 Write-Utf8 "$pkg\README-INSTALL.zh-TW.txt" $instructionsZh
+
+# 端到端：Windows 版面的遊戲（原版形狀 ProjectZomboid64.json＋建置基準 jar）上用 Manage-Patches.ps1 安裝 profiler（core 自動帶上）
+# → 照啟動器的方式以寫進 json 的相對路徑 -agentpath 載入 agent 必須 ARMED → MdcPatchRuntime 認得安裝紀錄 → 全部移除後 ProjectZomboid64.json 逐位元組回原樣
+$winGameDir = Join-Path $R 'work/win-layout-game/ProjectZomboid'
+if (Test-Path -LiteralPath (Split-Path $winGameDir)) { Remove-Item -LiteralPath (Split-Path $winGameDir) -Recurse -Force }
+New-Item -ItemType Directory -Path $winGameDir -Force | Out-Null
+Copy-Item -LiteralPath $JAR -Destination "$winGameDir\projectzomboid.jar"
+[System.IO.File]::WriteAllBytes("$winGameDir\ProjectZomboid64.exe", [byte[]]@(0))
+$vanillaWinJsonContent = "{`n`t`"mainClass`": `"zombie/gameStates/MainScreenState`",`n`t`"classpath`": [`n`t`t`".`",`n`t`t`"projectzomboid.jar`"`n`t],`n`t`"vmArgs`": [`n`t`t`"-Djava.awt.headless=true`",`n`t`t`"--enable-native-access=ALL-UNNAMED`",`n`t`t`"-Xmx3072m`",`n`t`t`"-Djava.library.path=win64/;.`"`n`t],`n`t`"windows`": {`n`t`t`"10.0.17134`": {`n`t`t`t`"vmArgs`": [`n`t`t`t`t`"-XX:+UseZGC`"`n`t`t`t]`n`t`t}`n`t}`n}`n"
+$vanillaWinJson = Join-Path (Split-Path $winGameDir) 'ProjectZomboid64.json.vanilla'
+Write-Utf8 $vanillaWinJson $vanillaWinJsonContent
+Copy-Item -LiteralPath $vanillaWinJson -Destination "$winGameDir\ProjectZomboid64.json"
+$winPs = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+$e2eModules = @('core', 'profiler')
+$savedMp = $env:PSModulePath
+$env:PSModulePath = $null
+try {
+    & $winPs -NoProfile -ExecutionPolicy Bypass -File "$pkg\Manage-Patches.ps1" -Action install -NonInteractive -Lang en -GameDir $winGameDir -PackageDir $pkg -Modules profiler
+    Assert-Ok 'windows Manage-Patches.ps1 install (e2e)'
+} finally { $env:PSModulePath = $savedMp }
+$winJsonObj = Get-Content -LiteralPath "$winGameDir\ProjectZomboid64.json" -Raw | ConvertFrom-Json
+$winVmArgs = @($winJsonObj.vmArgs)
+$expectedWinArg = "-agentpath:.mdc-patches/$LOADER_NAME=.mdc-patches/$AGENT_JAR_NAME=modules=$($e2eModules -join ',')"
+if ($winVmArgs.Count -eq 0 -or $winVmArgs[0] -ne $expectedWinArg) {
+    throw "Windows 安裝器寫的啟動參數不對：$($winVmArgs -join ' | ')"
+}
+Write-Host "Windows 端到端 ProjectZomboid64.json vmArgs[0]：$($winVmArgs[0])"
+$winProbed = Invoke-LauncherProbe $winVmArgs[0] -GameDir $winGameDir -GameJar "$winGameDir\projectzomboid.jar"
+if ($winProbed.Code -ne 0 -or $winProbed.Text -notmatch '\[mdc-agent\] ARMED') {
+    throw "Windows 端到端 launcher-probe 沒有 ARMED（exit=$($winProbed.Code)）：$($winProbed.Text)"
+}
+Write-Host ($winProbed.Text.Trim())
+& $JAVA -cp "$OUT;$DIST\checks\profiler;$TJ" zombie.mdc.MdcStateAcceptCheck $winGameDir "$winGameDir\.mdc-patches\$AGENT_JAR_NAME" ($e2eModules -join ',')
+Assert-Ok 'MdcStateAcceptCheck (windows layout)'
+$savedMp = $env:PSModulePath
+$env:PSModulePath = $null
+try {
+    & $winPs -NoProfile -ExecutionPolicy Bypass -File "$pkg\Manage-Patches.ps1" -Action uninstall -All -NonInteractive -Lang en -GameDir $winGameDir -PackageDir $pkg
+    Assert-Ok 'windows Manage-Patches.ps1 uninstall (e2e)'
+} finally { $env:PSModulePath = $savedMp }
+if ((Get-FileHash -LiteralPath "$winGameDir\ProjectZomboid64.json").Hash -ne (Get-FileHash -LiteralPath $vanillaWinJson).Hash -or (Test-Path -LiteralPath "$winGameDir\.mdc-patches")) {
+    throw 'Windows 全部移除後 ProjectZomboid64.json 沒有回到原檔，或 .mdc-patches 還在'
+}
+Write-Host 'Windows 端到端 OK：安裝（-Modules profiler → core,profiler）→ 相對路徑 -agentpath ARMED → runtime 認得安裝紀錄 → 移除後 ProjectZomboid64.json 逐位元組相同'
 
 # ---------- macOS 套件：同一顆 agent jar，安裝器改用 Java（mdc-installer.jar）＋ Install-Patches.command。
 # Mac 的啟動器（JavaAppLauncher）經 JLI_Launch 建 JVM，-javaagent 直接可用，不需要 $LOADER_NAME（實機 42.22.2 驗過）。
@@ -1169,14 +909,15 @@ Copy-Item -LiteralPath $JAR -Destination "$macRoot\projectzomboid.jar"
 [System.IO.File]::WriteAllBytes((Join-Path $macApp 'Contents/MacOS/JavaAppLauncher'), [byte[]]@(0))
 $vanillaPlist = "$R\patcher\tests-installer-java\Info.plist.42.22.2"
 Copy-Item -LiteralPath $vanillaPlist -Destination (Join-Path $macApp 'Contents/Info.plist')
-$e2eModules = @('core', 'profiler', 'client-fixes-standard')
-& $JAVA -jar $macInstallerJar install --non-interactive --lang en --app $macApp --package-dir $pkgMac --modules 'profiler,client-fixes-standard'
+$e2eModules = @('core', 'profiler')
+& $JAVA -jar $macInstallerJar install --non-interactive --lang en --app $macApp --package-dir $pkgMac --modules 'profiler'
 Assert-Ok 'mac installer install (e2e)'
 $plistText = [System.IO.File]::ReadAllText((Join-Path $macApp 'Contents/Info.plist'))
 $agentOptions = @([regex]::Matches($plistText, '<string>(-javaagent:[^<]*)</string>') | ForEach-Object { $_.Groups[1].Value })
 if ($agentOptions.Count -ne 1 -or $agentOptions[0] -ne "-javaagent:.mdc-patches/$AGENT_JAR_NAME=modules=$($e2eModules -join ',')") {
     throw "macOS 安裝器寫的啟動參數不對：$($agentOptions -join ' | ')"
 }
+Write-Host "macOS 端到端 Info.plist JVMOptions[0]：$($agentOptions[0])"
 $merged = Join-Path $DIST 'agentcheck-mac-layout.txt'
 $mergedLines = @()
 foreach ($m in $e2eModules) { $mergedLines += $moduleManifests[$m] }
@@ -1484,7 +1225,7 @@ Copy-Item -LiteralPath $JAR -Destination "$linuxRoot\projectzomboid.jar"
 [System.IO.File]::WriteAllBytes("$linuxRoot\pzexe.jar", [byte[]]@(0))
 $vanillaLinuxJson = "$R\patcher\tests-installer-java\ProjectZomboid64.json.42.22.2-linux"
 Copy-Item -LiteralPath $vanillaLinuxJson -Destination "$linuxRoot\ProjectZomboid64.json"
-& $JAVA -jar $macInstallerJar install --non-interactive --lang en --game-dir $linuxRoot --package-dir $pkgLinux --modules 'profiler,client-fixes-standard'
+& $JAVA -jar $macInstallerJar install --non-interactive --lang en --game-dir $linuxRoot --package-dir $pkgLinux --modules 'profiler'
 Assert-Ok 'linux installer install (e2e)'
 $linuxJsonObj = Get-Content -LiteralPath "$linuxRoot\ProjectZomboid64.json" -Raw | ConvertFrom-Json
 $linuxVmArgs = @($linuxJsonObj.vmArgs)
@@ -1493,6 +1234,7 @@ $expectedLinuxArg = "-javaagent:.mdc-patches/$AGENT_JAR_NAME=modules=$($e2eModul
 if ($linuxAgentOptions.Count -ne 1 -or $linuxVmArgs.Count -eq 0 -or $linuxVmArgs[0] -ne $expectedLinuxArg) {
     throw "Linux 安裝器寫的啟動參數不對：$($linuxVmArgs -join ' | ')"
 }
+Write-Host "Linux 端到端 ProjectZomboid64.json vmArgs[0]：$($linuxVmArgs[0])"
 $mergedLinux = Join-Path $DIST 'agentcheck-linux-layout.txt'
 Write-Utf8 $mergedLinux (($mergedLines -join "`n") + "`n")
 Push-Location -LiteralPath $linuxRoot

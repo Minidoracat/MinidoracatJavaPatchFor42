@@ -14,6 +14,7 @@ import se.krka.kahlua.j2se.J2SEPlatform;
 import se.krka.kahlua.luaj.compiler.LuaCompiler;
 import se.krka.kahlua.stdlib.BaseLib;
 import se.krka.kahlua.stdlib.TableLib;
+import se.krka.kahlua.vm.ChunkOrigin;
 import se.krka.kahlua.vm.KahluaTable;
 import se.krka.kahlua.vm.KahluaThread;
 import se.krka.kahlua.vm.LuaClosure;
@@ -28,7 +29,7 @@ final class ProfilerTestSupport {
     static Path cache() throws Exception {
         Path root = Files.createTempDirectory("mdc-profiler-test-");
         ZomboidFileSystem.instance.setCacheDir(root.toString());
-        zombie.core.random.RandStandard.INSTANCE.init();
+        // 42.23 起 RandStandard.INSTANCE 已在建構子內初始化 rand，移除原本的 init()
         return root;
     }
 
@@ -52,9 +53,7 @@ final class ProfilerTestSupport {
             thread.debugOwnerThread = Thread.currentThread();
         }
         LuaClosure compile(String file, String text) throws Exception {
-            LuaClosure closure = LuaCompiler.loadis(new StringReader(text), file, env);
-            closure.prototype.filename = file;
-            closure.prototype.file = file;
+            LuaClosure closure = LuaCompiler.loadis(new StringReader(text), file, env, new ChunkOrigin(file, file, null));
             return closure;
         }
         Object[] call(LuaClosure closure) { return caller.pcall(thread, closure, new Object[0]); }

@@ -87,7 +87,7 @@ else
         "$REPO_ROOT/deploy-client/linux/install-online.sh" > "$BOOT"
 fi
 
-VER="$(printf '%s' "$TARNAME" | sed -n 's/^MinidoracatClientPatches-[^-]*-\(.*\)-Linux\.tar\.gz$/\1/p')"
+VER="$(printf '%s' "$TARNAME" | sed -n 's/^MinidoracatClientPatches-.*-\([^-]*\)-Linux\.tar\.gz$/\1/p')"
 [ -n "$VER" ] || { echo "FAIL: invalid tar.gz name: $TARNAME"; exit 1; }
 URL="https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/download/client-v$VER/$TARNAME"
 

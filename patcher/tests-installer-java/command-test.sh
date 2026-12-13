@@ -114,7 +114,7 @@ if [ -n "$BOOT" ]; then
         'echo "("; for l in $FAKE_LANGS; do echo "    \"$l\","; done; echo ")"' > "$FB/defaults"
     chmod +x "$FB/defaults"
     ZIPNAME="$(basename "$ZIPF")"
-    VER="$(printf '%s' "$ZIPNAME" | sed -n 's/^MinidoracatClientPatches-[^-]*-\(.*\)-macOS\.zip$/\1/p')"
+    VER="$(printf '%s' "$ZIPNAME" | sed -n 's/^MinidoracatClientPatches-.*-\([^-]*\)-macOS\.zip$/\1/p')"
     URL="https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/download/client-v$VER/$ZIPNAME"
     boot() { # $1 期望的結束代碼（any＝不檢查），其餘交給 bash；FAKE_CURL／FAKE_JAVA_EXIT 由呼叫端設
         local want="$1"

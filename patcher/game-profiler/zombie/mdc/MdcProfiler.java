@@ -26,6 +26,7 @@ import jdk.jfr.Configuration;
 import jdk.jfr.Event;
 import jdk.jfr.Recording;
 import org.json.JSONObject;
+import se.krka.kahlua.vm.ChunkOrigin;
 import se.krka.kahlua.vm.LuaClosure;
 import se.krka.kahlua.vm.Prototype;
 import zombie.ZomboidFileSystem;
@@ -348,7 +349,9 @@ public final class MdcProfiler {
         Source known = capture.byPrototype.get(prototype);
         if (known != null) return known;
         if (capture.skipped.containsKey(prototype)) return null;
-        String file = prototype.filename != null ? prototype.filename : prototype.file != null ? prototype.file : "<unknown>";
+        // 42.23 起來源在 Prototype.origin（ChunkOrigin：file＝檔名、filename＝完整路徑、modId）；照舊先取完整路徑
+        ChunkOrigin origin = prototype.origin;
+        String file = origin.filename() != null ? origin.filename() : origin.file() != null ? origin.file() : "<unknown>";
         String name = prototype.name == null ? "" : prototype.name;
         boolean internal = contains(file, "MinidoracatDevProfiler");
         boolean skipInternal = internal && !contains(capture.filter, "DevProfiler");
