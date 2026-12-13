@@ -227,6 +227,12 @@ public final class LoadCheck {
                         }
                     }
                     System.out.println("surface offset guard OK SurfaceOffsetGuard.size(List)、offsets(int[])、after(IsoGridSquare) 簽名一致");
+                    var equipGuard = Class.forName("zombie.mdc.HeldItemEquipGuard", false, cl).getDeclaredMethod("send",
+                            Class.forName("zombie.network.PacketTypes$PacketType", false, cl), Object[].class);
+                    if (equipGuard.getReturnType() != void.class || (equipGuard.getModifiers() & psf) != psf) {
+                        throw new NoSuchMethodException("HeldItemEquipGuard.send signature");
+                    }
+                    System.out.println("held item equip guard OK HeldItemEquipGuard.send(PacketType,Object[]) 簽名一致");
                 }
                 System.out.println("全部 " + lines.size() + " 個 class 連結驗證通過");
                 return;

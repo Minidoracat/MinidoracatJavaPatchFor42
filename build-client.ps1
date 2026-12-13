@@ -11,7 +11,7 @@ if (-not (Test-Path -LiteralPath $JAVAC)) { throw '找不到 JDK 25' }
 $JAR = Join-Path $R 'work/projectzomboid.jar'
 if (-not (Test-Path -LiteralPath $JAR)) { throw '缺 work/projectzomboid.jar' }
 $GAME_VERSION = '42.22.2'
-$PACKAGE_VERSION = '0.3.13'
+$PACKAGE_VERSION = '0.3.14'
 $DIST = Join-Path $R 'dist-client-modular'
 $OUT = Join-Path $R 'work/out-client-modular'
 $GEN = Join-Path $R 'work/gen-client-modular'
@@ -285,6 +285,12 @@ foreach ($id in @('client-fixes-standard', 'client-fixes-lowmem', 'client-fixes-
             & $JAVA --enable-native-access=ALL-UNNAMED @jvmArgs -cp $cp zombie.mdc.ItemModelNullGuardBehaviorTest $run[0]
             Assert-Ok "ItemModelNullGuardBehaviorTest $($run[0]) $id"
         }
+        # W124：on 與 off 各跑一次（off＝kill switch 實跑，殭屍放下手上物品照原版送出殘留的 Equip＝原版負對照）
+        foreach ($run in @(@('on', @()), @('off', @('-Dmdc.heldItemEquipGuard=off')))) {
+            $jvmArgs = @($run[1])
+            & $JAVA --enable-native-access=ALL-UNNAMED -Xverify:all @jvmArgs -cp $cp zombie.mdc.HeldItemEquipGuardBehaviorTest $run[0]
+            Assert-Ok "HeldItemEquipGuardBehaviorTest $($run[0]) $id"
+        }
         # W84：on、verify、off 各跑一次（手術後的 FBORenderCell 與 jar 原版在同一組替身下逐筆比對；off＝kill switch 實跑），
         # 三次的 blood-digest 必須相同（原版跑在包過與沒包過的清單上結果一樣）
         $bloodDigests = @{}
@@ -480,6 +486,10 @@ $fixListEn = @"
   errors are gone and single-player storing works. On a server, storing is done by the
   server, so it works only if the server has the same fix; a game you host yourself counts
   as such a server (its server process does not load this package). Over 64 KB nothing changes.
+- Multiplayer: when a zombie your game controls climbs through a window, the weapon in your
+  hand may go back into your inventory. The game sends an equip packet for the zombie that
+  carries leftover data from an earlier packet, and the server may apply it to you. That
+  packet is no longer sent (standard and low-memory variants).
 If you have never seen these problems, you do not need this package.
 "@
 $modulesEn = @"
@@ -520,18 +530,21 @@ $modulesEn = @"
   loaded-corpse fix (the 20,000-byte corpse buffer becomes 64 KB: no more Lua errors while
   picking up a corpse over 20 KB, and putting it into a trunk or container works in single
   player; on a server that step is done by the server and needs the same fix there; corpses
-  over 64 KB behave as before).
+  over 64 KB behave as before). Both also include the leftover equip fix: when a zombie
+  your game controls climbs through a window, the game no longer sends an equip packet for
+  it (vanilla sends one with leftover data, and the server may move your weapon back into
+  your inventory); your own equip packets are unchanged.
   JVM flags -Dmdc.staleRoomHeal=off, -Dmdc.vehAnimSkip=off,
   -Dmdc.boneReparentFast=off, -Dmdc.vehicleClampGuard=off, -Dmdc.vehicleOrphanUpdate=off,
   -Dmdc.driverRecallGuard=off, -Dmdc.metaGridLock=off, -Dmdc.bloodSplatIndex=off,
   -Dmdc.vehicleModelRebind=off, -Dmdc.itemModelNullGuard=off, -Dmdc.heldModelNullGuard=off,
-  -Dmdc.surfaceOffsetGuard=off, -Dmdc.mapSymbolMemo=off and -Dmdc.corpseItemBuffer=off turn them off; -Dmdc.agent=off turns the whole package off (add them to vmArgs in
+  -Dmdc.surfaceOffsetGuard=off, -Dmdc.mapSymbolMemo=off, -Dmdc.corpseItemBuffer=off and -Dmdc.heldItemEquipGuard=off turn them off; -Dmdc.agent=off turns the whole package off (add them to vmArgs in
   ProjectZomboid64.json).
 - Client fixes, compatible version: only the fixes in classes that mods such as
   PZ_Optimization leave alone: the vehicle fixes (unchanged pose skip, teleport, vehicle
   left on an unloaded chunk, vehicle under the floor, car doors after walking away), the
   shared map marker speed-up and the loaded-corpse fix. The texture, room-disconnect,
-  room-table, floor blood, item-without-model, stacked furniture and chunk-streaming fixes are not in it. Choose it only when
+  room-table, floor blood, item-without-model, stacked furniture, leftover equip and chunk-streaming fixes are not in it. Choose it only when
   you use such a mod.
 - DevProfiler: performance tool for mod developers; its interface is the separate mod
   MinidoracatDevProfilerFor42. "installed" means the files verified; "hook observed" means
@@ -559,6 +572,8 @@ $fixListZh = @"
 - 身上物品很多的屍體（物品資料約 20 KB 到 64 KB）：抬起時 console 每個 tick 跳一個 Lua 錯誤，單機把它放進車廂或容器會失敗、屍體落回地上；
   修補後不再跳錯，單機放得進去。連線時「放進容器」由伺服器執行，伺服器也有同一個修補才放得進去；
   自己開主機也算（遊戲另外啟動的伺服器行程不載入這個修補包）。超過 64 KB 的照舊。
+- 連線時，你的遊戲控制的殭屍爬窗後，手上的武器可能突然收回背包：遊戲替殭屍送出一包帶著先前殘留資料的裝備封包，
+  伺服器可能把它套到你身上；改成不送這包（標準版與省記憶體版）。
 沒遇過這些問題的人可以不用裝。
 "@
 $modulesZh = @"
@@ -583,13 +598,15 @@ $modulesZh = @"
   （不定期抽查一次重查，不一致就本次遊戲停用）。
   兩版也含屍體物品緩衝的修補（20,000 bytes 加大到 64 KB：抬起超過 20 KB 的屍體時不再每個 tick 跳 Lua 錯誤，
   單機把這種屍體放進車廂或容器不再失敗；連線時這一步由伺服器執行，伺服器也要有同一個修補；超過 64 KB 的照舊）。
+  兩版也含殘留裝備封包的修補：你的遊戲控制的殭屍爬窗時，不再替它送裝備封包（原版會送出一包殘留資料，
+  伺服器可能把你的武器收回背包）；你自己的裝備封包照原版。
   JVM 參數 -Dmdc.staleRoomHeal=off、-Dmdc.vehAnimSkip=off、-Dmdc.boneReparentFast=off、
   -Dmdc.vehicleClampGuard=off、-Dmdc.vehicleOrphanUpdate=off、-Dmdc.driverRecallGuard=off、
   -Dmdc.metaGridLock=off、-Dmdc.bloodSplatIndex=off、-Dmdc.vehicleModelRebind=off、
-  -Dmdc.itemModelNullGuard=off、-Dmdc.heldModelNullGuard=off、-Dmdc.surfaceOffsetGuard=off、-Dmdc.mapSymbolMemo=off、-Dmdc.corpseItemBuffer=off 可分別關閉；-Dmdc.agent=off 關掉整包
+  -Dmdc.itemModelNullGuard=off、-Dmdc.heldModelNullGuard=off、-Dmdc.surfaceOffsetGuard=off、-Dmdc.mapSymbolMemo=off、-Dmdc.corpseItemBuffer=off、-Dmdc.heldItemEquipGuard=off 可分別關閉；-Dmdc.agent=off 關掉整包
   （加在 ProjectZomboid64.json 的 vmArgs）。
 - 客戶端修復・相容版：只含 PZ_Optimization 這類 MOD 不替換的 class 裡的修補：車輛修補
-  （靜止姿勢跳過、開車瞬移、車留在已卸載的 chunk、車掉到地板下、下車走遠後車門打不開）、分享地圖標記加速與屍體物品緩衝的修補；沒有貼圖、自建房斷線、房間表、地上血跡、沒有模型的物品、疊高家具與串流紀錄這幾項。
+  （靜止姿勢跳過、開車瞬移、車留在已卸載的 chunk、車掉到地板下、下車走遠後車門打不開）、分享地圖標記加速與屍體物品緩衝的修補；沒有貼圖、自建房斷線、房間表、地上血跡、沒有模型的物品、疊高家具、殘留裝備封包與串流紀錄這幾項。
   只在和這類 MOD 一起用時選它。
 - DevProfiler：效能分析工具，介面需另在遊戲 MOD 管理器啟用 MinidoracatDevProfilerFor42。
   installed 只代表檔案驗證通過；hook observed 才代表本次 JVM 走到該掛點。

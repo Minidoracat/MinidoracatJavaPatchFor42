@@ -2485,13 +2485,26 @@ public final class PatchConfig {
         invStore.expectedHits = 1;
         patches.add(invItem);
 
+        // ---- W124 非玩家角色放下手上物品時送出殘留的 Equip（docs/patches.md 2eg）----
+        // tryPerformDropHeldItem 在 GameClient.client && isLocal() 時以 this 送 Equip（javap offset 24–35，方法內唯一的
+        // INetworkPacket.send，介面靜態方法）；本機控制的殭屍走到時 EquipPacket.setData 拒收，送出的是連線快取裡那個 Equip
+        // 物件的殘值（先前收送留下的玩家編號、本機玩家上次設的手持物 ID）。同形改道 HeldItemEquipGuard.send：只放行 setData
+        // 會接受的單一 IsoPlayer。
+        // PZ_Optimization 也換 IsoGameCharacter，相容版不裝。-Dmdc.heldItemEquipGuard=off。
+        Patcher.ClassPatch character = new Patcher.ClassPatch("zombie/characters/IsoGameCharacter");
+        Patcher.MethodOps dropHeld = character.method("tryPerformDropHeldItem", "(Ljava/util/function/Predicate;)Z");
+        dropHeld.redirects.add(new Patcher.Site(Opcodes.INVOKESTATIC, "zombie/network/packets/INetworkPacket", "send",
+                "(Lzombie/network/PacketTypes$PacketType;[Ljava/lang/Object;)V", "zombie/mdc/HeldItemEquipGuard", "send"));
+        dropHeld.expectedHits = 1;
+        patches.add(character);
+
         return patches;
     }
 
     /**
      * client-fixes-compat：client() 裡不碰 PZ_Optimization 這類替換遊戲 class 的 MOD 所換 class 的幾刀——BaseVehicle（W54、W61、
      * W62、W65）、VehiclePacket（W63）、VirtualVehicle（W108）、SymbolsRenderData 與 WorldMapBaseSymbol（W117）、InventoryItem（W120）。它也換的貼圖三個 class、WorldStreamer、AnimationPlayer（W55）、
-     * IsoChunk、RoomDef、FBORenderCutaways（W57、W68）、FBORenderCell（W84，另含 IsoChunk 建構子）與 IsoGridSquare（W116）不裝；W68 要鎖住全部呼叫點，所以 IsoBuilding、DataRoot、MetaGridPacket
+     * IsoChunk、RoomDef、FBORenderCutaways（W57、W68）、FBORenderCell（W84，另含 IsoChunk 建構子）、IsoGridSquare（W116）與 IsoGameCharacter（W124）不裝；W68 要鎖住全部呼叫點，所以 IsoBuilding、DataRoot、MetaGridPacket
      * 也不裝。ClassPatch 直接取自 client(false)，手術與完整版逐位相同。
      */
     public static List<Patcher.ClassPatch> clientCompat() {

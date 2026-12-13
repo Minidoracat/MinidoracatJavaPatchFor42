@@ -4306,6 +4306,7 @@ public final class SmokeCheck {
             failed += metaGridLockChecks(distJava, jar);
             failed += bloodSplatChecks(distJava, jar);
             failed += surfaceOffsetChecks(distJava, jar, true);
+            failed += heldItemEquipChecks(distJava, jar);
         }
         return failed;
     }
@@ -11572,6 +11573,122 @@ public final class SmokeCheck {
         failed += check(tag + " 日誌 handler 型別鎖負對照：after 的 catch 放寬成 Throwable、收窄成只有 RuntimeException 都會紅",
                 mutable && !logHandlerViolations(widened).isEmpty() && !logHandlerViolations(narrowed).isEmpty());
         return failed;
+    }
+
+    /** W124：42.22.2 原版本體（SKIP_DEBUG 讀入的 methodText SHA-256）。 */
+    static final String TRY_DROP_HELD_SHA = "e5412db666ae0aa8bcc08ebb084f4eaa9a0bc19b4c8f17109da8d900d9893bdd";
+    static final String EQUIP_SET_DATA_SHA = "0c0dd2618eab0d0dce422180d36e6275e5d48e03d488bdcec1301b2af226985f";
+    static final String PACKET_SEND_CONN_SHA = "2d80dbe3d6e1905eb6b68f475089d3dc0977067b32ef3f542ee323a13dcd72c0";
+    static final String PACKET_SEND_CLIENT_SHA = "90b20eb8edebb36e60be068a8b8806e00386dbb5acf33f203b13ea9e9ff8fc5a";
+
+    /**
+     * W124 非玩家角色放下手上物品時送出殘留的 Equip（docs/patches.md 2eg，client，相容版不裝）：存在理由（tryPerformDropHeldItem
+     * 以 this 送 Equip、不檢查 IsoPlayer；setData 拒收時不重設快取、send 照樣送出；任一 SHA 鎖變紅＝官方可能已修，先重估撤刀）、
+     * jar 內讀 PacketType.Equip 的方法普查（多了＝新的送出口，先重審）、手術後全文、IsoGameCharacter 其餘方法不變、helper 契約。
+     */
+    static int heldItemEquipChecks(Path distJava, Path jar) throws Exception {
+        int failed = 0;
+        String chr = "zombie/characters/IsoGameCharacter";
+        String helper = "zombie/mdc/HeldItemEquipGuard";
+        String pkt = "zombie/network/packets/INetworkPacket";
+        String type = "zombie/network/PacketTypes$PacketType";
+        String sendDesc = "(L" + type + ";[Ljava/lang/Object;)V";
+        String dropDesc = "(Ljava/util/function/Predicate;)Z";
+        failed += shaLocks(jar, "W124", new String[][]{
+                {chr, "tryPerformDropHeldItem", dropDesc, TRY_DROP_HELD_SHA},
+                {"zombie/network/packets/EquipPacket", "setData", "([Ljava/lang/Object;)V", EQUIP_SET_DATA_SHA},
+                {pkt, "send", "(Lzombie/network/IConnection;L" + type + ";[Ljava/lang/Object;)V", PACKET_SEND_CONN_SHA},
+                {pkt, "send", sendDesc, PACKET_SEND_CLIENT_SHA}});
+
+        ClassNode vChr = classNodeFromJar(jar, chr);
+        MethodNode vDrop = declaredMethod(vChr, "tryPerformDropHeldItem", dropDesc);
+        boolean checksPlayer = false;
+        for (AbstractInsnNode in : vDrop.instructions) {
+            checksPlayer |= in instanceof TypeInsnNode t && t.getOpcode() == Opcodes.INSTANCEOF && t.desc.equals("zombie/characters/IsoPlayer");
+        }
+        String vText = methodText(vDrop);
+        String sendCall = "INVOKESTATIC " + pkt + ".send " + sendDesc + " (itf)\n";
+        failed += check("W124 vanilla 前提：tryPerformDropHeldItem 恰一次讀 PacketType.Equip、恰一個 INetworkPacket.send(PacketType,Object[])，"
+                        + "方法內沒有 instanceof IsoPlayer",
+                !checksPlayer && occurrences(vText, "GETSTATIC " + type + ".Equip : L" + type + ";\n") == 1
+                        && occurrences(vText, sendCall) == 1);
+
+        JarIndex index = JarIndex.load(jar);
+        Map<String, Integer> want = new java.util.TreeMap<>(Map.of(
+                chr + ".preupdate()V", 1,
+                chr + ".updateHandEquips()V", 2,
+                chr + ".tryPerformDropHeldItem" + dropDesc, 1,
+                "zombie/network/FakeClientManager$Client.sendEquip()V", 1,
+                type + ".$values()[L" + type + ";", 1,   // enum 本身的 values 陣列
+                "zombie/network/GameServer.sendPlayerConnected(Lzombie/characters/IsoPlayer;Lzombie/network/IConnection;)V", 1,
+                "zombie/network/packets/EquipPacket.processClient(Lzombie/core/raknet/UdpConnection;)V", 1,
+                "zombie/network/packets/EquipPacket.processServer(L" + type + ";Lzombie/core/raknet/UdpConnection;)V", 1,
+                "zombie/network/packets/character/PlayerDropHeldItemsPacket.processServer(L" + type + ";Lzombie/core/raknet/UdpConnection;)V", 1,
+                "zombie/network/packets/vehicle/VehicleExitPacket.processServer(L" + type + ";Lzombie/core/raknet/UdpConnection;)V", 1));
+        Map<String, Integer> readers = equipReaders(index.classes().values());
+        failed += check("W124 vanilla 前提：jar 內讀 PacketType.Equip 的方法與次數不變（多了＝新的 Equip 送出口，先重審放行條件）", readers.equals(want));
+        if (!readers.equals(want)) {
+            System.out.println("  實際：" + readers);
+        }
+        ClassNode probe = classNodeFromJar(jar, chr);
+        MethodNode probeDrop = declaredMethod(probe, "dropHandItems", "()V");
+        if (probeDrop != null) {
+            probeDrop.instructions.insert(new FieldInsnNode(Opcodes.GETSTATIC, type, "Equip", "L" + type + ";"));
+        }
+        failed += check("W124 普查負對照：dropHandItems 多讀一次 PacketType.Equip → 普查變紅",
+                probeDrop != null && !equipReaders(List.of(probe)).equals(equipReaders(List.of(vChr))));
+
+        MethodNode pDrop = method(distJava, chr, "tryPerformDropHeldItem", dropDesc);
+        failed += check("W124 手術後：tryPerformDropHeldItem 唯一的 INetworkPacket.send 同形改道 HeldItemEquipGuard.send，其餘指令與 frames 不變",
+                vText.replace(sendCall, "INVOKESTATIC " + helper + ".send " + sendDesc + "\n").equals(methodText(pDrop)));
+        ClassNode pChr = classNode(distJava, chr);
+        List<String> changed = new ArrayList<>();
+        for (MethodNode v : vChr.methods) {
+            if (v.name.equals("tryPerformDropHeldItem") && v.desc.equals(dropDesc)) {
+                continue;
+            }
+            MethodNode p = declaredMethod(pChr, v.name, v.desc);
+            if (p == null || !methodText(v).equals(methodText(p))) {
+                changed.add(v.name + v.desc);
+            }
+        }
+        failed += check("W124 負對照：IsoGameCharacter 其餘方法（含呼叫者 dropHandItems、dropHeavyItems、dropPrimaryHandItem、dropSecondaryHandItem）不變"
+                + (changed.isEmpty() ? "" : "（變了 " + changed + "）"), changed.isEmpty() && pChr.methods.size() == vChr.methods.size());
+
+        ClassNode hNode = classNode(distJava, helper);
+        MethodNode hSend = declaredMethod(hNode, "send", sendDesc);
+        String logViolations = logHandlerViolations(hNode);
+        failed += check("W124 helper 契約：send 恰呼叫一次原版 INetworkPacket.send 且不在 try 內；DebugLog.log 在 try 內、handler 恰為 RuntimeException＋LinkageError"
+                + logViolations, hSend != null && countExactCalls(hSend, Opcodes.INVOKESTATIC, pkt, "send", sendDesc) == 1
+                && callsInTry(hSend, Opcodes.INVOKESTATIC, pkt, "send", sendDesc) == 0 && logViolations.isEmpty());
+        ClassNode widened = classNode(distJava, helper);
+        ClassNode narrowed = classNode(distJava, helper);
+        MethodNode wLog = declaredMethod(widened, "log", "(Ljava/lang/String;)V");
+        MethodNode nLog = declaredMethod(narrowed, "log", "(Ljava/lang/String;)V");
+        boolean mutable = wLog != null && nLog != null && wLog.tryCatchBlocks.size() == 2 && nLog.tryCatchBlocks.size() == 2;
+        if (mutable) {
+            wLog.tryCatchBlocks.get(0).type = "java/lang/Throwable";
+            nLog.tryCatchBlocks.removeIf(t -> "java/lang/LinkageError".equals(t.type));
+        }
+        failed += check("W124 日誌 handler 型別鎖負對照：log 的 catch 放寬成 Throwable、收窄成只有 RuntimeException 都會紅",
+                mutable && !logHandlerViolations(widened).isEmpty() && !logHandlerViolations(narrowed).isEmpty());
+        return failed;
+    }
+
+    /** 讀 PacketType.Equip 的次數，key＝「類別.方法描述」。 */
+    static Map<String, Integer> equipReaders(java.util.Collection<ClassNode> classes) {
+        Map<String, Integer> out = new java.util.TreeMap<>();
+        for (ClassNode cn : classes) {
+            for (MethodNode m : cn.methods) {
+                for (AbstractInsnNode in : m.instructions) {
+                    if (in instanceof FieldInsnNode fi && fi.getOpcode() == Opcodes.GETSTATIC
+                            && fi.owner.equals("zombie/network/PacketTypes$PacketType") && fi.name.equals("Equip")) {
+                        out.merge(cn.name + "." + m.name + m.desc, 1, Integer::sum);
+                    }
+                }
+            }
+        }
+        return out;
     }
 
     /** SURFACE_OFFSETS 的 GETSTATIC／PUTSTATIC 次數，key＝「opcode 類別.方法描述」。 */

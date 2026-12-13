@@ -479,7 +479,7 @@ at least one 20 ms wait (alone it does not prove sustained starvation; consecuti
 `aboveVanillaMs` do); `patchedStallSamples > 0` means the floor reached even the 4 GB ceiling.
 
 **Packaging, isolated from the server**: `build-client.ps1` builds a separate client package
-(currently `MinidoracatClientPatches-42.22.2-0.3.13.zip`; `-42.21.0-0.2.11` on 42.21.0) and never touches the server
+(currently `MinidoracatClientPatches-42.22.2-0.3.14.zip`; `-42.21.0-0.2.11` on 42.21.0) and never touches the server
 manifest. **Since 0.3.0 the patches load through a Java agent** (the official jar is signed from 42.22 on, see the top
 of this document): the package holds one `MinidoracatClientPatches.jar` (built by `AgentJarBuilder --modules`, one
 set of patched classes and helpers per module) and an agent loader, `mdc-agent-loader.dll`. The installer puts both
@@ -690,11 +690,11 @@ PZ_Optimization is present: it rewrites the json's `-Xmx` itself when the game s
 **Coexisting with other mods that replace game classes (client package 0.2.10 on; agent since 0.3.0)**:
 PZ_Optimization (Workshop 3805285544) also replaces `AnimationPlayer`, `ImageData`, `TextureID`, `TextureIDAssetManager`,
 `WorldStreamer`, `IsoChunk`, `RoomDef` and `FBORenderCutaways` (the version subscribed locally on 2026-10-29 also
-replaces `FBORenderCell`; the 42.22.2 build on GitHub, read on 2026-12-06, also has `IsoGridSquare`), and only one copy of a class can load. A third mutually exclusive variant,
+replaces `FBORenderCell`; the 42.22.2 build on GitHub, read on 2026-12-06, also has `IsoGridSquare`; release `b42.22.2-20261128-1554-52286a9f`, checked on 2026-12-14, also has `IsoGameCharacter`), and only one copy of a class can load. A third mutually exclusive variant,
 `client-fixes-compat` (`PatchConfig.clientCompat()`; the Patcher/LoadCheck/SmokeCheck mode is `client-compat`),
 carries only the BaseVehicle, VehiclePacket, VirtualVehicle, SymbolsRenderData, WorldMapBaseSymbol and InventoryItem surgery (W54, W61–W63, W65, W108, W117, W120; the XL tree room fix was retired on
 42.22.2, see [§2bl](#2bl)). Its ClassPatches are taken from `client(false)`, so the surgery is byte-identical to the
-full variants. The texture, streaming, W55, W57, W84, W100, W101 and W116 patches are not in it, and because W68 must lock every call
+full variants. The texture, streaming, W55, W57, W84, W100, W101, W116 and W124 patches are not in it, and because W68 must lock every call
 site, IsoBuilding, DataRoot and MetaGridPacket are left out too. The agent only transforms classes loaded from the
 official jar: when someone else's class family files (`X.class` or `X$*.class`) in the game folder shadow a class we
 patch, that surgery would not apply, so the installer refuses with code 7. When a full variant conflicts and the
@@ -7441,6 +7441,35 @@ Console (the first-use line prints on the first server-side bleeding blood add; 
 **Deployment**: server agent package. +2 patched classes (`BodyPart`, `BodyDamage`), +3 hits, +1 helper.
 
 **Retirement**: `-Dmdc.bleedBloodSync=off` returns to vanilla. Reassess when upstream syncs visuals after server-side bleeding blood, or when the SmokeCheck reason-to-exist check or SHA locks turn red. To remove it, delete: the `bleedPart` and `bleedBody` ClassPatches in `PatchConfig`; `checkBleedBloodSync`, `BLEED_BLOOD_LOCKED`, `bleedEntryFlow`, `bleedFlushFlow` and their registration in SmokeCheck; the `$helperEntries` entry and `[9zzzb/10]` in `build.ps1`; `BleedBloodSync.java` and `BleedBloodSyncTest.java`; and remove the shared-cap notes from W122's docs and Javadoc.
+
+<a id="2eg"></a>
+## 2eg. When a zombie the client controls climbs through a window, the client sends a leftover Equip from its packet cache and the server may unequip the sender's weapon (W124, client, on by default; next client package, standard and low-memory variants only)
+
+**Symptom**: Since 42.22, when a zombie controlled by a client climbs through a window (the path reproduced in game; climbing through a window frame takes the same path in the code, as do other actions that go through `dropHandItems`/`dropHeavyItems`; it happens even when the zombie holds nothing), that client sends an `Equip` packet for it. The packet does not describe the zombie; it carries whatever is left in the cached Equip packet of the connection: the player index left by the last Equip received or sent (for example a remote player in the last one received; -1 if none yet), and the two hand item IDs this client last set for its local player (-1 if never set). The server reads the index as a player slot on the sender's connection. Outside 0–3 (4 or more, or -1) it rejects the packet and prints two lines, `wrong player connection index` and `The packet Equip is not consistent` (in a session with 35 players online, the `wrong player connection index` line alone was 16.6% of console lines; the server package handles both lines through the [log noise filter](#1)). An empty slot is rejected as well. When the slot holds a player, the server sets his hands from the leftover item IDs: if the primary ID is -1 or not in his inventory, his primary weapon goes back into his inventory and both the server and the player see an empty primary hand, with no error anywhere (the secondary hand is set separately from the leftover secondary ID; in the two runs in game that reproduced the unequip, both leftover IDs were -1); if the ID happens to match an item he carries, he ends up holding that item. Reproduced on vanilla 42.22.2 and 42.23.0-RC4 (two runs each) and reported in [#103343](https://theindiestone.com/forums/topic/103343-42222-dedicated-server-log-spam-wrong-player-connection-index-1-the-packet-equip-is-not-consistent-vanilla-no-mods/?do=findComment&comment=500369).
+
+**Root cause** (javap on the 42.22.2 jar): `IsoGameCharacter.tryPerformDropHeldItem(Predicate)Z` (private, new in 42.22; `dropHandItems`, `dropHeavyItems`, `dropPrimaryHandItem` and `dropSecondaryHandItem` all go through it) calls `INetworkPacket.send(PacketType.Equip, this)` when `GameClient.client && isLocal()` (offsets 24–35) without checking whether the character is a player. `EquipPacket.setData` accepts a single `IsoPlayer` only; for anything else it prints `EquipPacket.set get invalid arguments` and returns, and `INetworkPacket.send(IConnection, PacketType, Object...)` goes on to `sendToConnection` anyway. The packet object comes from the connection's `PacketsCache`, and the client uses the same instance for receiving and sending, so what goes out is whatever fields that object kept from earlier packets. Equip can only describe a player (`ConnectionPlayer.set` takes an `IsoPlayer`); a non-player character has nothing valid to send.
+
+**Surgery**: helper `zombie/mdc/HeldItemEquipGuard`. The client package gets its own `IsoGameCharacter` ClassPatch (the server package has a separate one; the two packages are isolated). The only `INVOKESTATIC INetworkPacket.send(PacketType, Object[])V` (a static interface method) in `tryPerformDropHeldItem` is redirected shape-for-shape to `HeldItemEquipGuard.send` (1 hit; instruction length, stack shape and frames unchanged). The helper lets through exactly what `setData` accepts: when the arguments are exactly one `IsoPlayer` it calls vanilla `INetworkPacket.send` and the bytes on the wire are the same; otherwise it sends nothing. The packet it drops was not this call's content in vanilla either; at best it repeated the previous one. `IsoAnimal` extends `IsoPlayer` and stays vanilla. The client's two other Equip senders (`updateHandEquips` for the local player and the reply in `EquipPacket.processClient`) do not go through this call and are unaffected.
+
+**Exceptions and fallback**: the vanilla `send` is not inside a try, so its exceptions propagate as in vanilla. If the log line cannot be written (`RuntimeException`/`LinkageError`) the guard keeps working; `Error` propagates.
+
+console (one line, the first time a packet is dropped):
+
+```text
+[MinidoracatJavaPatch][HeldItemEquipGuard] blocked an Equip packet for a non-player character (it would carry leftover data from the packet cache)
+```
+
+**Switch**: `-Dmdc.heldItemEquipGuard=on|off` (`0` is also off), on by default, needs a game restart.
+
+**Not in the compatible variant**: PZ_Optimization also replaces `IsoGameCharacter` (its `tryPerformDropHeldItem` has the same send at offset 35), and only one copy of a class can load. Patching `INetworkPacket.send(PacketType, Object[])` instead would fit the compatible variant at the cost of one more check on every client packet; not done for now.
+
+**Gates and verification**:
+- SmokeCheck (standard and low-memory): SHA locks on the vanilla bodies of `tryPerformDropHeldItem`, `EquipPacket.setData` and both `INetworkPacket.send` overloads (each with a negative control); `tryPerformDropHeldItem` reads `PacketType.Equip` exactly once, has exactly one send and no `instanceof IsoPlayer`; a jar-wide census of the methods that read `PacketType.Equip` and how often (a new sender turns it red; with a negative control); the patched method's methodText equals vanilla except for that one line, and every other `IsoGameCharacter` method is unchanged; the helper calls vanilla send exactly once and outside any try, with the log handler type lock (with negative controls). LoadCheck checks the helper signature.
+- `HeldItemEquipGuardBehaviorTest` (`build-client.ps1`, on and off in separate JVMs for the standard and low-memory variants, `-Xverify:all`): the connection is replaced by a stand-in whose `getPacket` returns a real `EquipPacket` filled with leftover values (player index 2, primary item 7), and the bytes are captured at `endPacket`. Vanilla with a zombie sends one packet carrying exactly the leftover values; on with a zombie sends nothing; with the local player both modes match vanilla byte for byte; off with a zombie matches vanilla (the vanilla negative control).
+
+**Deployment**: client package, standard and low-memory variants. +1 patched class (`IsoGameCharacter`), +1 hit, +1 helper.
+
+**Retirement**: `-Dmdc.heldItemEquipGuard=off` returns to vanilla. Reassess when upstream stops non-player characters in `tryPerformDropHeldItem` or `setData`, or when the SmokeCheck SHA locks or census turn red. To remove: the `IsoGameCharacter` ClassPatch in `PatchConfig.client` and W124 in the `clientCompat` note; SmokeCheck's `heldItemEquipChecks`, `equipReaders`, the four SHA constants and the registration; the LoadCheck signature check; the W124 test in `build-client.ps1`; `HeldItemEquipGuard.java` and `HeldItemEquipGuardBehaviorTest.java`.
 
 ---
 
