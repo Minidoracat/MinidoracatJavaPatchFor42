@@ -5,7 +5,7 @@
 本 repo 的所有修補，依類別分表：原版哪裡出錯、修補做什麼、有沒有回報給 TIS。第一欄的連結會開啟那項修補在 [patches.md](patches.md) 的技術說明（附 bytecode 證據的根因、安全論證、檢查、實測結果）。42.22.2 的伺服器修補共 98 個 patched class、330 個命中點、131 個 helper class。
 
 
-狀態欄以 42.22.2 的預設值為準。每項伺服器修補都有 `-Dmdc.*` 開關可回原版（見各節）。**TIS** 欄：編號連到我們的論壇回報；「草稿」表示回報已寫好但還沒發；「未回報」表示還沒寫。42.22.2 由官方修掉而退役的修補移到[官方已修](#官方已修)。
+狀態欄以 42.22.2 的預設值為準。每項伺服器修補都有 `-Dmdc.*` 開關可回原版（見各節）。**TIS** 欄：編號連到我們的論壇回報；「草稿」表示回報稿寫好了但還沒發；「未回報」表示還沒寫；「不回報」後面寫原因；「42.xx 已修」表示官方那一版已修好，所以不回報。42.22.2 由官方修掉而退役的修補移到[官方已修](#官方已修)。
 
 ## 穩定性：凍結、活鎖與崩潰
 
@@ -33,8 +33,8 @@
 |---|---|---|---|
 | W8 chunk 寫入閘（[2t](patches.md#2t)） | 43 個玩家建造的 chunk 在 `SANITY CHECK FAIL` 後被抹除；鑑識證明檔案寫入時就已帶錯誤或為 0 的 CRC。 | 在 `SafeWrite` 截斷舊檔之前先驗長度與 CRC，損毀就擋下、保留舊檔並記錄 stack。42.22.2 起載入也會直接拿存檔佇列裡的資料：佇列裡那份損毀時不拿它載入，改讀磁碟上一版，不抹除重生。上線第一晚擋下 8 筆損毀寫入，零損失。 | [#100901](https://theindiestone.com/forums/topic/100901-42204-mp-shared-crc32-instances-in-the-chunk-save-pipeline-race-across-threads-chunk-headers-are-written-with-a-wrong-or-zero-crc-and-the-next-load-answers-sanity-check-fail-with-blam-loadbrandnew-wiping-player-built-chunks/) |
 | W9 存檔管線隔離（[2u](patches.md#2u)） | 存檔執行緒共用 `CRC32` 實例而產生競態（W8 損毀 header 的根因），存檔管線還和發送執行緒共用全域 chunk 池。 | CRC 部分已在 42.21.0 由官方修掉並退役；存檔管線的私有 chunk 池保留。修正後 290 萬次寫入零攔截。 | [#100901](https://theindiestone.com/forums/topic/100901-42204-mp-shared-crc32-instances-in-the-chunk-save-pipeline-race-across-threads-chunk-headers-are-written-with-a-wrong-or-zero-crc-and-the-next-load-answers-sanity-check-fail-with-blam-loadbrandnew-wiping-player-built-chunks/)（部分已修） |
-| W38 畜牧區補算一次（[2ba](patches.md#2ba)） | 42.21：離線補算迴圈用索引走 `zone.animals`，補算過程又把動物移到清單尾端，有的補算兩次、有的被跳過；加倍的飢渴與年齡是多數異常死亡的主因。42.22.2 原版改走複本，但幼體迴圈對每隻幼體補算 N 次（N＝畜牧區動物數）。 | 同一次補算中每隻動物只補一次。 | 草稿 |
-| W42 補算時數上限（[2be](patches.md#2be)） | 離線時數取自圈區上次離開串流的時間；大圍場只有部分重載時這個時間是陳舊的，動物被多補算好幾天（某 session 38 隻死亡中有 25 隻發生在補算後 60 秒內）。 | 補算不超過動物自身的離線時間，動物活著時每小時更新自身時鐘。 | 草稿 |
+| W38 畜牧區補算一次（[2ba](patches.md#2ba)） | 42.21：離線補算迴圈用索引走 `zone.animals`，補算過程又把動物移到清單尾端，有的補算兩次、有的被跳過；加倍的飢渴與年齡是多數異常死亡的主因。42.22.2 原版改走複本，但幼體迴圈對每隻幼體補算 N 次（N＝畜牧區動物數）。 | 同一次補算中每隻動物只補一次。 | 42.23 已修 |
+| W42 補算時數上限（[2be](patches.md#2be)） | 離線時數取自圈區上次離開串流的時間；大圍場只有部分重載時這個時間是陳舊的，動物被多補算好幾天（某 session 38 隻死亡中有 25 隻發生在補算後 60 秒內）。 | 補算不超過動物自身的離線時間，動物活著時每小時更新自身時鐘。 | 官方已重現（[#101497](https://theindiestone.com/forums/topic/101497-animals-can-be-time-bombed-when-an-additional-connected-animal-zone-is-placed/)） |
 | W49 動物離線補算根治（[2bm](patches.md#2bm)） | 同一群動物的懷孕與成長只有遊戲時間的五到六成：存檔的時鐘欄位寫存檔當下，重啟前的離線時間永遠補不回來；開機後首次載入的動物補 0 小時；每次補算丟掉最多 23 小時的累積；補算按午夜、載入中按 24 小時兩種成長語意混用。 | 以動物自身時鐘補算（已卸載的動物把時鐘存進存檔，載入中與雞舍內每小時刷新），成長與載入中一樣每累積 24 小時一次；一次離線最多補 168 遊戲小時（可調）；掛鉤屠體不補算。 | [#102119](https://theindiestone.com/forums/topic/102119-42210-animals-dont-age-properly-near-player-bases-age-truncation-on-catchup/?do=findComment&comment=499733)、[#103887](https://theindiestone.com/forums/topic/103887-42222-mp-dedicated-animals-in-an-unloaded-livestock-zone-do-not-age-for-the-time-before-a-server-restart/) |
 | W50 掛鉤屠體存檔（[2bn](patches.md#2bn)） | 從磁碟載入的屠體要到第一次更新才找回鉤子；這之前存檔就寫成 onHook=0，屠體下次載入變成活動物。 | 依屠體載入時還原的座標寫出掛鉤狀態（與原版掛鉤格式相同），絕不寫出已知錯誤的紀錄；apop 存檔失敗重試時不再把世界中的動物寫兩次。 | [#103673](https://theindiestone.com/forums/topic/103673-42222-mp-dedicated-a-carcass-on-a-butchering-hook-comes-back-alive-if-its-area-is-saved-while-the-hook-is-not-loaded/) |
 | W56 補算等畜牧區就緒（[2bt](patches.md#2bt)） | chunk 載入時就補算離線時間，這時槽還沒登記回畜牧區（卸載時移除，只有整區載入的 `check()` 放回），補算吃不到槽；原版靠畜牧區整區載入時再補一次（重複補算）才餵到，W42 拿掉重複後，玩家回來時家畜就像離線期間沒吃沒喝。 | 載入時先凍結、不補，等相連畜牧區的 chunk 都載入、重建槽與地上食物後再補（通常同一幀，最多等 10 秒）；槽一進世界就登記回畜牧區；延後中被卸載、抱起或換成新物件都照常接手。 | 未回報 |
@@ -172,13 +172,13 @@
 
 ## 官方未修的已知問題
 
-已查出原因、但我們沒有修補的原版問題。回報放在 [docs/report/](report/)，送出前都是草稿。
+已查出原因、但我們沒有修補的原版問題。回報稿放在 [docs/report/](report/)，TIS 欄寫沒有送出的原因。
 
 | 問題 | 原版哪裡出錯 | 玩家可以怎麼做 | TIS |
 |---|---|---|---|
-| 駕駛中的車被留在已卸載的 chunk 上（[回報](report/2026-10-01-vehicle-orphaned-chunk-river-warp-tis.md)） | client 卸載 chunk 時，車上有本機玩家的車移不掉，也沒有被移到已載入的 chunk。這台車之後不再回報位置、也不更新聲音（引擎聲「消失」）。等伺服器記的舊位置落到 client 的載入範圍外，一則車輛更新就會把駕駛拉回那個舊位置，車可能因此掉進水裡：下不了車，畫面一直全黑。 | 客戶端修補包（0.2.7，W61–W63）讓這種車照常更新，兩種瞬移都不再發生。沒裝時：開車時引擎聲突然消失或車子自己煞停，就沿原路倒退，等引擎聲回來再開。已經卡在水裡就重登幾次（每次重登車都往岸邊移幾格），或請管理員移位。 | 草稿 |
-| 延伸 3D 放置模式視窗打不開（[回報](report/2026-10-02-extended-placement-labelaxisz-tis.md)） | `ISExtendedPlacementUI:adjust()` 讀 `self.labelaxisz.name`，這個欄位從未賦值（Z 軸標籤是 `labelzmov`）。這一行只在 Z 軸標籤是三個裡最寬時執行；原版字型與翻譯走不到，但字型或翻譯 MOD 可能走到，視窗就會報錯打不開。 | 純原版不受影響。用了會觸發的 MOD 時，把字型大小換一檔。我們的中文翻譯包（CatLangFor42）在字級「中」會碰到，已補上欄位別名繞過。 | 草稿 |
-| 有雞舍的 chunk 卸載時被斷線踢回主選單（[回報](report/2026-10-03-hutch-removefromworld-npe-tis.md)） | 42.21.0：`IsoHutch.removeFromWorld` 對 `animalInside` 的每個值呼叫 `removeFromUpdateLists()`，但 client 自己的動物同步會把 `null` 寫進這個 map（例如母雞進巢箱下蛋時）。client 卸載那個 chunk 時（走開、開車離開或傳送），NPE 一路拋到 `IngameState.updateInternal` 的 catch，client 被斷線送回主選單。已在本機伺服器實機重現。 | 重登就能回到遊戲。我們的 Lua 修復 MOD 會在 client 清掉這些空格（[MinidoracatFixesFor42](https://github.com/Minidoracat/MinidoracatFixesFor42) 的 `MDFX_HutchNullSlotGuard`，Workshop 42.21.0-0.13.0 起）。 | 草稿 |
+| 駕駛中的車被留在已卸載的 chunk 上（[回報](report/2026-10-01-vehicle-orphaned-chunk-river-warp-tis.md)） | client 卸載 chunk 時，車上有本機玩家的車移不掉，也沒有被移到已載入的 chunk。這台車之後不再回報位置、也不更新聲音（引擎聲「消失」）。等伺服器記的舊位置落到 client 的載入範圍外，一則車輛更新就會把駕駛拉回那個舊位置，車可能因此掉進水裡：下不了車，畫面一直全黑。 | 客戶端修補包（0.2.7，W61–W63）讓這種車照常更新，兩種瞬移都不再發生。沒裝時：開車時引擎聲突然消失或車子自己煞停，就沿原路倒退，等引擎聲回來再開。已經卡在水裡就重登幾次（每次重登車都往岸邊移幾格），或請管理員移位。 | 不回報：做不出原版重現 |
+| 延伸 3D 放置模式視窗打不開（[回報](report/2026-10-02-extended-placement-labelaxisz-tis.md)） | `ISExtendedPlacementUI:adjust()` 讀 `self.labelaxisz.name`，這個欄位從未賦值（Z 軸標籤是 `labelzmov`）。這一行只在 Z 軸標籤是三個裡最寬時執行；原版字型與翻譯走不到，但字型或翻譯 MOD 可能走到，視窗就會報錯打不開。 | 純原版不受影響。用了會觸發的 MOD 時，把字型大小換一檔。我們的中文翻譯包（CatLangFor42）在字級「中」會碰到，已補上欄位別名繞過。 | 不回報：原版走不到 |
+| 有雞舍的 chunk 卸載時被斷線踢回主選單（[回報](report/2026-10-03-hutch-removefromworld-npe-tis.md)） | 42.21.0：`IsoHutch.removeFromWorld` 對 `animalInside` 的每個值呼叫 `removeFromUpdateLists()`，但 client 自己的動物同步會把 `null` 寫進這個 map（例如母雞進巢箱下蛋時）。client 卸載那個 chunk 時（走開、開車離開或傳送），NPE 一路拋到 `IngameState.updateInternal` 的 catch，client 被斷線送回主選單。已在本機伺服器實機重現。 | 重登就能回到遊戲。我們的 Lua 修復 MOD 會在 client 清掉這些空格（[MinidoracatFixesFor42](https://github.com/Minidoracat/MinidoracatFixesFor42) 的 `MDFX_HutchNullSlotGuard`，Workshop 42.21.0-0.13.0 起）。 | 42.22 已修 |
 
 ## 官方已修
 

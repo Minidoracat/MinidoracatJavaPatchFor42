@@ -1,6 +1,6 @@
 # TIS 回報草稿：延伸 3D 放置模式視窗讀了不存在的欄位，Z 軸標籤最寬時打不開（未送出）
 
-- 狀態：草稿，不送出（2026-12-01 決定：原版字型與翻譯走不到這一行，做不出純原版重現）。本 repo 沒有對應修補：錯誤在原版 client 端的 Lua。我們的中文翻譯包 CatLangFor42 以 `ISExtendedPlacementUI_Flx.lua` 包裝 `adjust()`，執行前補上 `labelaxisz` 別名。
+- 狀態：不送出（2026-12-01 決定：原版字型與翻譯走不到這一行，做不出純原版重現）。本 repo 沒有對應修補：錯誤在原版 client 端的 Lua。我們的中文翻譯包 CatLangFor42 以 `ISExtendedPlacementUI_Flx.lua` 包裝 `adjust()`，執行前補上 `labelaxisz` 別名。
 - 事件：2026-10-02 Player-M 在翻譯包的 Workshop 頁回報「延伸 3D 放置模式」一用就報錯，停用翻譯包就正常（純原版與只裝翻譯包各試過）。
 - 資料來源：42.21.0 原版 Lua；原版與翻譯包的字型檔，照 `AngelCodeFont.getWidth` 的算法逐檔計算標籤寬度；實機 SP（非 debug、繁中）三輪：字級「中」修正前、字級「中」補上別名後、字級「小」對照。
 - 已確認：(1) 原版 29 個語言、5 個字級，Z 軸標籤都不會比 X、Y 寬，純原版走不到這一行；(2) 翻譯包字型在字級「中」（`fontSize=3`，2x 圖集）的 `Z` 比 `X` 寬 1px，`UIFont.NewMedium` 量得 X/Y/Z＝38/37/39；(3) 經右鍵選單同一個 handler 實機重現，堆疊 `adjust:301` ← `initialise:132` ← `ISExtendedPlacementAction.perform:24`，視窗沒有出現，動作佇列照常清空；字級「小」正常；補上別名後字級「中」的視窗正常開啟，輸入框對齊在 Z 軸標籤之後。
