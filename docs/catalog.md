@@ -133,7 +133,7 @@
 
 | 修補 | 原版哪裡出錯 | 修補做什麼 | TIS |
 |---|---|---|---|
-| log 噪音過濾（[1](patches.md#1)、[2v](patches.md#2v)、[2bf](patches.md#2bf)） | 已知警告洗版（例如原版物件的 `Invalid SpriteConfig object!`）；由 mod 觸發的 `Send Toxic Building` 佔全部 console 行數的 45.5%。42.22 的客戶端替非玩家角色多送 `Equip` 封包，伺服器每包印一行 `wrong player connection index`，35 人在線時佔 console 行數的 16.6%。 | 只攔完全相符的已知訊息，反作弊與未知警告照常輸出；封包完全不動。`wrong player connection index` 不印、改計數，由心跳帶出累計。 | [#100917](https://theindiestone.com/forums/topic/100917-42204-mp-two-vanilla-console-spam-sources-on-a-dedicated-server-isoobjectsyncisoobject-not-found-on-square-~120-lineshour-and-spriteconfig-invalid-spriteconfig-object-for-base-game-objects/)（42.21.0 已部分修掉）；`wrong player connection index`：草稿 |
+| log 噪音過濾（[1](patches.md#1)、[2v](patches.md#2v)、[2bf](patches.md#2bf)） | 已知警告洗版（例如原版物件的 `Invalid SpriteConfig object!`）；由 mod 觸發的 `Send Toxic Building` 佔全部 console 行數的 45.5%。42.22 的客戶端替非玩家角色多送 `Equip` 封包，伺服器每包印一行 `wrong player connection index`，35 人在線時佔 console 行數的 16.6%。 | 只攔完全相符的已知訊息，反作弊與未知警告照常輸出；封包完全不動。`wrong player connection index` 不印、改計數，由心跳帶出累計。 | [#100917](https://theindiestone.com/forums/topic/100917-42204-mp-two-vanilla-console-spam-sources-on-a-dedicated-server-isoobjectsyncisoobject-not-found-on-square-~120-lineshour-and-spriteconfig-invalid-spriteconfig-object-for-base-game-objects/)（42.21.0 已部分修掉）；`wrong player connection index`：[#103343](https://theindiestone.com/forums/topic/103343-42222-dedicated-server-log-spam-wrong-player-connection-index-1-the-packet-equip-is-not-consistent-vanilla-no-mods/?do=findComment&comment=500369) |
 
 ## 觀測
 
@@ -166,7 +166,7 @@
 
 | 防護 | 原版哪裡出錯 | 防護做什麼 | TIS |
 |---|---|---|---|
-| pfguard（[設計文件](pathfind-aligned-block-guard-design-v1.md)） | `libPZPathFind64.so`：`VehicleRect` 池的槽位被寫壞，在 `PolygonalMap2::createVehicleClusters` SIGSEGV；`VehicleCluster::merge` 從不歸還被合併的 cluster（每秒約洩漏 40 塊）。 | 用 `LD_PRELOAD` 在該配置器家族周圍加 guard page（第一次錯誤寫入就當場 fault），並把被合併的 cluster 還回池。啟動時核對函式庫雜湊，不符即停用。 | 崩潰：[#100921](https://theindiestone.com/forums/topic/100921-42204-mp-dedicated-native-sigsegv-in-polygonalmap2createvehicleclusters-vehiclerect-object-pool-hands-out-a-corrupted-slot-0x30-that-entered-the-pool-through-visibilitygraphrelease-one-round-earlier/)；洩漏：草稿 |
+| pfguard（[設計文件](pathfind-aligned-block-guard-design-v1.md)） | `libPZPathFind64.so`：`VehicleRect` 池的槽位被寫壞，在 `PolygonalMap2::createVehicleClusters` SIGSEGV；`VehicleCluster::merge` 從不歸還被合併的 cluster（每秒約洩漏 40 塊）。 | 用 `LD_PRELOAD` 在該配置器家族周圍加 guard page（第一次錯誤寫入就當場 fault），並把被合併的 cluster 還回池。啟動時核對函式庫雜湊，不符即停用。 | 崩潰：[#100921](https://theindiestone.com/forums/topic/100921-42204-mp-dedicated-native-sigsegv-in-polygonalmap2createvehicleclusters-vehiclerect-object-pool-hands-out-a-corrupted-slot-0x30-that-entered-the-pool-through-visibilitygraphrelease-one-round-earlier/)；洩漏：[#104057](https://theindiestone.com/forums/topic/104057-42222-42230-rc4-mp-dedicated-libpzpathfind64so-vehicleclustermerge-never-releases-the-absorbed-cluster-back-to-objectpool/) |
 | steamfix | Valve 的 `steamclient.so` PseudoTCP：部分 ACK 只縮短傳送片段、卻沒推進起始序號，重傳時越界讀取。 | 選用：以 `LD_AUDIT` 在已載入的函式庫中修正那一個區塊（磁碟上的檔案不變），只對確切的 Steam build 生效。 | Valve 函式庫 |
 | 啟動閘（[run-with-pfguard.sh](../native-observer/deploy/run-with-pfguard.sh)） | 遊戲自動更新後，舊修補不能套在新 jar 上：42.21 以前殘留的 loose class 讓伺服器起不來或靜默混跑；42.22 起混進簽章 package 的 loose class 直接讓 JVM 丟 `SecurityException`。 | 每次開服：殘留的 loose class 不同源就移到一旁；再驗 agent jar 與遊戲 jar 的 SHA，都對才以 `-javaagent` 帶進遊戲，不符就以原版啟動。 | — |
 
