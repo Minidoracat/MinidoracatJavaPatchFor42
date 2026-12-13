@@ -6585,7 +6585,7 @@ console（首次在伺服器流血加血時印生效狀態；`requested` 與 `an
 **退場**：`-Dmdc.bleedBloodSync=off` 即回原版。官方讓伺服器流血加血同步外觀，或 SmokeCheck 的存在理由／SHA 鎖轉紅時重估。撤刀時刪掉：`PatchConfig` 的 `bleedPart` 與 `bleedBody` 兩個 `ClassPatch`；SmokeCheck 的 `checkBleedBloodSync`、`BLEED_BLOOD_LOCKED`、`bleedEntryFlow`、`bleedFlushFlow` 與註冊；`build.ps1` 的 `$helperEntries` 那一筆與 `[9zzzb/10]`；`BleedBloodSync.java` 與 `BleedBloodSyncTest.java`；並把 W122 文件與 Javadoc 的共用上限說明拿掉。
 
 <a id="2eg"></a>
-## 2eg. 本機控制的殭屍爬窗時，客戶端送出快取殘留的 Equip，伺服器可能把送出者的武器卸回背包（W124，client，預設 on；client 包下一版，只在標準版與省記憶體版）
+## 2eg. 本機控制的殭屍爬窗時，客戶端送出快取殘留的 Equip，伺服器可能把送出者的武器卸回背包（W124，client，預設 on；client 包 0.3.14 起，只在標準版與省記憶體版）
 
 **症狀**：42.22 起，客戶端控制的殭屍爬窗時（實機重現的路徑；爬過窗框依程式碼走同一路徑，其他經過 `dropHandItems`／`dropHeavyItems` 的動作也一樣；殭屍手上沒東西也會送），客戶端會替它送一包 `Equip`。這包描述的不是那隻殭屍，而是連線快取裡那個 Equip 封包的殘值：玩家編號是上一次收或送 Equip 時留下的（例如上一包收到的遠端玩家；沒收送過是 -1），兩個手持物 ID 是這個客戶端上一次替本機玩家設的值（沒設過是 -1）。伺服器把編號當成送出者連線上的玩家槽：0–3 以外（4 以上或 -1）時拒收並印 `wrong player connection index` 與 `The packet Equip is not consistent` 兩行（35 人在線的場次，`wrong player connection index` 一行就佔 console 行數的 16.6%；伺服器包用 [log 噪音過濾](#1) 處理這兩行）；槽內沒有玩家時同樣拒收；槽內有玩家時照殘留的手持物 ID 設定他的手：主手 ID 是 -1 或背包裡找不到時，主手的武器卸回背包，伺服器與本人看到的主手都變空、不會有任何錯誤（副手照殘留的副手 ID 另外設；實機重現卸下的那兩輪，殘值兩手都是 -1）；ID 剛好是背包裡的物品時，改成拿那一件。實機重現（42.22.2 與 42.23.0-RC4 原版各兩輪）與 TIS 回報見 [#103343](https://theindiestone.com/forums/topic/103343-42222-dedicated-server-log-spam-wrong-player-connection-index-1-the-packet-equip-is-not-consistent-vanilla-no-mods/?do=findComment&comment=500369)。
 
@@ -6609,7 +6609,7 @@ console（第一次擋下時印一行）：
 - SmokeCheck（標準版、省記憶體版）：原版 `tryPerformDropHeldItem`、`EquipPacket.setData`、兩個 `INetworkPacket.send` 多載的本體 SHA 鎖（各配負對照）；`tryPerformDropHeldItem` 恰讀一次 `PacketType.Equip`、恰一個 send、沒有 `instanceof IsoPlayer`；全 jar 讀 `PacketType.Equip` 的方法與次數普查（多一個送出口就轉紅，含負對照）；手術後方法除那一行外 methodText 相同，`IsoGameCharacter` 其餘方法不變；helper 恰呼叫一次原版 send 且不在 try 內，記錄的 handler 型別鎖（含負對照）。LoadCheck 核對 helper 簽名。
 - `HeldItemEquipGuardBehaviorTest`（`build-client.ps1` 標準版與省記憶體版各跑 on、off 兩個 JVM，`-Xverify:all`）：連線換成替身，`getPacket` 回一個塞了殘留值（玩家編號 2、主手物品 7）的真 `EquipPacket`，在 `endPacket` 擷取位元組。原版傳殭屍送出一包、內容就是殘留值；on 傳殭屍零封包；兩個模式傳本機玩家都與原版逐位相同；off 傳殭屍與原版相同（原版負對照）。
 
-**部署**：client 包標準版與省記憶體版。patched class +1（`IsoGameCharacter`）、命中點 +1、helper +1。
+**部署**：client 包 0.3.14 起的標準版與省記憶體版。patched class +1（`IsoGameCharacter`）、命中點 +1、helper +1。
 
 **退場**：`-Dmdc.heldItemEquipGuard=off` 即回原版。官方在 `tryPerformDropHeldItem` 或 `setData` 擋下非玩家角色，或 SmokeCheck 的 SHA 鎖、普查轉紅時重估。撤刀時刪掉：`PatchConfig.client` 的 `IsoGameCharacter` ClassPatch 與 `clientCompat` 說明裡的 W124；SmokeCheck 的 `heldItemEquipChecks`、`equipReaders`、四個 SHA 常數與註冊；LoadCheck 的簽名檢查；`build-client.ps1` 的 W124 測試；`HeldItemEquipGuard.java` 與 `HeldItemEquipGuardBehaviorTest.java`。
 
