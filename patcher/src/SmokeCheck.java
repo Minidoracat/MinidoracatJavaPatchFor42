@@ -4171,6 +4171,7 @@ public final class SmokeCheck {
         failed += checkMapFolderGuard(jar, distJava);
         failed += checkPveDeathLog(jar, distJava);
         failed += checkFallDirtSync(jar, distJava);
+        failed += checkBleedBloodSync(jar, distJava);
         failed += checkVehicleUpdateCuts(jar, distJava);
         failed += checkAnimalCuts(jar, distJava);
         failed += checkTeleportWatch(jar, distJava);
@@ -11778,7 +11779,8 @@ public final class SmokeCheck {
     /**
      * W122：helper 依賴的原版本體。fallenOnKnees 的髒污迴圈在 getPerkLevel 之前、沒中破洞就 return；addDirt 只改伺服器那份；
      * IsoPlayer.syncVisuals 在伺服器整組送出（GameServer.syncVisuals 的 SyncClothing＋SyncVisuals、syncHumanVisual 的 HumanVisual，
-     * 兩者自己擋 onlineId == -1、用 sendToRelative）。42.22.2 原版以 SKIP_DEBUG 讀入的 methodText SHA-256。
+     * 兩者自己擋 onlineId == -1、用 sendToRelative；這三個 syncVisuals 鎖由 W123 沿用，撤 W122 時要搬到 BLEED_BLOOD_LOCKED）。
+     * 42.22.2 原版以 SKIP_DEBUG 讀入的 methodText SHA-256。
      */
     static final String[][] FALL_DIRT_LOCKED = {
             {"zombie/characters/IsoGameCharacter", "fallenOnKnees", "(Z)V",
@@ -11928,6 +11930,410 @@ public final class SmokeCheck {
                 && isCall(real.get(2), Opcodes.INVOKESTATIC, "zombie/core/random/Rand", "NextBool", "(I)Z")
                 && isCall(real.get(3), Opcodes.INVOKESTATIC, helper, "afterRoll", "(L" + player + ";Z)Z")
                 && real.get(4).getOpcode() == Opcodes.IRETURN;
+    }
+
+    /**
+     * W123：helper 依賴的原版本體。BodyPart.DamageUpdate 未包紮流血時機率呼叫 addBlood；BodyDamage.Update 非 god mode
+     * 分支迴圈前呼叫唯一的 getNumPartsBleeding、迴圈後緊接唯一的 calculateOverallHealth；getNumPartsBleeding 計流血部位數；
+     * calculateOverallHealth 重算總血量；IsoGameCharacter.addBlood 只改伺服器這份。三個 syncVisuals（IsoPlayer.syncVisuals、
+     * GameServer.syncVisuals、GameServer.syncHumanVisual）沿用 {@link #FALL_DIRT_LOCKED}，日後撤 W122 時要搬到這裡。
+     * 42.22.2 原版以 SKIP_DEBUG 讀入的 methodText SHA-256。
+     */
+    static final String[][] BLEED_BLOOD_LOCKED = {
+            {"zombie/characters/BodyDamage/BodyPart", "DamageUpdate", "()V",
+                    "3ddef242abf5cc3dfa666fffcb363f6a51ba1235fb0eca35a2a724283b0a1286"},
+            {"zombie/characters/BodyDamage/BodyDamage", "Update", "()V",
+                    "79bc11d5f3f5abf8b80f583510e7d1d38dc1f5ea0a5c7f1678a7ff45cbcd1fe1"},
+            {"zombie/characters/BodyDamage/BodyDamage", "getNumPartsBleeding", "()I",
+                    "ec5e455b9b2ba155ba44f37cd59c71706a5735e950550ade24d0afd31f282e28"},
+            {"zombie/characters/BodyDamage/BodyDamage", "calculateOverallHealth", "()V",
+                    "299cd0b0b16e941e67c78ea3ad28b99ff98211391724ee0664e12b157b92c290"},
+            {"zombie/characters/IsoGameCharacter", "addBlood", "(Lzombie/characterTextures/BloodBodyPartType;ZZZ)V",
+                    "5c83b32b9e1ffcc7d84bc5399908ac7562181c563af5421b5f46a8875a15831f"},
+    };
+
+    /**
+     * W123 流血沾到衣物的血送回本人與附近玩家（docs/patches.md 2ef）：存在理由（DamageUpdate 流血加血不送外觀、Update 入口
+     * 語境 getNumPartsBleeding 在 isGodMod 後與 DamageUpdate 迴圈前、迴圈後緊接 calculateOverallHealth 且全 jar 只有 Update
+     * 呼叫 DamageUpdate；任一項變紅＝官方可能已修，先重估撤刀，不改斷言）、原版本體 SHA 鎖（含負對照）、同形手術、helper 契約
+     * （含 getNumPartsBleeding 入口清除、calculateOverallHealth 資料流與日誌 handler 型別鎖負對照）。
+     */
+    static int checkBleedBloodSync(Path jar, Path distJava) throws Exception {
+        int failed = 0;
+        String bp = "zombie/characters/BodyDamage/BodyPart";
+        String bd = "zombie/characters/BodyDamage/BodyDamage";
+        String gc = "zombie/characters/IsoGameCharacter";
+        String player = "zombie/characters/IsoPlayer";
+        String helper = "zombie/mdc/BleedBloodSync";
+        String addDesc = "(Lzombie/characterTextures/BloodBodyPartType;ZZZ)V";
+
+        ClassNode vBpCls = classNodeFromJar(jar, bp);
+        MethodNode vDmg = declaredMethod(vBpCls, "DamageUpdate", "()V");
+        AbstractInsnNode addCall = null;
+        boolean argsOk = false;
+        AbstractInsnNode nextBoolCall = null;
+        boolean jumpOk = false;
+        for (AbstractInsnNode in : vDmg.instructions) {
+            if (isCall(in, Opcodes.INVOKEVIRTUAL, gc, "addBlood", addDesc)) {
+                addCall = in;
+                AbstractInsnNode a3 = prevReal(in);
+                AbstractInsnNode a2 = a3 == null ? null : prevReal(a3);
+                AbstractInsnNode a1 = a2 == null ? null : prevReal(a2);
+                argsOk = a1 != null && a1.getOpcode() == Opcodes.ICONST_0
+                        && a2 != null && a2.getOpcode() == Opcodes.ICONST_0
+                        && a3 != null && a3.getOpcode() == Opcodes.ICONST_1;
+            } else if (isCall(in, Opcodes.INVOKESTATIC, "zombie/core/random/Rand", "NextBool", "(I)Z")) {
+                nextBoolCall = in;
+            }
+        }
+        if (nextBoolCall != null && addCall != null) {
+            AbstractInsnNode jmp = nextReal(nextBoolCall);
+            AbstractInsnNode afterAdd = nextReal(addCall);
+            jumpOk = jmp instanceof JumpInsnNode j && j.getOpcode() == Opcodes.IFEQ
+                    && afterAdd != null && nextReal(j.label) == afterAdd;
+        }
+        failed += check("W123 存在理由：原版 BodyPart.DamageUpdate()V 恰 1 個 IsoGameCharacter.addBlood（全 class 也恰 1 個）、"
+                        + "前三個指令 ICONST_0／ICONST_0／ICONST_1；恰 1 個 Rand.NextBool(I)Z 後接 IFEQ 跳到 addBlood 下一條；"
+                        + "DamageUpdate 內 0 個 IsoPlayer.syncVisuals",
+                countExactCalls(vDmg, Opcodes.INVOKEVIRTUAL, gc, "addBlood", addDesc) == 1
+                        && classWideCalls(vBpCls, Opcodes.INVOKEVIRTUAL, gc, "addBlood", addDesc) == 1
+                        && argsOk
+                        && countExactCalls(vDmg, Opcodes.INVOKESTATIC, "zombie/core/random/Rand", "NextBool", "(I)Z") == 1
+                        && jumpOk
+                        && countExactCalls(vDmg, Opcodes.INVOKEVIRTUAL, player, "syncVisuals", "()V") == 0);
+
+        ClassNode vBdCls = classNodeFromJar(jar, bd);
+        MethodNode vUpd = declaredMethod(vBdCls, "Update", "()V");
+        int godModAt = -1;
+        int entryAt = -1;
+        int dmgAt = -1;
+        boolean entrySeqOk = false;
+        boolean loopSeqOk = false;
+        for (AbstractInsnNode in : vUpd.instructions) {
+            int at = vUpd.instructions.indexOf(in);
+            if (isCall(in, Opcodes.INVOKEVIRTUAL, gc, "isGodMod", "()Z")) {
+                godModAt = at;
+            } else if (isCall(in, Opcodes.INVOKEVIRTUAL, bd, "getNumPartsBleeding", "()I")) {
+                entryAt = at;
+                AbstractInsnNode load0 = prevReal(in);
+                AbstractInsnNode c2 = nextReal(in);
+                AbstractInsnNode mul = c2 == null ? null : nextReal(c2);
+                entrySeqOk = load0 instanceof VarInsnNode v0 && v0.getOpcode() == Opcodes.ALOAD && v0.var == 0
+                        && c2 != null && c2.getOpcode() == Opcodes.ICONST_2
+                        && mul != null && mul.getOpcode() == Opcodes.IMUL;
+            } else if (isCall(in, Opcodes.INVOKEVIRTUAL, bp, "DamageUpdate", "()V")) {
+                dmgAt = at;
+                AbstractInsnNode inc = nextReal(in);
+                AbstractInsnNode go = inc == null ? null : nextReal(inc);
+                AbstractInsnNode load0 = go == null ? null : nextReal(go);
+                AbstractInsnNode calc = load0 == null ? null : nextReal(load0);
+                loopSeqOk = inc instanceof IincInsnNode ii && ii.incr == 1
+                        && go != null && go.getOpcode() == Opcodes.GOTO
+                        && load0 instanceof VarInsnNode v0 && v0.getOpcode() == Opcodes.ALOAD && v0.var == 0
+                        && isCall(calc, Opcodes.INVOKEVIRTUAL, bd, "calculateOverallHealth", "()V");
+            }
+        }
+        List<String> dmgCallers = jarWideCallers(jar, Opcodes.INVOKEVIRTUAL, bp, "DamageUpdate", "()V");
+        failed += check("W123 存在理由：原版 BodyDamage.Update()V 恰 1 個 isGodMod、1 個 getNumPartsBleeding（全 class 也恰 1 個，順序 "
+                        + "ALOAD 0 → getNumPartsBleeding → ICONST_2 → IMUL，位在 isGodMod 之後、DamageUpdate 迴圈之前）、1 個 BodyPart.DamageUpdate "
+                        + "與 1 個 calculateOverallHealth（順序 DamageUpdate → IINC → GOTO → ALOAD 0 → calculateOverallHealth），內 0 個 syncVisuals；"
+                        + "全 jar 呼叫 BodyPart.DamageUpdate 的只有 BodyDamage.Update" + dmgCallers,
+                countExactCalls(vUpd, Opcodes.INVOKEVIRTUAL, gc, "isGodMod", "()Z") == 1
+                        && countExactCalls(vUpd, Opcodes.INVOKEVIRTUAL, bd, "getNumPartsBleeding", "()I") == 1
+                        && classWideCalls(vBdCls, Opcodes.INVOKEVIRTUAL, bd, "getNumPartsBleeding", "()I") == 1
+                        && entrySeqOk
+                        && godModAt >= 0 && entryAt > godModAt && dmgAt > entryAt
+                        && countExactCalls(vUpd, Opcodes.INVOKEVIRTUAL, bp, "DamageUpdate", "()V") == 1
+                        && countExactCalls(vUpd, Opcodes.INVOKEVIRTUAL, bd, "calculateOverallHealth", "()V") == 1
+                        && loopSeqOk
+                        && countExactCalls(vUpd, Opcodes.INVOKEVIRTUAL, player, "syncVisuals", "()V") == 0
+                        && dmgCallers.equals(List.of(bd + ".Update()V")));
+
+        failed += shaLocks(jar, "W123", BLEED_BLOOD_LOCKED);
+
+        String addFrom = "INVOKEVIRTUAL " + gc + ".addBlood " + addDesc;
+        String addTo = "INVOKESTATIC " + helper + ".addBlood (L" + gc + ";" + addDesc.substring(1);
+        String vDmgText = methodText(vDmg);
+        String entryFrom = "INVOKEVIRTUAL " + bd + ".getNumPartsBleeding ()I";
+        String entryTo = "INVOKESTATIC " + helper + ".getNumPartsBleeding (L" + bd + ";)I";
+        String calcFrom = "INVOKEVIRTUAL " + bd + ".calculateOverallHealth ()V";
+        String calcTo = "INVOKESTATIC " + helper + ".calculateOverallHealth (L" + bd + ";)V";
+        String vUpdText = methodText(vUpd);
+        ClassNode pBdCls = classNode(distJava, bd);
+        failed += check("W123 手術後：DamageUpdate 只換 addBlood、Update 只換 getNumPartsBleeding 與 calculateOverallHealth，其餘指令與 frames 不變，"
+                        + "兩 class 其餘方法不變；整個 BodyDamage class 裡 BleedBloodSync.getNumPartsBleeding 與 calculateOverallHealth 各恰 1 個",
+                vDmgText.split(java.util.regex.Pattern.quote(addFrom), -1).length == 2
+                        && methodText(method(distJava, bp, "DamageUpdate", "()V")).equals(vDmgText.replace(addFrom, addTo))
+                        && otherMethodsSame(jar, distJava, bp, "DamageUpdate", "()V")
+                        && vUpdText.split(java.util.regex.Pattern.quote(entryFrom), -1).length == 2
+                        && vUpdText.split(java.util.regex.Pattern.quote(calcFrom), -1).length == 2
+                        && methodText(method(distJava, bd, "Update", "()V")).equals(
+                                vUpdText.replace(entryFrom, entryTo).replace(calcFrom, calcTo))
+                        && otherMethodsSame(jar, distJava, bd, "Update", "()V")
+                        && classWideCalls(pBdCls, Opcodes.INVOKESTATIC, helper, "getNumPartsBleeding", "(L" + bd + ";)I") == 1
+                        && classWideCalls(pBdCls, Opcodes.INVOKESTATIC, helper, "calculateOverallHealth", "(L" + bd + ";)V") == 1);
+
+        ClassNode bbs = classNode(distJava, helper);
+        String bbsBad = logHandlerViolations(bbs);
+        MethodNode bbsEntry = declaredMethod(bbs, "getNumPartsBleeding", "(L" + bd + ";)I");
+        MethodNode bbsAdd = declaredMethod(bbs, "addBlood", "(L" + gc + ";" + addDesc.substring(1));
+        MethodNode bbsArm = declaredMethod(bbs, "arm", "(L" + gc + ";)V");
+        MethodNode bbsCalc = declaredMethod(bbs, "calculateOverallHealth", "(L" + bd + ";)V");
+        MethodNode bbsReq = declaredMethod(bbs, "request", "(L" + player + ";)V");
+        MethodNode bbsLogAnom = declaredMethod(bbs, "logAnomaly", "(Ljava/lang/String;J)V");
+        String armText = bbsArm == null ? "" : methodText(bbsArm);
+        String logAnomText = bbsLogAnom == null ? "" : methodText(bbsLogAnom);
+        int rateAt = -1;
+        int syncAt = -1;
+        if (bbsReq != null) {
+            for (AbstractInsnNode in : bbsReq.instructions) {
+                int at = bbsReq.instructions.indexOf(in);
+                if (isCall(in, Opcodes.INVOKESTATIC, "zombie/mdc/FallDirtSync", "allowRate", "(J)Z")) {
+                    rateAt = at;
+                } else if (isCall(in, Opcodes.INVOKEVIRTUAL, player, "syncVisuals", "()V")) {
+                    syncAt = at;
+                }
+            }
+        }
+        failed += check("W123 helper 契約：catch 只有 RuntimeException／LinkageError、每個 DebugLog.log 都在含這兩種的 try 內；"
+                        + "getNumPartsBleeding 沒有 try，恰為 ACONST_NULL → PUTSTATIC pending → ALOAD 0 → 原版 getNumPartsBleeding → IRETURN；"
+                        + "addBlood 沒有 try、恰 1 次原版 addBlood、0 個 syncVisuals；"
+                        + "arm 有 INSTANCEOF IsoAnimal、GETFIELD onlineId、寫 pending、0 個 syncVisuals；"
+                        + "calculateOverallHealth 沒有 try，順序 GETSTATIC pending → ACONST_NULL／PUTSTATIC pending（清除）→ 原版呼叫 → request；"
+                        + "request 恰 1 次 FallDirtSync.allowRate(J)Z 且在唯一的、位於 try 內的 syncVisuals 之前，catch 呼叫 logAnomaly；"
+                        + "logAnomaly 以 anomalyLogged 放行首次 anomaly、其後經 lineDue 共用閘" + bbsBad,
+                bbsBad.isEmpty()
+                        && bleedEntryFlow(bbsEntry, helper, bd, player)
+                        && bbsAdd != null && bbsAdd.tryCatchBlocks.isEmpty()
+                        && countExactCalls(bbsAdd, Opcodes.INVOKEVIRTUAL, gc, "addBlood", addDesc) == 1
+                        && countCalls(bbsAdd, helper, "addBlood") == 0
+                        && countExactCalls(bbsAdd, Opcodes.INVOKEVIRTUAL, player, "syncVisuals", "()V") == 0
+                        && countCalls(bbsAdd, helper, "request") == 0
+                        && bbsArm != null && armText.contains("INSTANCEOF zombie/characters/animals/IsoAnimal")
+                        && armText.contains("GETFIELD " + player + ".onlineId")
+                        && armText.contains("PUTSTATIC " + helper + ".pending : L" + player + ";")
+                        && countExactCalls(bbsArm, Opcodes.INVOKEVIRTUAL, player, "syncVisuals", "()V") == 0
+                        && countCalls(bbsArm, helper, "request") == 0
+                        && bleedFlushFlow(bbsCalc, helper, bd, player)
+                        && bbsReq != null
+                        && countExactCalls(bbsReq, Opcodes.INVOKESTATIC, "zombie/mdc/FallDirtSync", "allowRate", "(J)Z") == 1
+                        && countExactCalls(bbsReq, Opcodes.INVOKEVIRTUAL, player, "syncVisuals", "()V") == 1
+                        && callsInTry(bbsReq, Opcodes.INVOKEVIRTUAL, player, "syncVisuals", "()V") == 1
+                        && countExactCalls(bbsReq, Opcodes.INVOKESTATIC, helper, "logAnomaly", "(Ljava/lang/String;J)V") == 1
+                        && rateAt >= 0 && rateAt < syncAt
+                        && bbsLogAnom != null
+                        && logAnomText.contains("GETSTATIC " + helper + ".anomalyLogged : Z")
+                        && logAnomText.contains("PUTSTATIC " + helper + ".anomalyLogged : Z")
+                        && countExactCalls(bbsLogAnom, Opcodes.INVOKESTATIC, helper, "lineDue", "(J)Z") == 1
+                        && countExactCalls(bbsLogAnom, Opcodes.INVOKESTATIC, "zombie/debug/DebugLog", "log", "(Ljava/lang/String;)V") == 1);
+
+        // 入口清除負對照：拿掉清除、把 ACONST_NULL 換成別的值（保留數量與位置），兩種突變各自讓 bleedEntryFlow 變紅
+        MethodNode entryNoClear = declaredMethod(classNode(distJava, helper), "getNumPartsBleeding", "(L" + bd + ";)I");
+        boolean entryNoClearMutated = bleedEntryFlow(entryNoClear, helper, bd, player);
+        if (entryNoClearMutated) {
+            AbstractInsnNode putPending = null;
+            for (AbstractInsnNode in : entryNoClear.instructions) {
+                if (isField(in, Opcodes.PUTSTATIC, helper, "pending", "L" + player + ";")) {
+                    putPending = in;
+                }
+            }
+            AbstractInsnNode pushNull = putPending == null ? null : prevReal(putPending);
+            if (putPending != null && pushNull != null && pushNull.getOpcode() == Opcodes.ACONST_NULL) {
+                entryNoClear.instructions.remove(pushNull);
+                entryNoClear.instructions.remove(putPending);
+            } else {
+                entryNoClearMutated = false;
+            }
+        }
+        failed += check("W123 getNumPartsBleeding 入口負對照（1/2）：拿掉入口清除會紅",
+                entryNoClearMutated && !bleedEntryFlow(entryNoClear, helper, bd, player));
+
+        MethodNode entryNonNull = declaredMethod(classNode(distJava, helper), "getNumPartsBleeding", "(L" + bd + ";)I");
+        boolean entryNonNullMutated = bleedEntryFlow(entryNonNull, helper, bd, player);
+        if (entryNonNullMutated) {
+            AbstractInsnNode putPending = null;
+            for (AbstractInsnNode in : entryNonNull.instructions) {
+                if (isField(in, Opcodes.PUTSTATIC, helper, "pending", "L" + player + ";")) {
+                    putPending = in;
+                }
+            }
+            AbstractInsnNode pushNull = putPending == null ? null : prevReal(putPending);
+            if (putPending != null && pushNull != null && pushNull.getOpcode() == Opcodes.ACONST_NULL) {
+                entryNonNull.instructions.set(pushNull, new FieldInsnNode(Opcodes.GETSTATIC, helper, "pending", "L" + player + ";"));
+            } else {
+                entryNonNullMutated = false;
+            }
+        }
+        failed += check("W123 getNumPartsBleeding 入口負對照（2/2）：把 ACONST_NULL 換成非 null 值（保留指令數與 PUTSTATIC 位置）會紅",
+                entryNonNullMutated && !bleedEntryFlow(entryNonNull, helper, bd, player));
+
+        // calculateOverallHealth 順序與清零負對照：每一種突變單獨驗證會讓 bleedFlushFlow 變紅
+        MethodNode clearAfterOrig = declaredMethod(classNode(distJava, helper), "calculateOverallHealth", "(L" + bd + ";)V");
+        boolean clearAfterMutated = bleedFlushFlow(clearAfterOrig, helper, bd, player);
+        if (clearAfterMutated) {
+            AbstractInsnNode origCall = null;
+            AbstractInsnNode putPending = null;
+            for (AbstractInsnNode in : clearAfterOrig.instructions) {
+                if (isCall(in, Opcodes.INVOKEVIRTUAL, bd, "calculateOverallHealth", "()V")) {
+                    origCall = in;
+                } else if (isField(in, Opcodes.PUTSTATIC, helper, "pending", "L" + player + ";")) {
+                    putPending = in;
+                }
+            }
+            AbstractInsnNode pushNull = putPending == null ? null : prevReal(putPending);
+            if (origCall != null && putPending != null && pushNull != null && pushNull.getOpcode() == Opcodes.ACONST_NULL) {
+                clearAfterOrig.instructions.remove(pushNull);
+                clearAfterOrig.instructions.remove(putPending);
+                clearAfterOrig.instructions.insert(origCall, pushNull);
+                clearAfterOrig.instructions.insert(pushNull, putPending);
+            } else {
+                clearAfterMutated = false;
+            }
+        }
+        failed += check("W123 calculateOverallHealth 順序負對照（1/4）：把清除搬到原版呼叫之後會紅",
+                clearAfterMutated && !bleedFlushFlow(clearAfterOrig, helper, bd, player));
+
+        MethodNode reqBeforeOrig = declaredMethod(classNode(distJava, helper), "calculateOverallHealth", "(L" + bd + ";)V");
+        boolean reqBeforeMutated = bleedFlushFlow(reqBeforeOrig, helper, bd, player);
+        if (reqBeforeMutated) {
+            AbstractInsnNode origCall = null;
+            AbstractInsnNode reqCall = null;
+            for (AbstractInsnNode in : reqBeforeOrig.instructions) {
+                if (isCall(in, Opcodes.INVOKEVIRTUAL, bd, "calculateOverallHealth", "()V")) {
+                    origCall = in;
+                } else if (isCall(in, Opcodes.INVOKESTATIC, helper, "request", "(L" + player + ";)V")) {
+                    reqCall = in;
+                }
+            }
+            if (origCall != null && reqCall != null) {
+                reqBeforeOrig.instructions.remove(reqCall);
+                reqBeforeOrig.instructions.insertBefore(origCall, reqCall);
+            } else {
+                reqBeforeMutated = false;
+            }
+        }
+        failed += check("W123 calculateOverallHealth 順序負對照（2/4）：把 request 搬到原版呼叫之前會紅",
+                reqBeforeMutated && !bleedFlushFlow(reqBeforeOrig, helper, bd, player));
+
+        MethodNode flushNonNull = declaredMethod(classNode(distJava, helper), "calculateOverallHealth", "(L" + bd + ";)V");
+        boolean flushNonNullMutated = bleedFlushFlow(flushNonNull, helper, bd, player);
+        if (flushNonNullMutated) {
+            AbstractInsnNode putPending = null;
+            for (AbstractInsnNode in : flushNonNull.instructions) {
+                if (isField(in, Opcodes.PUTSTATIC, helper, "pending", "L" + player + ";")) {
+                    putPending = in;
+                }
+            }
+            AbstractInsnNode pushNull = putPending == null ? null : prevReal(putPending);
+            if (putPending != null && pushNull != null && pushNull.getOpcode() == Opcodes.ACONST_NULL) {
+                flushNonNull.instructions.set(pushNull, new VarInsnNode(Opcodes.ALOAD, 1));
+            } else {
+                flushNonNullMutated = false;
+            }
+        }
+        failed += check("W123 calculateOverallHealth 順序負對照（3/4）：把清記號的 ACONST_NULL 換成非 null 值（保留指令數與 PUTSTATIC 位置）會紅",
+                flushNonNullMutated && !bleedFlushFlow(flushNonNull, helper, bd, player));
+
+        MethodNode noClear = declaredMethod(classNode(distJava, helper), "calculateOverallHealth", "(L" + bd + ";)V");
+        boolean noClearMutated = bleedFlushFlow(noClear, helper, bd, player);
+        if (noClearMutated) {
+            AbstractInsnNode putPending = null;
+            for (AbstractInsnNode in : noClear.instructions) {
+                if (isField(in, Opcodes.PUTSTATIC, helper, "pending", "L" + player + ";")) {
+                    putPending = in;
+                }
+            }
+            if (putPending != null) {
+                noClear.instructions.remove(putPending);
+            } else {
+                noClearMutated = false;
+            }
+        }
+        failed += check("W123 calculateOverallHealth 順序負對照（4/4）：拿掉清記號的 PUTSTATIC 會紅",
+                noClearMutated && !bleedFlushFlow(noClear, helper, bd, player));
+
+        ClassNode bbsWide = classNode(distJava, helper);
+        ClassNode bbsBare = classNode(distJava, helper);
+        MethodNode wideLog = declaredMethod(bbsWide, "logAnomaly", "(Ljava/lang/String;J)V");
+        MethodNode bareAnnounce = declaredMethod(bbsBare, "announce", "()V");
+        boolean bbsMutable = wideLog != null && !wideLog.tryCatchBlocks.isEmpty()
+                && bareAnnounce != null && !bareAnnounce.tryCatchBlocks.isEmpty();
+        if (bbsMutable) {
+            wideLog.tryCatchBlocks.get(0).type = "java/lang/Throwable";
+            bareAnnounce.tryCatchBlocks.clear();
+        }
+        failed += check("W123 例外型別鎖負對照：logAnomaly 的 catch 放寬成 Throwable、announce 的 log 拿掉 try 都會紅",
+                bbsMutable && !logHandlerViolations(bbsWide).isEmpty() && !logHandlerViolations(bbsBare).isEmpty());
+        return failed;
+    }
+
+    /**
+     * W123 getNumPartsBleeding 入口清除：沒有 try，實際指令恰為 5 條：
+     * {@code ACONST_NULL → PUTSTATIC pending → ALOAD 0 → INVOKEVIRTUAL BodyDamage.getNumPartsBleeding()I → IRETURN}。
+     */
+    static boolean bleedEntryFlow(MethodNode m, String helper, String bd, String player) {
+        if (m == null || !m.tryCatchBlocks.isEmpty()) {
+            return false;
+        }
+        List<AbstractInsnNode> real = new ArrayList<>();
+        for (AbstractInsnNode in : m.instructions) {
+            if (in.getOpcode() >= 0) {
+                real.add(in);
+            }
+        }
+        return real.size() == 5
+                && real.get(0).getOpcode() == Opcodes.ACONST_NULL
+                && isField(real.get(1), Opcodes.PUTSTATIC, helper, "pending", "L" + player + ";")
+                && real.get(2) instanceof VarInsnNode load && load.getOpcode() == Opcodes.ALOAD && load.var == 0
+                && isCall(real.get(3), Opcodes.INVOKEVIRTUAL, bd, "getNumPartsBleeding", "()I")
+                && real.get(4).getOpcode() == Opcodes.IRETURN;
+    }
+
+    /**
+     * W123 calculateOverallHealth：沒有 try，順序為 GETSTATIC pending → ACONST_NULL／PUTSTATIC pending（清除）
+     * → 原版 calculateOverallHealth → request，本身不直接呼叫 syncVisuals。
+     */
+    static boolean bleedFlushFlow(MethodNode m, String helper, String bd, String player) {
+        if (m == null || !m.tryCatchBlocks.isEmpty()) {
+            return false;
+        }
+        List<AbstractInsnNode> real = new ArrayList<>();
+        for (AbstractInsnNode in : m.instructions) {
+            if (in.getOpcode() >= 0) {
+                real.add(in);
+            }
+        }
+        int getCount = 0;
+        int clearCount = 0;
+        int origCount = 0;
+        int reqCount = 0;
+        int getAt = -1;
+        int clearAt = -1;
+        int origAt = -1;
+        int reqAt = -1;
+        for (int i = 0; i < real.size(); i++) {
+            AbstractInsnNode in = real.get(i);
+            if (isField(in, Opcodes.GETSTATIC, helper, "pending", "L" + player + ";")) {
+                getCount++;
+                getAt = i;
+            } else if (isField(in, Opcodes.PUTSTATIC, helper, "pending", "L" + player + ";")) {
+                clearCount++;
+                if (i > 0 && real.get(i - 1).getOpcode() == Opcodes.ACONST_NULL) {
+                    clearAt = i;
+                }
+            } else if (isCall(in, Opcodes.INVOKEVIRTUAL, bd, "calculateOverallHealth", "()V")) {
+                origCount++;
+                origAt = i;
+            } else if (isCall(in, Opcodes.INVOKESTATIC, helper, "request", "(L" + player + ";)V")) {
+                reqCount++;
+                reqAt = i;
+            } else if (isCall(in, Opcodes.INVOKEVIRTUAL, player, "syncVisuals", "()V")) {
+                return false;
+            }
+        }
+        return getCount == 1 && clearCount == 1 && origCount == 1 && reqCount == 1
+                && getAt >= 0 && clearAt > getAt
+                && origAt > clearAt && reqAt > origAt;
     }
 
     /** W96：helper 依賴的原版本體（取樣器的取樣、重設與車輛判斷；AntiCheatSpeed 先 resetMovable 再比速度；登入時間；原版踢人）。 */

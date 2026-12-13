@@ -1957,6 +1957,34 @@ public final class PatchConfig {
         playerPostupdate.expectedHits = 1;
         patches.add(isoPlayer);
 
+        // ---- W123 流血沾到衣物的血送回本人與附近玩家（2026-12-13；docs/patches.md 2ef）----
+        // BodyDamage.Update() 在客戶端對活著的玩家直接 return，流血加血只在伺服器跑：BodyPart.DamageUpdate() 未包紮流血時
+        // 以 Rand.NextBool(Rand.AdjustForFramerate(1000)) 機率呼叫 parentChar.addBlood(part, false, false, true)，但 addBlood
+        // 只改伺服器那份、不送外觀封包，本人看不到、下一次送外觀時又被洗掉或由 W115 記 kept blood-=。
+        // BodyPart.DamageUpdate()V 唯一的 invokevirtual IsoGameCharacter.addBlood(BloodBodyPartType;ZZZ)V（javap offset 297，
+        // 前接 iconst_0, iconst_0, iconst_1，整個 BodyPart class 只有這一個）同形改道 BleedBloodSync.addBlood（receiver 前置）：
+        // 照原版加血，伺服器對非動物的 IsoPlayer（onlineId != -1）記下一個 pending 參考；BodyDamage.Update()V 非 god mode 分支
+        // 迴圈前唯一的 invokevirtual getNumPartsBleeding()I（javap offset 101，前面 aload_0、後面 iconst_2→imul）同形改道
+        // BleedBloodSync.getNumPartsBleeding：補送點之前必經的入口（殭屍、動物、客戶端活人、god mode 在它之前就 return），
+        // 先把殘留的 pending 清成 null 再照原版回傳；緊接 DamageUpdate
+        // 迴圈後唯一的 invokevirtual calculateOverallHealth()V（javap offset 2153，前面 aload_0、後面 getOverallBodyHealth）同形改道
+        // BleedBloodSync.calculateOverallHealth：先取出並清記號，原版健康計算成功後才比對身分呼叫原版 syncVisuals()
+        // （同一次 Update 多部位加血只送一次，全服每秒上限與 W122 共用）。-Dmdc.bleedBloodSync=0|off 照原版。
+        Patcher.ClassPatch bleedPart = new Patcher.ClassPatch("zombie/characters/BodyDamage/BodyPart");
+        Patcher.MethodOps bleedAdd = bleedPart.method("DamageUpdate", "()V");
+        bleedAdd.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/characters/IsoGameCharacter", "addBlood",
+                "(Lzombie/characterTextures/BloodBodyPartType;ZZZ)V", "zombie/mdc/BleedBloodSync", "addBlood"));
+        bleedAdd.expectedHits = 1;
+        patches.add(bleedPart);
+        Patcher.ClassPatch bleedBody = new Patcher.ClassPatch("zombie/characters/BodyDamage/BodyDamage");
+        Patcher.MethodOps bleedFlush = bleedBody.method("Update", "()V");
+        bleedFlush.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/characters/BodyDamage/BodyDamage",
+                "getNumPartsBleeding", "()I", "zombie/mdc/BleedBloodSync", "getNumPartsBleeding"));
+        bleedFlush.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/characters/BodyDamage/BodyDamage",
+                "calculateOverallHealth", "()V", "zombie/mdc/BleedBloodSync", "calculateOverallHealth"));
+        bleedFlush.expectedHits = 2;
+        patches.add(bleedBody);
+
         // ---- W85 只把動物附近的載具送進 native 尋路（docs/patches.md 2ct；BaseVehicle 三個方法併在上面 W3-4 的 ClassPatch）----
         // PathfindNative 原本沒有 ClassPatch。checkUseNativeCode 啟動迴圈唯一的 this.addVehicle（offset 228）與 updateMain 唯一的
         // IsoCell.getVehicles()（offset 42，主執行緒範圍更新器，回傳原版同一個 Set）改道 MdcPathfindVehicleScope。

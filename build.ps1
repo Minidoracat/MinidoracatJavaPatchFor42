@@ -182,6 +182,7 @@ $helperEntries = @(
     'zombie/mdc/MapFolderGuard.class',
     'zombie/mdc/PveDeathLog.class',
     'zombie/mdc/FallDirtSync.class',
+    'zombie/mdc/BleedBloodSync.class',
     'zombie/mdc/IdleVehicleThrottle.class',
     'zombie/vehicleNetworkSound/server/MdcVehicleSoundPrefilter.class',
     'zombie/vehicleNetworkSound/server/MdcVehicleSoundPrefilter$1.class',
@@ -1255,6 +1256,15 @@ java -Xverify:all "-Dmdc.fallDirtSync=off" -cp "$R\work\out;$ASM_CP;$R\dist\java
 Assert-Ok "FallDirtSyncTest（off，kill switch 原版負對照）"
 java -Xverify:all -cp "$R\work\out;$ASM_CP;$R\dist\java;$TJ" zombie.mdc.FallDirtSyncTest "$TJ" "$R\dist\java" logthrow
 Assert-Ok "FallDirtSyncTest（logthrow，日誌丟例外與 OOM）"
+
+Write-Host "[9zzzb/10] 流血沾到衣物的血送回本人與附近玩家（W123）：手術後與 jar 原版的真 BodyPart.DamageUpdate 各自搬成 nestmate static 方法、139 個外部呼叫換替身，addBlood 不換經虛擬分派走 RecordingPlayer；BodyDamage 填 17 個空 BodyPart 跑真 calculateOverallHealth 與 getNumPartsBleeding；原版中了加血在健康計算後零 syncVisuals（負對照）；on 加血點不送、補送點算完血量後恰 1 次 syncVisuals、再補送不送；沒中零同步；同一次兩部位都中在健康計算後比對完整事件清單；殭屍、真 IsoAnimal、onlineId=-1、單機同原版；記號是 A 補送 B 的 bd、前部位命中後部位 addBlood 拋例外後同一幀沒命中 Update 由入口清記號、入口對流血計數與原版拋例外清記號、calculateOverallHealth 拋例外都不送且清記號；日誌閘滿後首次 IllegalStateException 必印、第二次 NoClassDefFoundError 受閘不外拋、OOM 照常外拋；同一秒 12 次 requested 10、throttled 2 且用滿後 FallDirtSync.allowRate 拒；記錄閘純函式前 3 行放、之後 5 分鐘一次；off 全部同原版；logthrow 首次生效與 requested 行都爆掉時照送、OOM 照常外拋..."
+# on＝出貨組態；off＝kill switch（原版負對照）；logthrow＝獨立 JVM，第一次流血前就讓日誌一寫就丟例外。測試自驗 argv 與實際開關相符。
+java -Xverify:all -cp "$R\work\out;$ASM_CP;$R\dist\java;$TJ" zombie.mdc.BleedBloodSyncTest "$TJ" "$R\dist\java" on
+Assert-Ok "BleedBloodSyncTest（on，出貨組態）"
+java -Xverify:all "-Dmdc.bleedBloodSync=off" -cp "$R\work\out;$ASM_CP;$R\dist\java;$TJ" zombie.mdc.BleedBloodSyncTest "$TJ" "$R\dist\java" off
+Assert-Ok "BleedBloodSyncTest（off，kill switch 原版負對照）"
+java -Xverify:all -cp "$R\work\out;$ASM_CP;$R\dist\java;$TJ" zombie.mdc.BleedBloodSyncTest "$TJ" "$R\dist\java" logthrow
+Assert-Ok "BleedBloodSyncTest（logthrow，日誌丟例外與 OOM）"
 
 Write-Host "[10/10] entity removal 尺度 benchmark（時間只報告，不設機器相依閾值）..."
 java -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.FastIdentityArrayRemovalBenchmark
