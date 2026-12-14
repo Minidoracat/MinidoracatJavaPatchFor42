@@ -2269,7 +2269,7 @@ public final class SmokeCheck {
         // 此錨紅＝TIS 又改了這段，重估是否復活 (b)。
         MethodNode vIdCtor = methodFromJar(jar, idCls, "<init>", "(Lzombie/characters/WornItems/WornItem;)V");
         failed += check("W20 (b) 退役依據：ItemDescription ctor getVisual=1、IFNULL=1、getTint=1、white 補值=1；ItemDescription 不出貨"
-                        + "（SyncClothingPacket 只有 W103 的 processServer 頭部與 W115 的 parse／parseClothing，其餘方法不變由 W103 段驗）",
+                        + "（SyncClothingPacket 只有 W115 的 parse／parseClothing 改道，其餘方法不變由 W115 段驗）",
                 countExactCalls(vIdCtor, Opcodes.INVOKEVIRTUAL, "zombie/inventory/InventoryItem",
                         "getVisual", "()L" + ivCls + ";") == 1
                 && countOpcode(vIdCtor, Opcodes.IFNULL) == 1
@@ -8254,7 +8254,7 @@ public final class SmokeCheck {
 
     /**
      * W115：42.22.2 原版本體（去 debug 的 methodText SHA-256）。
-     * {@code SyncClothingPacket.parse} 與 {@code parseClothing} 已在 W103 的鎖（{@link #WORN_ITEM_LOCKED}）裡，W103 撤刀時搬過來；
+     * {@code SyncClothingPacket.parse} 與 {@code parseClothing} 原本在 W103 的鎖裡，W103 於 42.23.0 退役時搬過來；
      * {@code SyncItemFieldsPacket.processServer} 已在 W112 的鎖（{@link #ITEM_STATS_LOCKED}）裡；W115 的 {@code fields} 入口掛在
      * {@code MdcItemStatsGuard.fieldsBegin} 第三行，並共用 {@code MdcItemStatsGuard.own}／{@code exempt}。
      */

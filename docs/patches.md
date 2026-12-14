@@ -3269,6 +3269,10 @@ frames 不變、`AddItemBlind` 不動、`ProcessItems` 頭 beginPass＋尾 endPa
 
 `ItemContainer.AddItem(InventoryItem)` 本體有變：開頭新增 `chainContainsContainingItem` 檢查（物品裡面裝著這個容器時記錯誤並回 null），`addToProcessItems` 改道點前後（`IsoWorld.instance.currentCell` null 檢查 → `aload_1` → 呼叫）不變；`AddItem(String)` 逐指令未變。原樣保留，`ProcessItemsGuardTest` 的 nodefer 組態通過。同一個 `ItemContainer` ClassPatch 的 W5 改道（`getCharacter`／`isInCharacterInventory`）另由 W5 對版處理。
 
+### 2026-12-15 42.23.0 對版
+
+42.23 把 `AddItem` 兩個多載的登記改成呼叫物品自己的 `InventoryItem.addToProcessItems()`（內含 `currentCell` null 檢查），`InventoryContainer` 覆寫它，先登記袋子再登記袋內所有物品。改道點跟著換成這個呼叫（每個多載恰 1 個）。helper 在主執行緒、kill switch、佇列滿與 `beginPass` 補登記時都照原版呼叫 `item.addToProcessItems()`，保留這個多型；PR #4 的第一版改成直接 `IsoCell.addToProcessItems(item)`，會讓撿起或載入的袋子只登記外袋、袋內物品不再更新（例如設好的鬧鐘），第二意見審查抓到後修正。`ProcessItemsGuardTest` 三組態加一個照 `InventoryContainer` 覆寫的袋子：主執行緒、其他執行緒排入後補登記、nodefer 直接寫，袋內物品都要登記。
+
 <a id="2be"></a>
 ## 2be. 動物補算時數上限（W42，server，預設 on）
 
@@ -5448,7 +5452,7 @@ console（首次生效一行、每 5 分鐘一行 beat）：
 
 **守門與驗證**：
 - SmokeCheck：原版前提——`postupdateInternal` 恰 1 個 `setBodyPartsLastState` 且語境如上；`getBodyPartsLastState` 全 jar 只有 `Bandages.update` 呼叫、`setBodyPartsLastState` 的呼叫者恰為上述 4 個、`bodyPartsLastState` 欄位只在建構子與兩個存取方法；`Bandages.update` 開頭是伺服器早退；4 個原版方法本體 SHA 鎖（`BODY_LAST_STATE_LOCKED`，各配負對照）：`postupdateInternal`、`setBodyPartsLastState`、`getBodyPartsLastState`、`Bandages.update`。手術後只差改道；helper 先看 `GameServer.server`，三個原版呼叫（off／客戶端、observe、抽樣）都不在 try 內。（42.22.2 的檢查；42.23.0 改成的版本見本節末「42.23.0 對版」。）
-- `BodyLastStateGateTest`（`build.ps1` [9zzh/10]，observe、on、off、logthrow、jar 原版五個 JVM）：真 `BodyDamage.setBodyPartsLastState`（3 個部位：包紮、咬傷＋割傷、抓傷）經 helper 呼叫後：observe／off 與原版一樣抄進 lastState，on 在伺服器上動物不抄、玩家照抄；客戶端（`GameServer.server=false`）一律照原版抄；玩家 1 次、動物 127 次分開計數，observe 抽樣 2 次；心跳。`logthrow` JVM（observe）：DebugLog 輸出導到會拋例外的串流，第 1024 次（首次生效）與第 2048 次（心跳）呼叫的記錄爆掉時，那一次照原版抄寫、例外不外拋、記下 anomalies；第 3072 次心跳時串流改拋 `OutOfMemoryError`，它從 helper 照常拋出。jar 原版負對照：原版會抄。
+- `BodyLastStateGateTest`（`build.ps1` [9zzh/10]，observe、on、off、logthrow、jar 原版五個 JVM）：真 `BodyDamage.setBodyPartsLastState`（3 個部位：包紮、咬傷＋割傷、抓傷）經 helper 呼叫後：observe／off 與原版一樣抄進 lastState，on 在伺服器上動物不抄、玩家照抄；客戶端（`GameServer.server=false`）一律照原版抄；第 64、128 次呼叫是玩家、其餘 128 次是動物，兩類分開計數，observe 抽樣只數動物、量到 2 次；心跳。`logthrow` JVM（observe）：DebugLog 輸出導到會拋例外的串流，第 1024 次（首次生效）與第 2048 次（心跳）呼叫的記錄爆掉時，那一次照原版抄寫、例外不外拋、記下 anomalies；第 3072 次心跳時串流改拋 `OutOfMemoryError`，它從 helper 照常拋出。jar 原版負對照：原版會抄。
 
 **部署**：manifest 新增 `zombie/mdc/BodyLastStateGate.class`，`IsoPlayer.class` 換新。
 
@@ -5460,7 +5464,7 @@ console（首次生效一行、每 5 分鐘一行 beat）：
 
 42.23.0（RC2 起；Stable build 27379912、jar `88987df1…` 與 RC4 的差異只有版本字串）`Bandages.update` 開頭改成 `getstatic GameClient.client`→`ifeq`→`return`，伺服器會讀玩家的 `getBodyPartsLastState`，原本「伺服器上沒有讀者」對玩家不成立。PR #4（sum117）因此整刀退役；我們改成只跳動物：`getBodyPartsLastState` 全 jar 仍只有 `Bandages.update` 呼叫，`Bandages.update` 只經 `IsoGameCharacter.updateBandages()V` 呼叫，它開頭 `aload_0`→`instanceof IsoAnimal`→`ifeq`→`return`，`IsoPlayer`／`IsoAnimal`／`IsoZombie`／`IsoSurvivor` 都沒有覆寫；`IsoAnimal` 仍繼承 `IsoPlayer.postupdateInternal`（呼叫點與 42.22.2 同形）。helper 在伺服器上先看 `getParentChar() instanceof IsoAnimal`，不是動物就照原版抄並計入 `players`。
 
-SmokeCheck 的 W94 改成：`postupdateInternal` 語境、讀者／寫入者／欄位清冊（同 42.22.2）、`updateBandages` 開頭排除 `IsoAnimal` 且沒有子類覆寫、`Bandages.update` 開頭是 `GameClient.client` 早退；`BODY_LAST_STATE_LOCKED` 改鎖 5 個方法（加 `updateBandages`）的 42.23.0 SHA；helper 恰 1 個 `instanceof IsoAnimal`、4 處原版呼叫（off／客戶端、玩家、動物 observe、抽樣）都不在 try 內。`BodyLastStateGateTest` 的 on 改成玩家照抄、動物不抄。這刀沒有改變玩家的行為，所以不影響 42.23 伺服器上的繃帶與傷口模型。
+SmokeCheck 的 W94 改成：`postupdateInternal` 語境、讀者／寫入者／欄位清冊（同 42.22.2）、`updateBandages` 開頭排除 `IsoAnimal` 且沒有子類覆寫、`Bandages.update` 開頭是 `GameClient.client` 早退；`BODY_LAST_STATE_LOCKED` 改鎖 5 個方法（加 `updateBandages`）的 42.23.0 SHA；helper 恰 1 個 `instanceof IsoAnimal`、4 處原版呼叫（off／客戶端、玩家、動物 observe、抽樣）都不在 try 內。`BodyLastStateGateTest` 的 on 改成玩家照抄、動物不抄，jar 原版負對照也直接抄一隻動物；observe 的抽樣改成只數動物（原本用玩家與動物共用的呼叫序號，玩家剛好落在第 64 的倍數次時會吃掉抽樣，心跳可能印 `samples=0`；第二意見審查抓到），測試讓玩家佔第 64、128 次呼叫。這刀沒有改變玩家的行為，所以不影響 42.23 伺服器上的繃帶與傷口模型。
 
 <a id="2dd"></a>
 ## 2dd. 動物與液體容器純觀測（W95，server，預設 observe）

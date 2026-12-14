@@ -69,7 +69,7 @@ public final class BodyLastStateGate {
             skipped++;
             return;
         }
-        if ((calls & TIME_MASK) != 0) {
+        if ((animals & TIME_MASK) != 0) {   // 只數動物：玩家落在第 64 的倍數次時不能吃掉抽樣
             bd.setBodyPartsLastState();
             return;
         }

@@ -34,7 +34,9 @@ public final class BodyLastStateGateTest {
         BodyDamage animal = body(alloc(IsoAnimal.class));
         if (mode.equals("vanilla")) {
             player.setBodyPartsLastState();
-            check("原版：setBodyPartsLastState 把三個部位的包紮／咬傷／割傷／抓傷抄進 lastState", copied(player));
+            animal.setBodyPartsLastState();
+            check("原版：setBodyPartsLastState 把三個部位的包紮／咬傷／割傷／抓傷抄進 lastState（玩家與動物）",
+                    copied(player) && copied(animal));
             finish(mode);
             return;
         }
@@ -47,17 +49,17 @@ public final class BodyLastStateGateTest {
         check("模式與參數一致（" + BodyLastStateGate.modeName() + "）", BodyLastStateGate.MODE == want);
         boolean on = mode.equals("on");
 
-        BodyLastStateGate.setBodyPartsLastState(player);
-        check(mode + "：伺服器上玩家的 lastState 一律照原版抄（42.23 伺服器的 Bandages.update 會讀）", copied(player) && !untouched(player));
-        for (int i = 0; i < 127; i++) {
-            BodyLastStateGate.setBodyPartsLastState(animal);
+        // 第 64、128 次呼叫是玩家，其餘 128 次是動物：抽樣只數動物，玩家佔掉第 64 的倍數次也要量到 2 次
+        for (int i = 1; i <= 130; i++) {
+            BodyLastStateGate.setBodyPartsLastState(i == 64 || i == 128 ? player : animal);
         }
+        check(mode + "：伺服器上玩家的 lastState 一律照原版抄（42.23 伺服器的 Bandages.update 會讀）", copied(player) && !untouched(player));
         check(mode + "：伺服器上動物的 lastState " + (on ? "沒抄（跳過）" : "照原版抄"), copied(animal) != on && untouched(animal) == on);
         boolean off = mode.equals("off");
         check(mode + "：計數 players=" + BodyLastStateGate.playersForTest() + " animals=" + BodyLastStateGate.animalsForTest()
                         + " skipped=" + BodyLastStateGate.skippedForTest() + " samples=" + BodyLastStateGate.samplesForTest(),
-                BodyLastStateGate.playersForTest() == (off ? 0 : 1) && BodyLastStateGate.animalsForTest() == (off ? 0 : 127)
-                        && BodyLastStateGate.skippedForTest() == (on ? 127 : 0)
+                BodyLastStateGate.playersForTest() == (off ? 0 : 2) && BodyLastStateGate.animalsForTest() == (off ? 0 : 128)
+                        && BodyLastStateGate.skippedForTest() == (on ? 128 : 0)
                         && BodyLastStateGate.samplesForTest() == (mode.equals("observe") ? 2 : 0));
 
         GameServer.server = false;
@@ -69,8 +71,8 @@ public final class BodyLastStateGateTest {
         if (!off) {
             BodyLastStateGate.forceBeatForTest();
             String line = BodyLastStateGate.lastBeatLine;
-            check("心跳（" + line + "）", line != null && line.contains("mode=" + mode) && line.contains(" players=1")
-                    && line.contains(" animals=127") && line.contains(" skipped=" + (on ? 127 : 0)));
+            check("心跳（" + line + "）", line != null && line.contains("mode=" + mode) && line.contains(" players=2")
+                    && line.contains(" animals=128") && line.contains(" skipped=" + (on ? 128 : 0)));
         }
         finish(mode);
     }
