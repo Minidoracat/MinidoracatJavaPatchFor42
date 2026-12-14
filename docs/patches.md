@@ -3271,7 +3271,7 @@ frames 不變、`AddItemBlind` 不動、`ProcessItems` 頭 beginPass＋尾 endPa
 
 ### 2026-12-15 42.23.0 對版
 
-42.23 把 `AddItem` 兩個多載的登記改成呼叫物品自己的 `InventoryItem.addToProcessItems()`（內含 `currentCell` null 檢查），`InventoryContainer` 覆寫它，先登記袋子再登記袋內所有物品。改道點跟著換成這個呼叫（每個多載恰 1 個）。helper 在主執行緒、kill switch、佇列滿與 `beginPass` 補登記時都照原版呼叫 `item.addToProcessItems()`，保留這個多型；PR #4 的第一版改成直接 `IsoCell.addToProcessItems(item)`，會讓撿起或載入的袋子只登記外袋、袋內物品不再更新（例如設好的鬧鐘），第二意見審查抓到後修正。`ProcessItemsGuardTest` 三組態加一個照 `InventoryContainer` 覆寫的袋子：主執行緒、其他執行緒排入後補登記、nodefer 直接寫，袋內物品都要登記。
+42.23 把 `AddItem` 兩個多載的登記改成呼叫物品自己的 `InventoryItem.addToProcessItems()`（內含 `currentCell` null 檢查），`InventoryContainer` 覆寫它，先登記袋子再登記袋內所有物品。改道點跟著換成這個呼叫（每個多載恰 1 個）。helper 在主執行緒、kill switch、佇列滿與 `beginPass` 補登記時都照原版呼叫 `item.addToProcessItems()`，保留這個多型；PR #4 的第一版改成直接 `IsoCell.addToProcessItems(item)`，會讓撿起或載入的袋子只登記外袋、袋內物品不再更新（例如設好的鬧鐘），第二意見審查抓到後修正。`ProcessItemsGuardTest` 加一個照 `InventoryContainer` 覆寫的袋子，on 與 nodefer 兩組態合計驗主執行緒、其他執行緒排入後補登記、停用延後直接寫三條路徑，袋內物品都要登記（off 組態只驗 W40 的 null 負對照）。
 
 <a id="2be"></a>
 ## 2be. 動物補算時數上限（W42，server，預設 on）
