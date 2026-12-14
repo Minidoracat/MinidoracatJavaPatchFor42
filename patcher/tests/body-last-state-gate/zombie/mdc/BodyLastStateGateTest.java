@@ -13,8 +13,8 @@ import zombie.network.GameServer;
 
 /**
  * W94：真的 {@code BodyDamage.setBodyPartsLastState}（BodyDamage／BodyPart 以 Unsafe 配置，3 個部位：包紮、咬傷＋割傷、抓傷）。
- * 經 helper 呼叫後比對 {@code bodyPartsLastState}：observe／off 與原版一樣抄進去；on 在伺服器上不抄、在客戶端（{@code GameServer.server}
- * false）照原版抄；玩家與動物分開計數，observe 每 64 次量一次。
+ * 經 helper 呼叫後比對 {@code bodyPartsLastState}：observe／off 與原版一樣抄進去；on 在伺服器只有動物不抄（42.23 起伺服器的
+ * {@code Bandages.update} 讀玩家這份），玩家與客戶端（{@code GameServer.server} false）照原版抄；玩家與動物分開計數，observe 每 64 次量一次。
  *
  * <p>{@code logthrow}（配 observe）：真的 DebugLog 輸出導到會拋例外的串流，第 1024 次（首次生效）與第 2048 次（心跳）呼叫的記錄爆掉時，
  * 那一次照原版抄寫、例外不外拋、記下 anomalies。
@@ -28,14 +28,15 @@ public final class BodyLastStateGateTest {
     static boolean oom;
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         String mode = args[0];
         GameServer.server = true;
         BodyDamage player = body(alloc(IsoPlayer.class));
         BodyDamage animal = body(alloc(IsoAnimal.class));
         if (mode.equals("vanilla")) {
             player.setBodyPartsLastState();
-            check("原版：setBodyPartsLastState 把三個部位的包紮／咬傷／割傷／抓傷抄進 lastState", copied(player));
+            animal.setBodyPartsLastState();
+            check("原版：setBodyPartsLastState 把三個部位的包紮／咬傷／割傷／抓傷抄進 lastState（玩家與動物）",
+                    copied(player) && copied(animal));
             finish(mode);
             return;
         }
@@ -48,30 +49,30 @@ public final class BodyLastStateGateTest {
         check("模式與參數一致（" + BodyLastStateGate.modeName() + "）", BodyLastStateGate.MODE == want);
         boolean on = mode.equals("on");
 
-        BodyLastStateGate.setBodyPartsLastState(player);
-        check(mode + "：伺服器上玩家的 lastState " + (on ? "沒抄（跳過）" : "照原版抄"), copied(player) != on && untouched(player) == on);
-        for (int i = 0; i < 127; i++) {
-            BodyLastStateGate.setBodyPartsLastState(animal);
+        // 第 64、128 次呼叫是玩家，其餘 128 次是動物：抽樣只數動物，玩家佔掉第 64 的倍數次也要量到 2 次
+        for (int i = 1; i <= 130; i++) {
+            BodyLastStateGate.setBodyPartsLastState(i == 64 || i == 128 ? player : animal);
         }
+        check(mode + "：伺服器上玩家的 lastState 一律照原版抄（42.23 伺服器的 Bandages.update 會讀）", copied(player) && !untouched(player));
         check(mode + "：伺服器上動物的 lastState " + (on ? "沒抄（跳過）" : "照原版抄"), copied(animal) != on && untouched(animal) == on);
         boolean off = mode.equals("off");
         check(mode + "：計數 players=" + BodyLastStateGate.playersForTest() + " animals=" + BodyLastStateGate.animalsForTest()
                         + " skipped=" + BodyLastStateGate.skippedForTest() + " samples=" + BodyLastStateGate.samplesForTest(),
-                BodyLastStateGate.playersForTest() == (off ? 0 : 1) && BodyLastStateGate.animalsForTest() == (off ? 0 : 127)
+                BodyLastStateGate.playersForTest() == (off ? 0 : 2) && BodyLastStateGate.animalsForTest() == (off ? 0 : 128)
                         && BodyLastStateGate.skippedForTest() == (on ? 128 : 0)
                         && BodyLastStateGate.samplesForTest() == (mode.equals("observe") ? 2 : 0));
 
         GameServer.server = false;
-        BodyDamage client = body(alloc(IsoPlayer.class));
+        BodyDamage client = body(alloc(IsoAnimal.class));
         BodyLastStateGate.setBodyPartsLastState(client);
-        check(mode + "：客戶端（GameServer.server=false）一律照原版抄", copied(client));
+        check(mode + "：客戶端（GameServer.server=false）連動物也照原版抄", copied(client));
         GameServer.server = true;
 
         if (!off) {
             BodyLastStateGate.forceBeatForTest();
             String line = BodyLastStateGate.lastBeatLine;
-            check("心跳（" + line + "）", line != null && line.contains("mode=" + mode) && line.contains(" players=1")
-                    && line.contains(" animals=127") && line.contains(" skipped=" + (on ? 128 : 0)));
+            check("心跳（" + line + "）", line != null && line.contains("mode=" + mode) && line.contains(" players=2")
+                    && line.contains(" animals=128") && line.contains(" skipped=" + (on ? 128 : 0)));
         }
         finish(mode);
     }

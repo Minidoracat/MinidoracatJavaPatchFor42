@@ -8,16 +8,18 @@ import zombie.debug.DebugLog;
 import zombie.network.GameServer;
 
 /**
- * W94 伺服器跳過 {@code BodyDamage.setBodyPartsLastState}（2026-11-02；docs/patches.md 2dc）。
+ * W94 伺服器跳過動物的 {@code BodyDamage.setBodyPartsLastState}（2026-11-02，42.23.0 縮成只跳動物；docs/patches.md 2dc）。
  *
- * <p><b>背景</b>：{@code IsoPlayer.postupdateInternal} offset 121（玩家與動物都走這裡）每次把 17 個 {@code BodyPart} 的包紮、咬傷、
+ * <p><b>背景</b>：{@code IsoPlayer.postupdateInternal}（玩家與動物都走這裡）每次把 17 個 {@code BodyPart} 的包紮、咬傷、
  * 抓傷、割傷狀態抄進 {@code bodyPartsLastState}。這份狀態只經 {@code getBodyPartsLastState} 讀，全 jar 唯一的呼叫者
- * {@code IsoGameCharacter$Bandages.update} 開頭 {@code GameServer.server} 就回傳；不存檔、不進封包。伺服器上沒有讀者。
+ * {@code IsoGameCharacter$Bandages.update}；不存檔、不進封包。42.23 把它開頭的早退從 {@code GameServer.server} 改成
+ * {@code GameClient.client}，伺服器現在會讀玩家這份狀態；但唯一的呼叫者 {@code IsoGameCharacter.updateBandages} 仍排除
+ * {@code IsoAnimal}，動物這份在伺服器上沒有讀者。
  *
- * <p><b>改什麼</b>：那個呼叫同形改道 {@link #setBodyPartsLastState}：伺服器 on 時跳過，其他情況照原版。
+ * <p><b>改什麼</b>：那個呼叫同形改道 {@link #setBodyPartsLastState}：伺服器 on 時只跳過動物，玩家與其他情況照原版。
  *
- * <p><b>模式</b>（{@code -Dmdc.bodyLastStateSkip}，需重啟）：{@code 2|observe}（預設）照原版呼叫，分玩家／動物計數，每 64 次量一次 µs；
- * {@code 1|on} 跳過；{@code 0|off} 原版；未知值當 observe。心跳每 5 分鐘一行。心跳與記錄（格式化、輸出）在不外拋的邊界內，
+ * <p><b>模式</b>（{@code -Dmdc.bodyLastStateSkip}，需重啟）：{@code 2|observe}（預設）照原版呼叫，分玩家／動物計數，動物每 64 次量一次 µs；
+ * {@code 1|on} 跳過動物；{@code 0|off} 原版；未知值當 observe。心跳每 5 分鐘一行。心跳與記錄（格式化、輸出）在不外拋的邊界內，
  * RuntimeException／LinkageError 只記 anomalies，Error（OOM／SOE）照常外拋；原版呼叫不在 try 內。
  */
 public final class BodyLastStateGate {
@@ -57,16 +59,17 @@ public final class BodyLastStateGate {
         if ((++calls & 1023) == 0) {
             tick();
         }
-        if (bd.getParentChar() instanceof IsoAnimal) {
-            animals++;
-        } else {
-            players++;
+        if (!(bd.getParentChar() instanceof IsoAnimal)) {
+            players++;   // 42.23 起伺服器的 Bandages.update 讀玩家這份（updateBandages 只排除 IsoAnimal），一律照原版
+            bd.setBodyPartsLastState();
+            return;
         }
+        animals++;
         if (MODE == ON) {
             skipped++;
             return;
         }
-        if ((calls & TIME_MASK) != 0) {
+        if ((animals & TIME_MASK) != 0) {   // 只數動物：玩家落在第 64 的倍數次時不能吃掉抽樣
             bd.setBodyPartsLastState();
             return;
         }
@@ -84,7 +87,7 @@ public final class BodyLastStateGate {
                 started = true;
                 lastBeat = now;
                 log("首次生效 mode=" + modeName() + " raw=" + RAW
-                        + "（-Dmdc.bodyLastStateSkip=0|off 原版、1|on 伺服器跳過、2|observe 只量；心跳每 5 分鐘一行）");
+                        + "（-Dmdc.bodyLastStateSkip=0|off 原版、1|on 伺服器只跳動物、2|observe 只量；心跳每 5 分鐘一行）");
             }
             if (now - lastBeat >= HEARTBEAT_MS) {
                 lastBeat = now;

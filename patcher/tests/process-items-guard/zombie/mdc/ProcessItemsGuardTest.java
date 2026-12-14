@@ -25,7 +25,6 @@ public final class ProcessItemsGuardTest {
     private static int failed;
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         boolean off = args.length > 0 && args[0].equals("off");
         boolean noDefer = args.length > 0 && args[0].equals("nodefer");
         expect("旗標與 argv 相符", ProcessItemsGuard.enabledForTest() == !off
@@ -33,6 +32,7 @@ public final class ProcessItemsGuardTest {
         GameServer.mainThread = Thread.currentThread();
 
         IsoCell cell = (IsoCell) raw(IsoCell.class);
+        CELL = cell;
         ArrayList<InventoryItem> items = new ArrayList<>();
         set(cell, "processItems", items);
         set(cell, "processItemsRemove", new HashSet<InventoryItem>());
@@ -75,24 +75,30 @@ public final class ProcessItemsGuardTest {
             expect("其他執行緒兩次寫入被記錄", ProcessItemsGuard.offThreadForTest() == 2);
 
             // W41：AddItem 的改道入口。其他執行緒排入佇列，下一次 ProcessItems 由主執行緒補登記。
-            FakeItem viaMain = item(false), viaVehicleThread = item(false);
-            ProcessItemsGuard.addToProcessItems(cell, viaMain);
-            expect("W41 主執行緒直接登記", items.contains(viaMain));
-            Thread loader = new Thread(() -> ProcessItemsGuard.addToProcessItems(cell, viaVehicleThread),
+            // 袋子照 42.23 InventoryContainer 覆寫 addToProcessItems（連袋內物品一起登記），helper 不得繞過這個多型呼叫。
+            FakeItem viaMain = item(false), inMainBag = item(false), inLoadedBag = item(false);
+            FakeBag mainBag = bag(inMainBag), viaVehicleThread = bag(inLoadedBag);
+            ProcessItemsGuard.addToProcessItems(viaMain);
+            ProcessItemsGuard.addToProcessItems(mainBag);
+            expect("W41 主執行緒直接登記，袋子連內容物", items.contains(viaMain) && items.contains(mainBag)
+                    && items.contains(inMainBag));
+            Thread loader = new Thread(() -> ProcessItemsGuard.addToProcessItems(viaVehicleThread),
                     "ServerPlayersVehicles");
             loader.start();
             loader.join();
             if (noDefer) {
-                expect("W41 off：其他執行緒照原版直接寫清單（並被記錄）",
-                        items.contains(viaVehicleThread) && ProcessItemsGuard.offThreadForTest() == 3
-                        && ProcessItemsGuard.deferredForTest() == 0);
+                expect("W41 off：其他執行緒照原版直接寫清單、袋子連內容物（並被記錄）",
+                        items.contains(viaVehicleThread) && items.contains(inLoadedBag)
+                        && ProcessItemsGuard.offThreadForTest() == 4 && ProcessItemsGuard.deferredForTest() == 0);
             } else {
                 expect("W41 on：其他執行緒不碰清單、排入佇列",
-                        !items.contains(viaVehicleThread) && ProcessItemsGuard.offThreadForTest() == 2
+                        !items.contains(viaVehicleThread) && !items.contains(inLoadedBag)
+                        && ProcessItemsGuard.offThreadForTest() == 2
                         && ProcessItemsGuard.deferredForTest() == 1 && ProcessItemsGuard.pendingForTest() == 1);
                 process.invoke(cell, (Object) null);
-                expect("W41 on：下一次 ProcessItems 補登記且當幀處理",
-                        items.contains(viaVehicleThread) && viaVehicleThread.updates == 1
+                expect("W41 on：下一次 ProcessItems 補登記袋子與內容物且當幀處理",
+                        items.contains(viaVehicleThread) && items.contains(inLoadedBag)
+                        && viaVehicleThread.updates == 1 && inLoadedBag.updates == 1
                         && ProcessItemsGuard.pendingForTest() == 0);
             }
         }
@@ -101,6 +107,8 @@ public final class ProcessItemsGuardTest {
         }
         System.out.println("ProcessItemsGuardTest 全數通過" + (off ? "（off）" : ""));
     }
+
+    private static IsoCell CELL;
 
     public static class FakeItem extends InventoryItem {
         boolean done;
@@ -118,6 +126,33 @@ public final class ProcessItemsGuardTest {
         @Override
         public boolean finishupdate() {
             return done;
+        }
+
+        /** 原版 InventoryItem.addToProcessItems：登記到目前的 cell（測試沒有 IsoWorld）。 */
+        @Override
+        public void addToProcessItems() {
+            CELL.addToProcessItems(this);
+        }
+    }
+
+    /** 照 42.23 InventoryContainer.addToProcessItems：先登記自己，再登記袋內物品。 */
+    public static class FakeBag extends FakeItem {
+        FakeItem content;
+
+        @Override
+        public void addToProcessItems() {
+            super.addToProcessItems();
+            content.addToProcessItems();
+        }
+    }
+
+    private static FakeBag bag(FakeItem content) {
+        try {
+            FakeBag b = (FakeBag) raw(FakeBag.class);
+            b.content = content;
+            return b;
+        } catch (Exception e) {
+            throw new RuntimeException(e);
         }
     }
 

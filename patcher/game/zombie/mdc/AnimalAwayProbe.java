@@ -191,13 +191,10 @@ public final class AnimalAwayProbe {
     }
 
     /**
-     * {@code DesignationZoneAnimal.doMeta}：zone 重新完整串流時整區補算（兩處 callsite）。W38：同一次 doMeta 內第二次遇到
-     * 同一隻就略過（42.22 原版幼體迴圈外層多一圈，每隻幼體被補算「動物總數」次）。
+     * {@code DesignationZoneAnimal.doMeta}：zone 重新完整串流時整區補算（兩處 callsite）。
+     * （W38 已於 42.23.0-RC2 退役：官方移除幼體迴圈外層的重複迴圈，每隻動物本來就只跑一次。）
      */
     public static void updateStatsAwayZone(IsoAnimal animal, int hours) {
-        if (!AnimalMetaSnapshot.first(animal)) {
-            return;
-        }
         observe(animal, hours, false);
     }
 

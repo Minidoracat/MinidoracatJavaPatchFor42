@@ -45,9 +45,6 @@ public final class BanditRaidLoopGuardTest {
                 BanditRaidLoopGuardTest.class.getProtectionDomain().getCodeSource().getLocation()},
                 ClassLoader.getPlatformClassLoader());
         Class<?> guard = Class.forName("zombie.mdc.BanditRaidLoopGuard", true, game);
-        // BuildingDef 建構子用到 Rand；方法內的 Rand 呼叫另外換成替身
-        Class<?> randStandard = Class.forName("zombie.core.random.RandStandard", true, game);
-        randStandard.getMethod("init").invoke(randStandard.getField("INSTANCE").get(null));
         expect("開關與 argv 相符（" + (on ? "on" : "off") + "）", getStatic(guard, "ENABLED").equals(on));
 
         Map<String, Integer> vanillaHits = new HashMap<>();

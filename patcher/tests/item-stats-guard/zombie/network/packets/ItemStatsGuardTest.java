@@ -58,7 +58,6 @@ public final class ItemStatsGuardTest {
     private static boolean noParse;
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         String mode = args.length > 0 ? args[0] : "on";
         boolean on = "on".equals(mode) || "w102off".equals(mode) || "logthrow".equals(mode);
         boolean observe = "observe".equals(mode);

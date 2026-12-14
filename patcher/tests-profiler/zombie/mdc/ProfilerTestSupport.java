@@ -28,7 +28,6 @@ final class ProfilerTestSupport {
     static Path cache() throws Exception {
         Path root = Files.createTempDirectory("mdc-profiler-test-");
         ZomboidFileSystem.instance.setCacheDir(root.toString());
-        zombie.core.random.RandStandard.INSTANCE.init();
         return root;
     }
 
@@ -53,8 +52,7 @@ final class ProfilerTestSupport {
         }
         LuaClosure compile(String file, String text) throws Exception {
             LuaClosure closure = LuaCompiler.loadis(new StringReader(text), file, env);
-            closure.prototype.filename = file;
-            closure.prototype.file = file;
+            closure.prototype.origin = new se.krka.kahlua.vm.ChunkOrigin(file, file, null);
             return closure;
         }
         Object[] call(LuaClosure closure) { return caller.pcall(thread, closure, new Object[0]); }

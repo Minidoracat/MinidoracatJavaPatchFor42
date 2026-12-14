@@ -60,7 +60,6 @@ public final class ZoneSyncTest {
         String mode = args.length == 0 ? "on" : args[0];
         on = !"off".equals(mode);
         guard = "on".equals(mode);
-        RandStandard.INSTANCE.init();
         GameServer.server = true;
         logBuf = new ByteArrayOutputStream();
         DebugType.General.setLogSeverity(LogSeverity.All);

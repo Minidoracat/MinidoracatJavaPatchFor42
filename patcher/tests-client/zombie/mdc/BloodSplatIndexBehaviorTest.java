@@ -96,7 +96,6 @@ public final class BloodSplatIndexBehaviorTest {
 
     public static void main(String[] args) throws Exception {
         String mode = args.length > 0 ? args[0] : "on";
-        RandStandard.INSTANCE.init();
         IsoWorld.instance = TestObjects.alloc(IsoWorld.class);
         sentinel = TestObjects.alloc(IsoGridSquare.class);
         for (int t = 0; t < IsoFloorBloodSplat.FLOOR_BLOOD_TYPES.length; t++) {

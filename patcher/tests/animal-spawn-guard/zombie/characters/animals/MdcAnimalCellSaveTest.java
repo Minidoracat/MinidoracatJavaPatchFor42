@@ -25,13 +25,12 @@ public final class MdcAnimalCellSaveTest {
     private static final long MARK = 0x0123456789ABCDEFL;
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         boolean off = args.length > 0 && args[0].equals("off");
         expect("旗標與 argv 相符", MdcAnimalCellSave.enabledForTest() == !off);
 
         Path cache = Files.createTempDirectory("w37-apop");
         ZomboidFileSystem.instance.setCacheDir(cache.toString());
-        Core.gameSaveWorld = "w37test";
+        Core.gameSaveWorld("w37test");
         Path file = Path.of(ZomboidFileSystem.instance.getFileNameInCurrentSave("apop", "apop_3_4.bin"));
         Files.createDirectories(file.getParent());
         byte[] old = "previous-good-apop".getBytes();
@@ -67,7 +66,7 @@ public final class MdcAnimalCellSaveTest {
             AnimalCell healthy = cell(3, 4);
             MdcAnimalCellSave.save(healthy);
             expect("on：健康 cell 正常覆寫（版本 int＋1024 個空 chunk）", Files.size(file) > old.length
-                    && java.nio.ByteBuffer.wrap(Files.readAllBytes(file)).getInt() == 251);
+                    && java.nio.ByteBuffer.wrap(Files.readAllBytes(file)).getInt() == zombie.iso.IsoWorld.WorldVersion);
 
             // IOException（W50 保不住掛鉤狀態時拋出）：同樣保留舊檔、標回重試。
             byte[] good = Files.readAllBytes(file);

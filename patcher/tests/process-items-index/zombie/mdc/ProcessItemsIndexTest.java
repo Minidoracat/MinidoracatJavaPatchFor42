@@ -39,7 +39,6 @@ public final class ProcessItemsIndexTest {
     private static int failed;
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         String mode = args.length > 0 ? args[0] : "on";
         boolean collisions = args.length > 1 && args[1].equals("collisions");
         int want = switch (mode) {

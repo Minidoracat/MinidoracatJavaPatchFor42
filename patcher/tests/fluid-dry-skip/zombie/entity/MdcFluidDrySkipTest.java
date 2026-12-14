@@ -59,7 +59,6 @@ public final class MdcFluidDrySkipTest {
     static Field fAmountCache, fDirty, fColor, fFluids, fiAmount, fiPct, fEquipParent, fPrimaryHand;
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         String mode = args[0];
         GameServer.server = true;
         GameServer.mainThread = Thread.currentThread();
@@ -80,11 +79,14 @@ public final class MdcFluidDrySkipTest {
         precipFinal = precipObj.getClass().getDeclaredField("finalValue");
         precipFinal.setAccessible(true);
         precip(0.0F);
-        // SandboxOptions 建構子跑 defines.lua／Apocalypse.lua：給一個空的 base／workdir，檔案不存在時原版只記例外、全用預設值
+        // SandboxOptions 建構子跑 defines.lua／Apocalypse.lua：給一個空的 base／workdir，Apocalypse.lua 不存在時原版直接用預設值。
+        // defines.lua 先登記成已載入：42.23 找不到檔時改讀 <文件>/mods/<絕對路徑>（Windows 上 InvalidPathException），
+        // 檔案存在時又要 LuaManager.thread（測試沒有 Lua VM）；已載入時 RunLua 直接回傳，兩條都不走。
         java.io.File media = java.nio.file.Files.createTempDirectory("mdc-w111").toFile();
         media.deleteOnExit();
         zombie.ZomboidFileSystem.instance.base.set(media);
         ((zombie.ZomboidFileSystem.PZFolder) field(zombie.ZomboidFileSystem.class, "workdir").get(zombie.ZomboidFileSystem.instance)).set(media);
+        zombie.Lua.LuaManager.loaded.add(zombie.ZomboidFileSystem.instance.getMediaFile("lua/shared/defines.lua").getAbsolutePath().replace("\\", "/"));
         switch (mode) {
             case "vanilla" -> vanilla();
             case "on", "observe" -> twin(mode);

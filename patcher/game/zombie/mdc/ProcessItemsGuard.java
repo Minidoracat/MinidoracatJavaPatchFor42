@@ -57,7 +57,7 @@ public final class ProcessItemsGuard {
         while ((item = QUEUE.poll()) != null) {
             pending.decrementAndGet();
             drained++;
-            cell.addToProcessItems(item);
+            item.addToProcessItems();   // 多型：InventoryContainer 連內容物一起登記（42.23）
         }
     }
 
@@ -101,17 +101,20 @@ public final class ProcessItemsGuard {
         return true;
     }
 
-    /** {@code ItemContainer.AddItem} 的 {@code IsoCell.addToProcessItems} 改道：非主執行緒時排入佇列。 */
-    public static void addToProcessItems(IsoCell cell, InventoryItem item) {
+    /**
+     * {@code ItemContainer.AddItem} 的 {@code InventoryItem.addToProcessItems()} 改道（42.23 起封裝進物品方法）：非主執行緒時排入佇列。
+     * 其餘路徑與補登記都照原版虛擬呼叫：42.23 的 {@code InventoryContainer} 覆寫它，連袋內物品一起登記；null 照原版 NPE。
+     */
+    public static void addToProcessItems(InventoryItem item) {
         Thread main = GameServer.mainThread;
         if (!DEFER || main == null || Thread.currentThread() == main || item == null) {
-            cell.addToProcessItems(item);
+            item.addToProcessItems();
             return;
         }
         if (pending.incrementAndGet() > DEFER_CAP) {
             pending.decrementAndGet();
             overflow.incrementAndGet();
-            cell.addToProcessItems(item);
+            item.addToProcessItems();
             return;
         }
         QUEUE.add(item);

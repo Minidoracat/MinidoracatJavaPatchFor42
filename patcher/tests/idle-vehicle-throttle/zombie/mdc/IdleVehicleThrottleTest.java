@@ -49,7 +49,6 @@ public final class IdleVehicleThrottleTest {
     static final Set<IsoMovingObject> objects = new LinkedHashSet<>();
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         String mode = args[0];
         int n = args.length > 1 ? Integer.parseInt(args[1]) : 8;
         GameServer.server = true;

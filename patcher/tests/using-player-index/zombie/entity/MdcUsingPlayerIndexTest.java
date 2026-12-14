@@ -24,7 +24,6 @@ public final class MdcUsingPlayerIndexTest {
 
     public static void main(String[] args) throws Exception {
         // setUsingPlayer 讀 GameClient.client → ServerOptions 靜態初始化需要已播種的全域 Rand
-        zombie.core.random.RandStandard.INSTANCE.init();
         String want = args.length == 0 ? "observe" : args[0];
         int mode = switch (want) {
             case "enforce" -> MdcUsingPlayerIndex.MODE_ENFORCE;

@@ -47,7 +47,6 @@ public final class TransactionExtraGuardTest {
     private static ByteArrayOutputStream log;
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         String mode = args.length > 0 ? args[0] : "on";
         if ("vanilla".equals(mode)) {
             boolean guardAbsent;

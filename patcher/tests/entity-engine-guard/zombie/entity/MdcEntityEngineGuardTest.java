@@ -60,7 +60,6 @@ public final class MdcEntityEngineGuardTest {
 
     @SuppressWarnings("unchecked")
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         String mode = args.length > 0 ? args[0] : "on";
         boolean defer = mode.equals("on") || mode.equals("guard-off");
         boolean guard = mode.equals("on") || mode.equals("defer-off");

@@ -41,8 +41,8 @@ import zombie.debug.DebugLog;
  */
 public final class TexturePipelineGuard {
 
-    /** 原版 waitFileTask 門檻（觀測分類用；SmokeCheck 與 jar 內 ldc2_w 前提對帳）。 */
-    public static final long VANILLA_LIMIT_BYTES = 52428800L;
+    /** 原版 waitFileTask 門檻（42.23 起為 64MB；觀測分類用，SmokeCheck 與 jar 內 ldc2_w 前提對帳）。 */
+    public static final long VANILLA_LIMIT_BYTES = 67108864L;
     /** 標準包 constChange 後門檻（SmokeCheck 與 patched class 的 ldc2_w 連動對帳）。 */
     public static final long PATCHED_LIMIT_BYTES = 4294967296L;
 

@@ -43,7 +43,6 @@ public final class ItemModDataGuardTest {
     private static boolean oom;
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         String mode = args.length > 0 ? args[0] : "on";
         boolean guarded = "on".equals(mode) || "keys".equals(mode);
         String key = "keys".equals(mode) ? "Alpha" : "MinidoracatEconomy";

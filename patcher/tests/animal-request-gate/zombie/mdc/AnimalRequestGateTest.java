@@ -95,7 +95,6 @@ public final class AnimalRequestGateTest {
 
         // 播種必須早於第一次 filter：存在性查詢與 RANGE_MODE 無關，任何進入迴圈的呼叫
         // 都會觸發 AnimalInstanceManager.<clinit>（見類別註解）。不 catch——注入失敗要紅。
-        RandStandard.INSTANCE.init();
         final AnimalInstanceManager mgr = AnimalInstanceManager.getInstance();
 
         final float px = 1000.0f;
