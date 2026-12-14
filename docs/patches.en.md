@@ -2720,7 +2720,7 @@ Live E2E (`animal-water-drop-mp`, rewritten to pick up and drop the vanilla way)
 **42.22.2 re-validation (2026-11-10)**: the two `IsoMovingObject.removeFromWorld` redirects in `IsoChunk.removeFromWorld` are at offsets 332 and 510 (506 in 42.21); `GETFIELD x`/`y` (105, 109) and `copyFrom` (144) in `AddWorldInventoryItem` are unchanged, the only difference being the `getObjects` return type `PZArrayList` → `List`. `AnimalCell.save` bumps the apop version 249 → 251; `MdcAnimalCellSave` only calls `cell.save(out)` and is unaffected (`MdcAnimalCellSaveTest`'s version assertion follows). `AnimalSpawnGuardTest` uses `ArrayList`; everything else is rebuilt as is.
 
 <a id="2ba"></a>
-## 2ba. Snapshot of the livestock-zone list during offline catch-up (W38, server, default on)
+## 2ba. Snapshot of the livestock-zone list during offline catch-up (W38, server; fixed upstream in 42.23.0, retired)
 
 **Symptom**: players reported frequent unexplained animal deaths. W32 observed ~133 animals dying immediately after catch-up over ~36 hours (2026-09-25 to 09-26); of 42 with detail lines, 27 (64%) had been caught up 2–4 times in the same frame by the same zone's `doMeta`. Of all 3,057 detail tuples (frame, animal, position), 594 were processed more than once, with offline-hour sequences like 62→0→−61 ("catching up into the future"). `AnimalMetaPredator=false`, so offline predators are not the cause.
 
@@ -2735,6 +2735,10 @@ Production acceptance: duplicate (frame, animal, position) tuples in W32 detail 
 ### 2026-11-10 — 42.22.2 re-validation
 
 In 42.22.2 `DesignationZoneAnimal.animals` is a `HashSet` and `doMeta` walks a copy from `getAnimalsInZone()` (offset 5), so the 42.21 reordering and skipping is fixed upstream and the 8 `GETFIELD animals` hooks have nothing to attach to. But the baby loop is now "outer loop runs once per animal in the zone, inner loop walks the whole copy, `updateStatsAway` if it is a baby": one `doMeta` catches up each baby N times (N = animals in the zone), the same kind of repeat as in 42.21. The patch is rewritten: `AnimalMetaSnapshot.begin` at the head clears this run's done set, `end` before the single RETURN, and `AnimalAwayProbe.updateStatsAwayZone` first asks `AnimalMetaSnapshot.first(animal)` and skips animals already caught up in this `doMeta`. The FieldGetSwap is gone; `doMeta` hits are 2 + 1 + 1 with +4 real instructions, the heartbeat is now `metas animals repeats`, and the kill switch is unchanged. SmokeCheck pins the 42.22 loop shape (`getAnimalsInZone` copy, two `updateStatsAway`), the begin/end positions and that the helper asks `first`; `AnimalMetaSnapshotTest` now runs the real `doMeta` from dist (2 adults + 3 babies): off catches up each baby 5 times, on exactly once.
+
+### 2026-12-15 — 42.23.0 re-validation (retired)
+
+**Fixed upstream, retired** (PR #4 by sum117; we checked it on the RC4 and Stable jars). In 42.23.0 `DesignationZoneAnimal.doMeta(int)` calls `check()`, takes one `getAnimalsInZone()` copy (`new HashSet<>(animals)`) and runs one flat loop over adults and then one over babies. The extra outer counting loop that 42.22.2 put around the baby loop is gone, so each animal is caught up at most once per call, and babies born during the adult loop are not in the copy. `AnimalMetaSnapshot`, its PatchConfig redirects, the W38 SmokeCheck assertions and `AnimalMetaSnapshotTest` are removed. To restore: take them from `b34dd13`, the last 42.22.2 commit (`git checkout b34dd13 -- patcher/game/zombie/mdc/AnimalMetaSnapshot.java patcher/tests/animal-meta`, then add back the PatchConfig / SmokeCheck / build.ps1 sections).
 
 <a id="2bb"></a>
 ## 2bb. Animal death ledger (W39, server, observe only)
@@ -4169,7 +4173,7 @@ then remove this patch from `PatchConfig.client()` and delete the helper and its
 The two new blocks in `BaseVehicle.update` (see §2br) only shift the sites: `setWorldTransform` moved from javap offset 1776 to 1821 and the current-chunk tracking from 1818 to 1863. Instructions and hit counts are unchanged; kept as is.
 
 <a id="2bz"></a>
-## 2bz. A vehicle left on an unloaded chunk: two paths (W62, W63, client, default on; client package 0.2.7)
+## 2bz. A vehicle left on an unloaded chunk: two paths (W62, W63, client; fixed upstream in 42.23.0, retired)
 
 **Symptom**: while driving, the engine sound suddenly stops and the car slows down by itself; then the driver is pulled back hundreds of tiles to an old
 position, sometimes into a river with a black screen ([2026-10-01 report](report/2026-10-01-vehicle-orphaned-chunk-river-warp-tis.md): 175 tiles;
@@ -4254,6 +4258,10 @@ matching redirect from `PatchConfig.client()` and delete the helper and its test
 ### 2026-11-10 — 42.22.2 re-validation
 
 W62: the first `contains` in `BaseVehicle.update` is still at offset 57; the other three moved from 206/1869/1920 to 206/1914/1965 because of the §2br additions, with the same hit count. W63: `VehiclePacket` is unchanged and `setPosition` is still at 75. Both kept as is.
+
+### 2026-12-15 — 42.23.0 re-validation (retired)
+
+**Fixed upstream, retired** (PR #4). W62: in 42.23.0 `IsoChunk.removeFromWorld` clears `vehicle.chunk` and `current` after removing each vehicle, and on a client `BaseVehicle.update` also clears `chunk` when its `refs` are empty; it then calls `removeFromWorld` and returns only when `chunk == null` **and** `!isLocalPlayerInVehicle()` (which checks every local player, split screen included). A car with a local passenger keeps updating and is attached to the new chunk once it loads. W63: `VehiclePacket.doRemove` now starts the `square == null` branch by excluding `Local` / `LocalCollide` authorization and returns false, so the driver of a locally simulated car is no longer moved back to the server's old position; both callers (`VehicleFullUpdatePacket`, `VehicleUpdatePacket`) handle false safely. `VehicleOrphanGuard`, both client patches and `VehicleOrphanGuardBehaviorTest` are removed. W61 ([2by](#2by)) stays: `resetForStore` and the clamp condition still only look at `refs.isEmpty()`. To restore: `git checkout b34dd13 -- patcher/game-client/zombie/mdc/VehicleOrphanGuard.java patcher/tests-client/zombie/mdc/VehicleOrphanGuardBehaviorTest.java`, then add back `PatchConfig.client*()` and `build-client.ps1`.
 
 <a id="2ca"></a>
 ## 2ca. A vehicle pushed under the floor (W64 server, default on; W65 client, default on, client package 0.2.7 and later)
@@ -5785,7 +5793,7 @@ write entry points still set `PolygonalMap2::instance+0x80` and that `findPath` 
 ---
 
 <a id="2cq"></a>
-## 2cq. Light settings sync check (W82, server, default on)
+## 2cq. Light settings sync check (W82, server; fixed upstream in 42.23.0, retired)
 
 Hardens server-side validation of `SyncCustomLightSettings`: the server ignores client light-setting fields it should not change and only accepts removing the bulb and turning the light off, and only when a player on the sending connection is within 50 tiles of the light. The details of the gap are not described in public documents.
 
@@ -5818,6 +5826,10 @@ Console (one line per refused packet, at most 20 lines per 10 seconds; fields eq
 **42.22.2 re-validation (2026-11-10)**: `SyncCustomLightSettingsPacket` is method-identical to 42.21; the surgery and hit count (12) are unchanged, kept. The legitimate source changed: the third parameter of `CombatManager.shootPlacedItems` is now `isLocalShooter` (set by `IsoBulletTracerEffects` from the shooter's `isLocal()`), so only the shooter's own client sets the bulb to null and sends this packet, and bystanders replaying the tracer no longer send it. The bystander cases above (the late bulb-shot packet, the far bystander being refused) no longer occur in 42.22; the related log rules simply stop firing and the code is unchanged. SmokeCheck's legitimate-source census uses the new signature `shootPlacedItems(IsoGridSquare,Vector3,Z)Z`. `LightSettingsGuardTest` on/off/vanilla is green.
 
 ---
+
+### 2026-12-15 — 42.23.0 re-validation (retired)
+
+**Fixed upstream, retired** (PR #4). In 42.23.0 `SyncCustomLightSettingsPacket.parse` only reads the fields and no longer calls any `IsoLightSwitch` setter. `processServer` handles a single request, removing the bulb of a non-room light: it measures the distance from the sending connection's players to the light, hands the request to anti-cheat without applying it when that is outside vanilla's relevant range, and otherwise removes the bulb on the server and forwards the server's own object. Every other client field is ignored, which is stricter than W82 (W82 also allowed switching the light off); the distance limit is vanilla's own relevant range and we do not tighten it further. `MdcLightSettingsGuard`, `LightSettingsGuardTest` and the W82 SmokeCheck assertions are removed. To restore: `git checkout b34dd13 -- patcher/game/zombie/network/packets/MdcLightSettingsGuard.java patcher/tests/light-settings-guard`, then add back PatchConfig / SmokeCheck / build.ps1.
 
 <a id="2cr"></a>
 ## 2cr. Player LOS window filter (W83, server, default observe)
@@ -6148,7 +6160,7 @@ Fields: `vehicles` is the size of `IsoCell.getVehicles()` at the beat; `frames`,
 **2026-11-10 42.22.2 re-validation**: kept, with one more idle condition. The surroundings of the `bucket.add` redirect (`getUpdateSchedulerSimulationLevelForObject` → `simulationLevels[getUpdateOrderIndex()]` → `aload_3` → call) are unchanged. Six vanilla method SHA locks turned red and each was rechecked: `startFrame` now resets every player's `Stats.numChasingZombies` in `IDToPlayerMap` and increments it for zombies targeting a player, unrelated to vehicles; `VehiclePhysicsPacket.processServer` still checks `hasAuthorization` first and only also drops packets older than `networkUpdateTime` or ≥1 s off server time; `hitCharacter` moved its speed into the equivalent `getImpactVelocity()` (`getLinearVelocity`, y zeroed, `min(length, 15)`; new SHA lock); `constraintChanged`'s `setPhysicsActive` now follows `CarController.shouldBeActive()` and sets `constraintChangedTime` (= not idle); `tryReconnectToTowedVehicle` only adds an early return when surrounding chunks are not loaded; `BaseVehicle.update` renews `constraintChangedTime` while physics is off (only makes vehicles less idle) and adds handling for **waiting to reattach a tow partner**: when `isWaitingToReattachTowingPartner()` (a tow ID but `constraintTowing == -1`), surrounding chunks are loaded and the partner is absent, `shouldAbandonReattachingTowingPartner()` adds `getRealworldSecondsSinceLastUpdate()` on every update and clears the tow IDs after 5 s. The old conditions only looked at the tow objects, so such a vehicle (the heartbeat's `orphanTow`) counted as idle and with on this timer would run N times slower. Idle now also requires `!isWaitingToReattachTowingPartner()`, the state fingerprint gains a `reattach` bit, and both methods get SHA locks; such a vehicle updates every frame as in vanilla and returns to the normal check once it gives up. `IdleVehicleThrottleTest` adds this row to the truth table and moves the orphanTow vehicle to the active set; the jar vanilla control's "came from the jar" check now accepts any `.jar` suffix (since 42.22 the tests use the unsigned jar). All eight modes pass.
 
 <a id="2cy"></a>
-## 2cy. Vehicle sound relevance prefilter (W90, server, default observe)
+## 2cy. Vehicle sound relevance prefilter (W90, server; fixed upstream in 42.23.0, retired)
 
 **Cost**: `vehicleNetworkSound.server.Manager.update` (called every frame from `IngameState.UpdateStuff`) calls `getVehiclesRelevantToConnection` for every connection, and each call walks all of `IsoCell.getVehicles()` and calls `Connection.isRelevant` on every vehicle with `vehicleId != -1`: connections × vehicles, about 96,000 calls per frame for 46 connections and about 2,090 vehicles. The sound radius in `isRelevant` only depends on the vehicle: alarm (500), backup beeper (150), door alarm (50), engine not Idle (200), horn (500), siren (500); only a radius above 0 reaches the connection's `RelevantTo`. In this jar `isRelevant` does not call `isListenerInRange` itself; five of the sound conditions do (the alarm does not), and it returns true at once on the server. 2 of 60 dumps at the 11-01 evening peak were in `isRelevant`.
 
@@ -6180,6 +6192,10 @@ Fields: `rounds` is the number of `Manager.update` calls in these 5 minutes, `co
 **Retirement**: remove the patch when TIS stops scanning every vehicle per connection for sound relevance; if the SmokeCheck context or vanilla method SHA locks turn red, recheck the equivalence first instead of changing the assertion or SHA to make it green.
 
 **2026-11-10 42.22.2 re-validation**: kept. The redirected `VehicleNetworkSoundManager$Manager` methods are instruction-identical, and the SmokeCheck context and vanilla method SHA locks still pass. `MdcVehicleSoundPrefilterTest`'s jar vanilla control "came from the jar" check now accepts any `.jar` suffix (since 42.22 the tests use the unsigned jar); nothing else changed. All modes pass.
+
+### 2026-12-15 — 42.23.0 re-validation (retired)
+
+**Fixed upstream, retired** (PR #4). In 42.23.0 `vehicleNetworkSound.server.Manager` scans `IsoCell.getVehicles()` once per frame and keeps the vehicles that have an id and a sound radius above 0, with that radius, in `activeVehicles` (the radius covers the same sound sources as W90). `getVehiclesRelevantToConnection` only walks that list and uses the precomputed radius: it does what W90 did, without recomputing the radius per connection. `MdcVehicleSoundPrefilter`, `MdcVehicleSoundPrefilterTest` and the W90 SmokeCheck assertions are removed. W89 and W91 ([2cx](#2cx), [2cz](#2cz)) stay. To restore: `git checkout b34dd13 -- patcher/game/zombie/vehicleNetworkSound/server/MdcVehicleSoundPrefilter.java patcher/tests/vehicle-sound-prefilter`, then add back PatchConfig / SmokeCheck / build.ps1.
 
 <a id="2cz"></a>
 ## 2cz. Run `checkIsNearVehicle` only while sneaking (W91, server, default observe)
@@ -6268,15 +6284,17 @@ console (merged into W13's `[MinidoracatJavaPatch][AnimalRelevancy]` heartbeat, 
 **Retirement**: goes away with W13; if the SmokeCheck context or SHA locks turn red, recheck "connection constants do not change within a round" first instead of changing the assertion or SHA to make it green.
 
 <a id="2dc"></a>
-## 2dc. Skip `setBodyPartsLastState` on the server (W94, server, default observe)
+## 2dc. Skip `setBodyPartsLastState` for animals on the server (W94, server, default observe; animals only since 42.23.0)
+
+> **Narrowed for 42.23.0 (2026-12-15)**: 42.23 changed the early return at the start of `IsoGameCharacter$Bandages.update` from `GameServer.server` to `GameClient.client`, so the server now reads this state for **players**, and players are always copied as in vanilla. Animals still have no reader: the only caller of `Bandages.update`, `IsoGameCharacter.updateBandages()`, starts with `aload_0` → `instanceof IsoAnimal` → `ifeq` → `return`, and more than 95% of this patch's calls come from animals. "Why nothing reads it on the server" below is the 42.22.2 premise; the 42.23 premise and checks are in "42.23.0 re-validation" at the end of this section.
 
 **Cost**: the last step of `IsoPlayer.postupdateInternal` (players and animals both go through it; `IsoAnimal` does not override it) is `getBodyDamage().setBodyPartsLastState()`, which copies the bandaged, bitten, scratched, cut and dirty-bandage state of 17 `BodyPart`s into 17 `BodyPartLast`s. Characters × frames, about 13,000 times and 220,000 body parts per second, mostly cold memory for animals. 1 of 176 evening-peak dumps across three nights (about 6 ms/s, Wilson 1–31; 1 of 60 on 11-01 alone).
 
 **Why nothing reads it on the server**: `bodyPartsLastState` is only read through `getBodyPartsLastState`, whose only caller in the jar, `IsoGameCharacter$Bandages.update`, starts with `getstatic GameServer.server`→`ifeq`→`return`; the field is used only in `BodyDamage`'s constructor and these two methods; it is not saved (`save` does not write it) and not sent in any packet. The other writers (the constructor, `load`, and `BodyDamageSync.startSendingUpdates` on a separate `bdSent`) stay vanilla; only the postupdate copy is skipped. Clients still copy for their own character (for `Bandages.update`); the server's copy was never sent, so there is no desync. Lua: neither the Lua of the 233 Workshop items on our server nor that of 466 local items calls `getBodyPartsLastState` (grep on 2026-11-02; one local mod calls `setBodyPartsLastState` from Lua, which is a write that does not go through this call site and is unaffected).
 
-**Approach and surgery** (merged into the existing `IsoPlayer` ClassPatch of W83/W91, new helper `zombie/mdc/BodyLastStateGate`): the only `invokevirtual BodyDamage.setBodyPartsLastState()V` in `postupdateInternal()V`, at offset 121 (after `aload_0`→`getBodyDamage`, before `return`), is redirected with the same shape to `BodyLastStateGate.setBodyPartsLastState(BodyDamage)V`, `expectedHits` 1. On the server in on it returns at once; otherwise it calls vanilla. W83's "IsoPlayer's other methods are unchanged" adds `postupdateInternal` as an exception, covered by this patch's context lock and "after surgery only this call differs" check.
+**Approach and surgery** (merged into the existing `IsoPlayer` ClassPatch of W83/W91, new helper `zombie/mdc/BodyLastStateGate`): the only `invokevirtual BodyDamage.setBodyPartsLastState()V` in `postupdateInternal()V`, at offset 121 (after `aload_0`→`getBodyDamage`, before `return`), is redirected with the same shape to `BodyLastStateGate.setBodyPartsLastState(BodyDamage)V`, `expectedHits` 1. On the server in on it returns at once for animals; otherwise it calls vanilla. W83's "IsoPlayer's other methods are unchanged" adds `postupdateInternal` as an exception, covered by this patch's context lock and "after surgery only this call differs" check.
 
-**Modes and kill switch**: `-Dmdc.bodyLastStateSkip=2|observe` (code default, also for unset and unknown values), `1|on`, `0|off`; restart required. Observe calls vanilla, counts players and animals separately by `getParentChar()`, and times one call in 64; on skips on the server (clients stay vanilla); off is vanilla with no counting. There is no audit or disable (nothing on the server reads what is skipped; SmokeCheck guards the premises). Beat and logging (formatting, output) run inside a boundary that never throws, and exceptions only count anomalies (RuntimeException/LinkageError; Errors such as OOM/SOE still propagate and are never swallowed); the vanilla calls are outside any try.
+**Modes and kill switch**: `-Dmdc.bodyLastStateSkip=2|observe` (code default, also for unset and unknown values), `1|on`, `0|off`; restart required. Observe calls vanilla, counts players and animals separately by `getParentChar()`, and times one animal call in 64; on skips only animals on the server (players and clients stay vanilla); off is vanilla with no counting. There is no audit or disable (nothing on the server reads what is skipped; SmokeCheck guards the premises). Beat and logging (formatting, output) run inside a boundary that never throws, and exceptions only count anomalies (RuntimeException/LinkageError; Errors such as OOM/SOE still propagate and are never swallowed); the vanilla calls are outside any try.
 
 console (one line on first use, a beat every 5 minutes):
 
@@ -6284,17 +6302,23 @@ console (one line on first use, a beat every 5 minutes):
 [MinidoracatJavaPatch][BodyLastStateGate] beat mode=<observe|on> players=<n> animals=<n> skipped=<n> usAvg=<µs> samples=<n> anomalies=<n>
 ```
 
-`players`/`animals` are the postupdate counts of each kind over these 5 minutes (the player/animal split of postupdate), and `usAvg × (players+animals) / 300` is what on saves per second; `anomalies` counts failures of the beat and logging themselves and must be 0.
+`players`/`animals` are the postupdate counts of each kind over these 5 minutes (the player/animal split of postupdate), and `usAvg × animals / 300` is what on saves per second (since 42.23.0 `usAvg` only times animals and on only skips animals); `anomalies` counts failures of the beat and logging themselves and must be 0.
 
 **Gates and verification**:
-- SmokeCheck: vanilla premises: `postupdateInternal` has exactly one `setBodyPartsLastState` in the context above; `getBodyPartsLastState` is called only from `Bandages.update`, `setBodyPartsLastState` has exactly the 4 callers above, and the `bodyPartsLastState` field is used only in the constructor and the two accessors; `Bandages.update` starts with the server early return; vanilla method SHA locks on 4 methods (`BODY_LAST_STATE_LOCKED`, each with a negative control): `postupdateInternal`, `setBodyPartsLastState`, `getBodyPartsLastState` and `Bandages.update`. After surgery only the redirect differs; the helper checks `GameServer.server` first and none of its three vanilla calls (off/client, observe, timed sample) is inside a try.
-- `BodyLastStateGateTest` (`build.ps1` [9zzh/10], five JVMs: observe, on, off, `logthrow` and the jar original): the real `BodyDamage.setBodyPartsLastState` (3 body parts: bandaged, bitten + cut, scratched) through the helper: observe/off copy into lastState like vanilla, on does not copy on the server; on a client (`GameServer.server=false`) it always copies; 1 player and 127 animal calls are counted separately and observe takes 2 timed samples; beat line. A `logthrow` JVM (observe) points DebugLog at a stream that throws: when the first-use log (call 1024) and the beat (call 2048) fail, that call still copies as vanilla, nothing propagates, and anomalies are counted; at the beat on call 3072 the stream throws `OutOfMemoryError`, which propagates out of the helper. Jar original (negative control): vanilla copies.
+- SmokeCheck: vanilla premises: `postupdateInternal` has exactly one `setBodyPartsLastState` in the context above; `getBodyPartsLastState` is called only from `Bandages.update`, `setBodyPartsLastState` has exactly the 4 callers above, and the `bodyPartsLastState` field is used only in the constructor and the two accessors; `Bandages.update` starts with the server early return; vanilla method SHA locks on 4 methods (`BODY_LAST_STATE_LOCKED`, each with a negative control): `postupdateInternal`, `setBodyPartsLastState`, `getBodyPartsLastState` and `Bandages.update`. After surgery only the redirect differs; the helper checks `GameServer.server` first and none of its three vanilla calls (off/client, observe, timed sample) is inside a try. (These are the 42.22.2 checks; the 42.23.0 version is in "42.23.0 re-validation" at the end of this section.)
+- `BodyLastStateGateTest` (`build.ps1` [9zzh/10], five JVMs: observe, on, off, `logthrow` and the jar original): the real `BodyDamage.setBodyPartsLastState` (3 body parts: bandaged, bitten + cut, scratched) through the helper: observe/off copy into lastState like vanilla, on does not copy animals on the server and still copies players; on a client (`GameServer.server=false`) it always copies; 1 player and 127 animal calls are counted separately and observe takes 2 timed samples; beat line. A `logthrow` JVM (observe) points DebugLog at a stream that throws: when the first-use log (call 1024) and the beat (call 2048) fail, that call still copies as vanilla, nothing propagates, and anomalies are counted; at the beat on call 3072 the stream throws `OutOfMemoryError`, which propagates out of the helper. Jar original (negative control): vanilla copies.
 
 **Deployment**: the manifest adds `zombie/mdc/BodyLastStateGate.class` and replaces `IsoPlayer.class`.
 
-**Retirement**: remove the patch when TIS stops calling it on the server or a reader appears on the server; if the SmokeCheck census or SHA locks turn red, recheck first instead of changing the assertion or SHA to make it green.
+**Retirement**: remove the patch when TIS stops calling it for animals on the server or the animals' copy gets a reader on the server (for example `updateBandages` no longer excludes `IsoAnimal`); if the SmokeCheck census or SHA locks turn red, recheck first instead of changing the assertion or SHA to make it green.
 
 **42.22.2 re-validation (2026-11-10)**: `postupdateInternal` only loses the `Core.lastStand` hoursSurvived branch; the tail `getBodyDamage` → `setBodyPartsLastState` → `return` is unchanged (call site at offset 97, 121 in 42.21). `Bandages.update` still starts with the server early return; after it, only the client's `removeBandageModel` now returns a boolean and calls `syncClothing` on removal. The reader/writer census is unchanged. These two SHA locks are updated to the 42.22.2 values.
+
+### 2026-12-15 — 42.23.0 re-validation (narrowed to animals)
+
+In 42.23.0 (since RC2; the Stable build 27379912, jar `88987df1…`, differs from RC4 only in version strings) `Bandages.update` starts with `getstatic GameClient.client` → `ifeq` → `return`, so the server reads players' `getBodyPartsLastState` and "nothing reads it on the server" no longer holds for players. PR #4 (sum117) therefore retired the whole patch; we narrowed it to animals instead. `getBodyPartsLastState` is still called only by `Bandages.update` in the whole jar, `Bandages.update` is called only from `IsoGameCharacter.updateBandages()V`, which starts with `aload_0` → `instanceof IsoAnimal` → `ifeq` → `return`, and none of `IsoPlayer`, `IsoAnimal`, `IsoZombie` and `IsoSurvivor` overrides it; `IsoAnimal` still inherits `IsoPlayer.postupdateInternal` (call site shaped as in 42.22.2). On the server the helper first checks `getParentChar() instanceof IsoAnimal`; anything else is copied as in vanilla and counted in `players`.
+
+The W94 SmokeCheck now checks: the `postupdateInternal` context, the reader / writer / field census (same as 42.22.2), that `updateBandages` starts by excluding `IsoAnimal` and has no subclass override, and that `Bandages.update` starts with the `GameClient.client` early return. `BODY_LAST_STATE_LOCKED` locks 42.23.0 SHAs of 5 methods (`updateBandages` added). The helper has exactly 1 `instanceof IsoAnimal`, and its 4 vanilla calls (off/client, player, animal observe, timed sample) are outside any try. In `BodyLastStateGateTest`, on now copies players and skips animals. Player behaviour is unchanged, so bandage and wound models on 42.23 servers are not affected.
 
 <a id="2dd"></a>
 ## 2dd. Observe-only probes for animals and fluid containers (W95, server, default observe)
@@ -6607,7 +6631,7 @@ A `kept` line is not necessarily malicious: a packet sent while the client has n
 ---
 
 <a id="2dk"></a>
-## 2dk. Clothing sync check (W103, server, default observe)
+## 2dk. Clothing sync check (W103, server; fixed upstream in 42.23.0, retired)
 
 Hardens server-side validation of `SyncClothing`: every worn item the packet lists must be found in that player's inventory on the server. The details of the gap are not described in public documents.
 
@@ -6640,6 +6664,10 @@ Console (`unbacked` and `anomaly` together at most 20 lines per 10 s):
 **Deployment**: the manifest gains `zombie/network/packets/MdcWornItemGuard.class` and `zombie/network/packets/SyncClothingPacket.class` (188 → 190 classes: 85 patched classes, 250 patch sites, 105 helpers).
 
 **Retirement**: when TIS validates the items this packet lists on the server, or re-evaluate when the SmokeCheck upstream fingerprint or SHA lock turns red. While W115 ([2dw](#2dw)) stays, keep the `SyncClothingPacket` ClassPatch and the `parse` / `parseClothing` SHA locks for W115, removing only the `processServer` HeadCall when retiring W103.
+
+### 2026-12-15 — 42.23.0 re-validation (retired)
+
+**Fixed upstream, retired** (PR #4). In 42.23.0 `SyncClothingPacket.process` only creates a new item for a missing worn item on a client (`itemForAdd == null && GameClient.client`), so the server no longer makes up worn items that are not in the inventory; clearing old worn items keeps bandages and wounds (`WornItem.isBandageOrWound`); and `processServer` calls `set(player)` before forwarding, rebuilding the packet from the server's worn list. What W103 blocked, the server adopting worn items missing from the inventory, can no longer happen in vanilla. Other validation gaps in this packet that W103 never covered are tracked separately and not described in the public docs. The `parse` / `parseClothing` SHA locks of `SyncClothingPacket` move to W115 ([2dw](#2dw)). `MdcWornItemGuard`, `WornItemGuardTest` and the W103 SmokeCheck assertions are removed. To restore: `git checkout b34dd13 -- patcher/game/zombie/network/packets/MdcWornItemGuard.java patcher/tests/worn-item-guard`, then add back PatchConfig / SmokeCheck / build.ps1.
 
 <a id="2dl"></a>
 ## 2dl. Clothing variant type check (W104, server, default on)
@@ -6771,7 +6799,7 @@ A `deferred` line is written for the first 20 entries and every 1000th after tha
 ---
 
 <a id="2dp"></a>
-## 2dp. Door and hood models bound to stale parts after walking away from a running car (W108, client, default on; client package 0.3.8)
+## 2dp. Door and hood models bound to stale parts after walking away from a running car (W108, client; fixed upstream in 42.23.0, retired)
 
 **Symptom** (single player; TIS [#99519](https://theindiestone.com/forums/topic/99519-42202-vehicle-state-reloading-with-engine-on/)): leave a car with the engine running and walk away; when you come back the doors and hood are out of place and cannot be opened. Vanilla `BaseVehicle.shouldUpdateInMeta` is "alarm sounding, siren on or engine running", so the alarm and siren presumably cause the same; not tested.
 
@@ -6796,6 +6824,10 @@ A `deferred` line is written for the first 20 entries and every 1000th after tha
 **Retirement**: when TIS rebinds or rebuilds `models` on adoption; retire when the SmokeCheck reason to exist turns red.
 
 ---
+
+### 2026-12-15 — 42.23.0 re-validation (retired)
+
+**Fixed upstream, retired** (PR #4). In 42.23.0 `BaseVehicle.adoptParts`, after adopting the parts, rebinds every `ModelInfo.part` in `models` to the part with the same id on the new vehicle, which is what W108 did; its only caller in the jar is still `VirtualVehicle.removeFromMeta`. `VehicleModelRebind`, its client patch and `VehicleModelRebindBehaviorTest` are removed. To restore: `git checkout b34dd13 -- patcher/game-client/zombie/mdc/VehicleModelRebind.java patcher/tests-client/zombie/mdc/VehicleModelRebindBehaviorTest.java`, then add back `PatchConfig.client*()` and `build-client.ps1`.
 
 <a id="2dq"></a>
 ## 2dq. Growing up deletes only on a same-species ID match (W109, server, default on)

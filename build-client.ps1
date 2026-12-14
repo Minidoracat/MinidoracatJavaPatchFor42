@@ -445,14 +445,14 @@ $fixListEn = @"
 - Players, zombies and vehicles turn invisible (only the shadow and name tag remain).
 - Walking or driving into an area with player-built houses: an error in the
   bottom-right, the screen goes black and you are disconnected to the main menu
-  (a game bug since 42.21.0, still in 42.23.0-RC4; it happens when someone builds or tears
+  (a game bug since 42.21.0, still in 42.23.0; it happens when someone builds or tears
   something down nearby while that part of the map is loading).
 - Mod vehicles with many moving parts (KI5, rSemiTruck and similar) cost frame time
   even when parked: their doors, hoods and windows are re-animated every frame.
   Parked vehicles no longer recompute an unchanged pose (the picture stays the same).
 - Driving into a black area that has not loaded yet: the vehicle is suddenly thrown
   tens or hundreds of tiles away, into woods or water (a game bug since 42.21.0, still
-  in 42.23.0-RC4). It is now pulled back into the loaded area right next to it, as the game
+  in 42.23.0). It is now pulled back into the loaded area right next to it, as the game
   intends.
 - After a big fight the floor is covered in blood and the frame rate drops: each time a
   chunk is redrawn, the game scans the whole blood list of each of its 8 neighbours to
@@ -537,10 +537,10 @@ $modulesEn = @"
 $fixListZh = @"
 - 隊友、殭屍、車輛看不到，只剩影子和名牌。
 - 走進或開車進入有自建房的區域時，右下角跳錯、畫面一黑，被斷線送回主選單
-  （42.21.0 起的官方 bug，42.23.0-RC4 仍在：那一帶地圖載入途中剛好有人在附近蓋或拆東西時發生）。
+  （42.21.0 起的官方 bug，42.23.0 仍在：那一帶地圖載入途中剛好有人在附近蓋或拆東西時發生）。
 - KI5、rSemiTruck 這類門、引擎蓋、車窗會動的模組車，停著也每幀重算動畫，車多的地方會卡；
   停著沒變的車不再重算（畫面不變）。
-- 開車開進還沒載入的黑色區域時，車突然被丟到幾十到幾百格外（樹林、水裡）（42.21.0 起的官方 bug，42.23.0-RC4 仍在）；
+- 開車開進還沒載入的黑色區域時，車突然被丟到幾十到幾百格外（樹林、水裡）（42.21.0 起的官方 bug，42.23.0 仍在）；
   改成照遊戲原意拉回旁邊已載入的地方。
 - 大戰之後地上滿是血跡、畫面變卡：每重畫一個 chunk，遊戲就把 8 個鄰居的血跡清單整份掃一遍，
   只為了找出靠近交界的那幾筆；改成直接查靠那一邊的血跡（畫面不變）。

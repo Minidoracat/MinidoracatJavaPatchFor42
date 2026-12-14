@@ -8,7 +8,6 @@ import zombie.characters.IsoPlayer;
 import zombie.characters.IsoZombie;
 import zombie.core.network.ByteBufferWriter;
 import zombie.core.raknet.UdpConnection;
-import zombie.core.random.RandStandard;
 import zombie.network.GameClient;
 import zombie.network.PacketTypes;
 import zombie.network.packets.EquipPacket;
@@ -29,8 +28,6 @@ public final class HeldItemEquipGuardBehaviorTest {
 
     public static void main(String[] args) throws Exception {
         boolean on = !(args.length > 0 && args[0].equals("off"));
-        // 拒收分支的 warn 與 PacketType 的靜態初始化都會走到 ServerOptions→Rand.Next
-        RandStandard.INSTANCE.init();
         int failed = check("自驗：argv 與 -Dmdc.heldItemEquipGuard 相符", HeldItemEquipGuard.ENABLED == on);
         PacketTypes.PacketType equip = PacketTypes.PacketType.Equip;
         Capture conn = conn();
@@ -144,8 +141,8 @@ public final class HeldItemEquipGuardBehaviorTest {
         }
 
         @Override
-        public boolean isLimitExceeded(PacketTypes.PacketType type) {
-            return false;
+        public zombie.network.anticheats.Result validateRate(PacketTypes.PacketType type, long time) {
+            return zombie.network.anticheats.Result.ACCEPT;
         }
 
         @Override

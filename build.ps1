@@ -184,6 +184,7 @@ $helperEntries = @(
     'zombie/mdc/NearVehicleSneakGate.class',
     'zombie/mdc/AnimalLoopSoundGate.class',
     'zombie/mdc/AnimalLoopSoundGate$Timed.class',
+    'zombie/mdc/BodyLastStateGate.class',
     'zombie/characters/animals/MdcAnimalProbes.class',
     'zombie/characters/animals/MdcAnimalProbes$Fluids.class',
     'zombie/entity/MdcFluidDrySkip.class',
@@ -992,7 +993,18 @@ Assert-Ok "AnimalRelevancyHoistTest（on，用快取）"
 java -Xverify:all "-Dmdc.animalRelevancyHoist=off" -cp $arhCp zombie.mdc.AnimalRelevancyHoistTest off
 Assert-Ok "AnimalRelevancyHoistTest（off，kill switch：每對重算）"
 
-# W94（BodyLastStateGateTest）已於 42.23.0-RC2 退役（Bandages.update 改為在伺服器執行，前提不再成立）
+Write-Host "[9zzh/10] 伺服器跳過動物的 setBodyPartsLastState（W94，42.23 縮成只跳動物）：真 BodyDamage.setBodyPartsLastState（3 個部位），observe／off 照原版抄、on 在伺服器只有動物不抄、玩家與客戶端照抄，玩家／動物分開計數、observe 每 64 次量一次，心跳；日誌鏈拋例外（首次生效、心跳）那次照原版抄寫、拋 OutOfMemoryError 時照常外拋；原版負對照（jar：原版會抄）..."
+$blsCp = "$R\work\out;$R\dist\java;$TJ"
+java -Xverify:all -cp $blsCp zombie.mdc.BodyLastStateGateTest observe
+Assert-Ok "BodyLastStateGateTest（observe，出貨組態）"
+java -Xverify:all "-Dmdc.bodyLastStateSkip=on" -cp $blsCp zombie.mdc.BodyLastStateGateTest on
+Assert-Ok "BodyLastStateGateTest（on，伺服器只跳過動物）"
+java -Xverify:all "-Dmdc.bodyLastStateSkip=off" -cp $blsCp zombie.mdc.BodyLastStateGateTest off
+Assert-Ok "BodyLastStateGateTest（off，kill switch）"
+java -Xverify:all -cp $blsCp zombie.mdc.BodyLastStateGateTest logthrow
+Assert-Ok "BodyLastStateGateTest（logthrow observe，日誌拋例外照原版抄寫）"
+java -Xverify:all -cp "$R\work\out;$TJ" zombie.mdc.BodyLastStateGateTest vanilla
+Assert-Ok "BodyLastStateGateTest（vanilla，jar 原版負對照）"
 
 Write-Host "[9zzi/10] 動物與液體容器純觀測（W95）：a0 照原版呼叫 updateVirtualAnimals、loadedCells 掃描（cell／chunk／idle／moving／足跡）；F1 回原版同一個陣列、抽樣數 rainCatcher > 0 與其中汽油容器、降水幀數；sim 只在主執行緒每 16 幀數一幀（沒人收得到而且閒置的比例、懷孕壓力 > 80），sim 例外不計入 animals 並記例外類別訊息；日誌鏈拋例外（首次生效、心跳、anomaly）時 a0／F1 照原版完成、拋 OutOfMemoryError 時照常外拋；off 原樣轉呼叫不計數..."
 $apCp = "$R\work\out;$R\dist\java;$TJ"

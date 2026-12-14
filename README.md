@@ -2,7 +2,7 @@
 
 **English** | [繁體中文](README.zh-TW.md)
 
-Unofficial bytecode patches for **Project Zomboid Build 42** (currently **42.23.0-RC4** `pre-release`). They fix vanilla bugs and hot spots we found while running a busy multiplayer server. There are two parts:
+Unofficial bytecode patches for **Project Zomboid Build 42** (currently **42.23.0**). They fix vanilla bugs and hot spots we found while running a busy multiplayer server. There are two parts:
 
 - **Client patch package** for players (Windows, macOS and Linux): fixes invisible players and zombies, several disconnects and vehicle teleports. [What it fixes](#client-patches-what-they-fix) · [Install](#client-patches-install)
 - **Server patches** for dedicated server owners: keep the main loop from freezing, stop chunks, animals and vehicles from being lost, and cut main-thread time and bandwidth. [What they fix](#server-patches-what-they-fix) · [Build and deploy](#server-build-and-deploy)
@@ -11,7 +11,7 @@ Both load as a Java agent; the official `projectzomboid.jar` is not modified. Af
 
 > **For The Indie Stone developers**
 >
-> Everything here was diagnosed on a production server with thread dumps, JFR, heartbeat counters and packet captures, and every fix was checked instruction by instruction against the shipped `projectzomboid.jar`. Several of these issues were fixed in 42.20.2–42.23.0-RC2 (see [Fixed upstream](docs/catalog.en.md#fixed-upstream)); thank you. The **TIS** column of the [patch catalog](docs/catalog.en.md) shows which ones we have reported on the forum and which are still waiting. We are happy to share logs, packet statistics or test builds for any item: open an issue here or contact **Minidoracat** on the forum.
+> Everything here was diagnosed on a production server with thread dumps, JFR, heartbeat counters and packet captures, and every fix was checked instruction by instruction against the shipped `projectzomboid.jar`. Several of these issues were fixed in 42.20.2–42.23.0 (see [Fixed upstream](docs/catalog.en.md#fixed-upstream)); thank you. The **TIS** column of the [patch catalog](docs/catalog.en.md) shows which ones we have reported on the forum and which are still waiting. We are happy to share logs, packet statistics or test builds for any item: open an issue here or contact **Minidoracat** on the forum.
 
 ## Client patches: what they fix
 
@@ -19,7 +19,7 @@ Both load as a Java agent; the official `projectzomboid.jar` is not modified. Af
 
 - **Invisible players, zombies and vehicles.** After playing for a while, only a shadow and a name tag show until the game is restarted. The package fixes the texture buffer leaks behind it; the standard variant also raises the texture limit. ([2j](docs/patches.en.md#2j))
 - **Disconnects near player-built buildings.** Two different bugs disconnect you to the main menu when chunks load while someone builds or demolishes nearby. ([W57](docs/patches.en.md#2bu), [W68](docs/patches.en.md#2cd))
-- **Vehicle teleports.** Driving into an area that has not loaded yet can throw the car tens or hundreds of tiles away into a stale chunk. ([W61](docs/patches.en.md#2by); W62–W63 were fixed upstream in 42.23.0-RC2)
+- **Vehicle teleports.** Driving into an area that has not loaded yet can throw the car tens or hundreds of tiles away into a stale chunk. ([W61](docs/patches.en.md#2by); W62–W63 were fixed upstream in 42.23.0)
 - **Vehicle under the floor.** A collision can push the car under the floor, and the screen goes black. ([W65](docs/patches.en.md#2ca))
 - **Frame rate.** Modded vehicles with moving parts (KI5 and others) are re-animated every frame even when parked; floor blood after a horde is scanned splat by splat; and on a server with many map markers shared with factions or safehouses, an open map searches every faction and safehouse on the server for every marker on every frame. ([W54](docs/patches.en.md#2br), [W55](docs/patches.en.md#2bs), [W84](docs/patches.en.md#2cs), [W117](docs/patches.en.md#2dy))
 - **Error flood from an item without a model**, on the ground or in the hand. ([W100](docs/patches.en.md#2dh), [W101](docs/patches.en.md#2di))

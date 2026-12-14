@@ -10196,7 +10196,16 @@ public final class SmokeCheck {
             {"zombie/characters/IsoGameCharacter", "getVehicle", "()Lzombie/vehicles/BaseVehicle;", "57811147b9f5538d8340ee925d432682bf6af61dd1e7094f874075e26c820079"},
     };
 
-    // W94（BODY_LAST_STATE_LOCKED）已於 42.23.0-RC2 退役（IsoGameCharacter$Bandages.update 改在伺服器端執行並讀取 getBodyPartsLastState）
+    /** W94 的原版前提：呼叫點所在方法、寫入、唯一讀者（42.23 起伺服器會讀）與唯一呼叫者（排除 IsoAnimal）。42.23.0 重驗（2026-12-14）。 */
+    static final String[][] BODY_LAST_STATE_LOCKED = {
+            // 前三個與 42.22.2 相同；Bandages.update 開頭改成 GameClient.client，updateBandages 開頭排除 IsoAnimal。
+            {"zombie/characters/IsoPlayer", "postupdateInternal", "()V", "96bd4f6465bca9538efd24ce676a7109da2210e1057e4899ce5a9fc0fb3fdb29"},
+            {"zombie/characters/BodyDamage/BodyDamage", "setBodyPartsLastState", "()V", "83020399854cb89d462b901e3483ad6186e50c6c47b2032ec1983e4948933278"},
+            {"zombie/characters/BodyDamage/BodyDamage", "getBodyPartsLastState",
+                    "(Lzombie/characters/BodyDamage/BodyPartType;)Lzombie/characters/BodyDamage/BodyPartLast;", "b9c37d1a8cafc32228660eefc68298ed0c62ca560bef3a708f0d292ae405381d"},
+            {"zombie/characters/IsoGameCharacter$Bandages", "update", "(Lzombie/characters/IsoGameCharacter;)V", "2d73ca344b6afd54040031349351f88aeb7a945efbfe777528d2126658443d8b"},
+            {"zombie/characters/IsoGameCharacter", "updateBandages", "()V", "90066072ebb91a338881547faf7e1990db7e302074bd2fe49bbb53086cdd6090"},
+    };
 
     /** W95 探針判讀依據：idle＝沒有遷徙定義就 return；迴圈只對 rainCatcher > 0 做事；sim 用原版送出半徑；汽油集雨與降水幀用的原版讀取器。 */
     static final String[][] ANIMAL_PROBES_LOCKED = {
@@ -10360,7 +10369,75 @@ public final class SmokeCheck {
                         && countExactCalls(hMatch, Opcodes.INVOKESTATIC, relGate, "anyPlayerInVehicle", "(L" + udp + ";)Z") == 1);
         failed += shaLocks(jar, "W93", RELEVANCY_HOIST_LOCKED);
 
-        // ---- W94 已於 42.23.0-RC2 退役（Bandages.update 改在伺服器端執行並讀取 getBodyPartsLastState） ----
+        // ---- W94 ----
+        String player = "zombie/characters/IsoPlayer";
+        String bd = "zombie/characters/BodyDamage/BodyDamage";
+        String bdDesc = "()L" + bd + ";";
+        String chr = "zombie/characters/IsoGameCharacter";
+        MethodNode vPost = methodFromJar(jar, player, "postupdateInternal", "()V");
+        AbstractInsnNode setLast = firstCall(vPost, Opcodes.INVOKEVIRTUAL, bd, "setBodyPartsLastState", "()V");
+        failed += check("W94 vanilla 前提：postupdateInternal 恰 1 個 setBodyPartsLastState（aload_0→getBodyDamage→呼叫→return）",
+                countExactCalls(vPost, Opcodes.INVOKEVIRTUAL, bd, "setBodyPartsLastState", "()V") == 1 && setLast != null
+                        && isCall(prevReal(setLast), Opcodes.INVOKEVIRTUAL, player, "getBodyDamage", bdDesc)
+                        && isVar(prevReal(prevReal(setLast)), Opcodes.ALOAD, 0) && nextReal(setLast).getOpcode() == Opcodes.RETURN);
+        String bandages = chr + "$Bandages";
+        String bandUpdate = "(L" + chr + ";)V";
+        String lastDesc = "(Lzombie/characters/BodyDamage/BodyPartType;)Lzombie/characters/BodyDamage/BodyPartLast;";
+        List<String> readers = jarWideCallers(jar, Opcodes.INVOKEVIRTUAL, bd, "getBodyPartsLastState", lastDesc);
+        List<String> writers = jarWideCallers(jar, Opcodes.INVOKEVIRTUAL, bd, "setBodyPartsLastState", "()V");
+        List<String> bandCallers = jarWideCallers(jar, Opcodes.INVOKEVIRTUAL, bandages, "update", bandUpdate);
+        List<String> updBandCallers = jarWideCallers(jar, Opcodes.INVOKEVIRTUAL, chr, "updateBandages", "()V");
+        Set<String> fieldUsers = new java.util.TreeSet<>();
+        for (MethodNode m : classNodeFromJar(jar, bd).methods) {
+            if (countExactFields(m, Opcodes.GETFIELD, bd, "bodyPartsLastState", "Ljava/util/ArrayList;") > 0
+                    || countExactFields(m, Opcodes.PUTFIELD, bd, "bodyPartsLastState", "Ljava/util/ArrayList;") > 0) {
+                fieldUsers.add(m.name);
+            }
+        }
+        // 只跳過動物的等價：讀者只有 Bandages.update，Bandages.update 只經 IsoGameCharacter.updateBandages 呼叫，updateBandages 開頭排除 IsoAnimal。
+        // 寫入者有 4 個（建構子、load、postupdateInternal、BodyDamageSync.startSendingUpdates 對另一份 bdSent）；清冊釘住，多一個新的就重新核對。
+        failed += check("W94 vanilla 前提：getBodyPartsLastState 全 jar 只有 Bandages.update 呼叫（實際 " + readers + "）；Bandages.update 只有 "
+                        + "IsoGameCharacter.updateBandages 呼叫（實際 " + bandCallers + "）；setBodyPartsLastState 的呼叫者恰為 "
+                        + "BodyDamage.<init>／load、IsoPlayer.postupdateInternal、BodyDamageSync.startSendingUpdates（實際 " + writers + "）；"
+                        + "bodyPartsLastState 欄位只在建構子與這兩個方法（實際 " + fieldUsers + "）",
+                readers.size() >= 1 && readers.stream().allMatch(r -> r.equals(bandages + ".update" + bandUpdate))
+                        && bandCallers.equals(List.of(chr + ".updateBandages()V"))
+                        && writers.equals(List.of(bd + ".<init>(L" + chr + ";)V", bd + ".load(Ljava/nio/ByteBuffer;I)V",
+                                player + ".postupdateInternal()V", "zombie/network/BodyDamageSync.startSendingUpdates(SS)V"))
+                        && fieldUsers.equals(Set.of("<init>", "getBodyPartsLastState", "setBodyPartsLastState")));
+        MethodNode vUpdBand = methodFromJar(jar, chr, "updateBandages", "()V");
+        AbstractInsnNode[] updHead = firstReal(vUpdBand, 4);
+        boolean overridden = false;
+        for (String sub : new String[]{player, "zombie/characters/animals/IsoAnimal", "zombie/characters/IsoZombie", "zombie/characters/IsoSurvivor"}) {
+            overridden |= declaredMethod(classNodeFromJar(jar, sub), "updateBandages", "()V") != null;
+        }
+        failed += check("W94 vanilla 前提：IsoGameCharacter.updateBandages 開頭 aload_0→instanceof IsoAnimal→ifeq→return（動物這份沒有讀者），"
+                        + "IsoPlayer／IsoAnimal／IsoZombie／IsoSurvivor 都沒有覆寫（呼叫點 " + updBandCallers + "）",
+                isVar(updHead[0], Opcodes.ALOAD, 0)
+                        && updHead[1] instanceof TypeInsnNode ti && ti.getOpcode() == Opcodes.INSTANCEOF
+                        && ti.desc.equals("zombie/characters/animals/IsoAnimal")
+                        && updHead[2] != null && updHead[2].getOpcode() == Opcodes.IFEQ
+                        && updHead[3] != null && updHead[3].getOpcode() == Opcodes.RETURN && !overridden);
+        MethodNode vBand = methodFromJar(jar, bandages, "update", bandUpdate);
+        AbstractInsnNode[] bandHead = firstReal(vBand, 3);
+        failed += check("W94 vanilla 前提：Bandages.update 開頭 getstatic GameClient.client→ifeq→return（42.23 起伺服器會讀玩家這份，所以玩家不能跳）",
+                isField(bandHead[0], Opcodes.GETSTATIC, "zombie/network/GameClient", "client", "Z")
+                        && bandHead[1] != null && bandHead[1].getOpcode() == Opcodes.IFEQ
+                        && bandHead[2] != null && bandHead[2].getOpcode() == Opcodes.RETURN);
+        String lastGate = "zombie/mdc/BodyLastStateGate";
+        String postExpected = methodText(vPost).replace("INVOKEVIRTUAL " + bd + ".setBodyPartsLastState ()V",
+                "INVOKESTATIC " + lastGate + ".setBodyPartsLastState (L" + bd + ";)V");
+        failed += check("W94 手術後：postupdateInternal 唯一的 setBodyPartsLastState 同形改道 BodyLastStateGate，其餘指令與 frames 不變",
+                !postExpected.equals(methodText(vPost)) && postExpected.equals(methodText(method(distJava, player, "postupdateInternal", "()V"))));
+        MethodNode hLast = method(distJava, lastGate, "setBodyPartsLastState", "(L" + bd + ";)V");
+        long animalChecks = countInsns(hLast, in -> in instanceof TypeInsnNode t && t.getOpcode() == Opcodes.INSTANCEOF
+                && t.desc.equals("zombie/characters/animals/IsoAnimal"));
+        failed += check("W94 helper 契約：先判斷 GameServer.server；恰 1 個 instanceof IsoAnimal；原版 setBodyPartsLastState 4 處"
+                        + "（off／客戶端、玩家、動物 observe、抽樣量時間），都不在 try 內",
+                countExactFields(hLast, Opcodes.GETSTATIC, "zombie/network/GameServer", "server", "Z") == 1 && animalChecks == 1
+                        && countExactCalls(hLast, Opcodes.INVOKEVIRTUAL, bd, "setBodyPartsLastState", "()V") == 4
+                        && callsInTry(hLast, Opcodes.INVOKEVIRTUAL, bd, "setBodyPartsLastState", "()V") == 0);
+        failed += shaLocks(jar, "W94", BODY_LAST_STATE_LOCKED);
 
         // ---- W95 ----
         String world = "zombie/iso/IsoWorld";
@@ -10431,11 +10508,11 @@ public final class SmokeCheck {
         // 四個 helper 的每個 DebugLog.log 都在 try 內，涵蓋它的 handler 型別恰為 {RuntimeException, LinkageError}；
         // 四個 helper 全部 try-catch 也只准這兩種（比照 W6／W10 把型別釘在 exception table 上）。
         StringBuilder logViolations = new StringBuilder();
-        for (String h : new String[]{loopGate, relGate, probes}) {
+        for (String h : new String[]{loopGate, relGate, lastGate, probes}) {
             logViolations.append(logHandlerViolations(classNode(distJava, h)));
         }
-        failed += check("W92／W93／W95 helper 契約：每個 DebugLog.log 都在 try 內、handler 恰為 RuntimeException＋LinkageError，"
-                        + "三個 helper 沒有 Throwable／Error／catch-all（Error 穿透）" + logViolations, logViolations.length() == 0);
+        failed += check("W92–W95 helper 契約：每個 DebugLog.log 都在 try 內、handler 恰為 RuntimeException＋LinkageError，"
+                        + "四個 helper 沒有 Throwable／Error／catch-all（Error 穿透）" + logViolations, logViolations.length() == 0);
         ClassNode widened = classNode(distJava, loopGate);
         ClassNode narrowed = classNode(distJava, loopGate);
         MethodNode wLog = widened.methods.stream().filter(m -> m.name.equals("log")).findFirst().orElseThrow();

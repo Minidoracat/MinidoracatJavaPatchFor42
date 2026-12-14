@@ -1,4 +1,4 @@
-# 優化項目與原理詳解（42.21.0）
+# 優化項目與原理詳解（42.23.0）
 
 > 本文檔是給維運者看的完整說明：每一項優化「為什麼做、動了什麼、為什麼安全、怎麼驗證」。bytecode 層的逐項原始證據（javap 反組譯摘錄）在 [specs/](specs/) JSON。
 
@@ -3189,7 +3189,7 @@ Patcher 新形態 `FieldGetRedirect`：把 `GETFIELD owner.name:desc` 換成 `IN
 **2026-11-10 42.22.2 對版**：`IsoChunk.removeFromWorld` 兩個 `IsoMovingObject.removeFromWorld` 改道在 offset 332、510（42.21 是 506），`AddWorldInventoryItem` 的 `GETFIELD x`／`y`（105、109）與 `copyFrom`（144）不變，差異只有 `getObjects` 回傳型別 `PZArrayList`→`List`；`AnimalCell.save` 的 apop 版號 249→251，`MdcAnimalCellSave` 只呼叫 `cell.save(out)`，不受影響（`MdcAnimalCellSaveTest` 的版號斷言跟著改）。`AnimalSpawnGuardTest` 改用 `ArrayList`，其餘照原樣重建。
 
 <a id="2ba"></a>
-## 2ba. 畜牧區離線補算快照（W38，server，預設 on）
+## 2ba. 畜牧區離線補算快照（W38，server；42.23.0 官方已修，退役）
 
 **現象**：玩家回報動物經常異常死亡。W32 觀測 9/25 00:06–9/26 12:2x（約 36 小時）補算後當場死亡約 133 隻；有明細的 42 隻中 27 隻（64%）在同一幀被同一 zone 的 `doMeta` 重複補算 2–4 次；全部明細 3,057 組（幀、動物、座標）裡 594 組被處理超過一次，離線時數出現 62→0→−61 這類「補進未來」序列。`AnimalMetaPredator=false`，不是離線掠食者。
 
@@ -3209,6 +3209,10 @@ swap 位置與真指令 +12、W32 兩個改道。`AnimalMetaSnapshotTest` 以原
 ### 2026-11-10 42.22.2 對版
 
 42.22.2 的 `DesignationZoneAnimal.animals` 改成 `HashSet`，`doMeta` 先取 `getAnimalsInZone()` 複本再走訪（offset 5），42.21 的重排與漏算原版已修，8 個 `GETFIELD animals` 也已無處可掛。但幼體迴圈變成「外層跑畜牧區動物數次、內層走訪整個複本、是幼體就 `updateStatsAway`」：一次 doMeta 每隻幼體被補 N 次（N＝畜牧區動物總數），與 42.21 的重複補算同類。本刀改寫為：頭部 `AnimalMetaSnapshot.begin` 清空本次已補集合、單一 RETURN 前 `end`，`AnimalAwayProbe.updateStatsAwayZone` 先問 `AnimalMetaSnapshot.first(animal)`，同一次 doMeta 已補過的直接跳過；拿掉 FieldGetSwap，`doMeta` 命中數 2＋1＋1、真指令 +4，心跳改為 `metas animals repeats`，kill switch 不變。SmokeCheck 改釘 42.22 迴圈形狀（`getAnimalsInZone` 複本、兩個 `updateStatsAway`）、begin／end 位置與 helper 先問 `first`；`AnimalMetaSnapshotTest` 改跑 dist 內真 `doMeta`（2 隻成年＋3 隻幼體）：off 每隻幼體補 5 次，on 每隻恰 1 次。
+
+### 2026-12-15 42.23.0 對版（退役）
+
+**官方已修，退役**（PR #4，sum117 移植時提出，我們在 RC4 與 Stable 的 jar 核對）。42.23.0 的 `DesignationZoneAnimal.doMeta(int)` 先 `check()`、取一次 `getAnimalsInZone()`（`new HashSet<>(animals)` 複本），單層迴圈先補成體、再補幼體，沒有 42.22.2 幼體迴圈外那層按畜牧區動物數重跑的計數迴圈：每隻動物一次補算最多一次，成體迴圈裡新生的幼體不在複本裡，不會被多補。`AnimalMetaSnapshot`、PatchConfig 的改道、SmokeCheck 的 W38 斷言與 `AnimalMetaSnapshotTest` 一併刪除。復活：從 42.22.2 最後一版 `b34dd13` 取回（`git checkout b34dd13 -- patcher/game/zombie/mdc/AnimalMetaSnapshot.java patcher/tests/animal-meta`，再回填 PatchConfig／SmokeCheck／build.ps1 對應段）。
 
 <a id="2bb"></a>
 ## 2bb. 動物死亡帳本（W39，server，純觀測）
@@ -4064,7 +4068,7 @@ helper `zombie.mdc.VehicleRelevancyGate` 兩個入口共用同一個判定，結
 `BaseVehicle.update` 新增兩段（見 §2br），只讓掛點位移：`setWorldTransform` 從 javap offset 1776 移到 1821，記錄目前 chunk 的位置從 1818 移到 1863，掛點指令與命中數不變，原樣保留。
 
 <a id="2bz"></a>
-## 2bz. 車被留在已卸載 chunk 上的兩條路徑（W62、W63，client，預設 on；client 包 0.2.7）
+## 2bz. 車被留在已卸載 chunk 上的兩條路徑（W62、W63，client；42.23.0 官方已修，退役）
 
 **症狀**：開車時引擎聲突然消失、車自己慢下來，接著駕駛被拉回幾百格外的舊位置，有時落進河裡、畫面全黑（[2026-10-01 回報](report/2026-10-01-vehicle-orphaned-chunk-river-warp-tis.md)：175 格；2026-10-14 伺服器 cmd.txt：755、891 格，落點都在 1–3 分鐘前開過的地方附近）。玩家之間流傳的避開法是「引擎聲一停就沿原路倒車」。
 
@@ -4104,6 +4108,10 @@ helper `zombie.mdc.VehicleRelevancyGate` 兩個入口共用同一個判定，結
 ### 2026-11-10 42.22.2 對版
 
 W62：`BaseVehicle.update` 第一個 `contains` 仍在 offset 57，其餘三個從 206／1869／1920 移到 206／1914／1965（§2br 的兩段新增造成），命中數不變。W63：`VehiclePacket` 未變，`setPosition` 仍在 75。兩刀原樣保留。
+
+### 2026-12-15 42.23.0 對版（退役）
+
+**官方已修，退役**（PR #4）。W62：42.23.0 的 `IsoChunk.removeFromWorld` 移除每台車後清掉 `vehicle.chunk` 與 `current`；`BaseVehicle.update` 在客戶端遇到 `chunk.refs` 為空時也先清掉 `chunk`，之後只在 `chunk == null` **而且** `!isLocalPlayerInVehicle()`（掃全部本機玩家，含分割畫面）才 `removeFromWorld` 並返回，車上有本機乘客時照常更新，等新的 chunk 載入後掛回。W63：`VehiclePacket.doRemove` 在 `square == null` 的分支開頭先排除 `Local`／`LocalCollide` 授權並回 false，不再把本機模擬的駕駛移回伺服器的舊位置；兩個呼叫者（`VehicleFullUpdatePacket`、`VehicleUpdatePacket`）對 false 都安全。`VehicleOrphanGuard`、client 包的兩刀、`VehicleOrphanGuardBehaviorTest` 一併刪除。W61（[2by](#2by)）保留：`resetForStore` 與夾回條件仍只看 `refs.isEmpty()`。復活：`git checkout b34dd13 -- patcher/game-client/zombie/mdc/VehicleOrphanGuard.java patcher/tests-client/zombie/mdc/VehicleOrphanGuardBehaviorTest.java`，再回填 `PatchConfig.client*()` 與 `build-client.ps1`。
 
 <a id="2ca"></a>
 ## 2ca. 車被推到地板下（W64 server，預設 on；W65 client，預設 on，client 包 0.2.7 起）
@@ -4929,7 +4937,7 @@ v2 欄位（接在 `reload60` 之後，舊欄位的名稱、順序、格式都�
 ---
 
 <a id="2cq"></a>
-## 2cq. 燈具設定同步驗證（W82，server，預設 on）
+## 2cq. 燈具設定同步驗證（W82，server；42.23.0 官方已修，退役）
 
 強化伺服器端的 `SyncCustomLightSettings` 驗證：伺服器不採用客戶端不該改的燈具設定欄位，只接受打掉燈泡（燈泡改成沒有）與關燈，而且送封包的連線上要有玩家在燈的 50 格內。缺口細節不在公開文件描述。
 
@@ -4962,6 +4970,10 @@ console（每個被擋的封包一行，每 10 秒最多 20 行；值與伺服�
 **2026-11-10 42.22.2 對版**：`SyncCustomLightSettingsPacket` 逐方法與 42.21 相同，手術與命中（12）不變，保留。合法來源變了：`CombatManager.shootPlacedItems` 第三個參數改成 `isLocalShooter`（`IsoBulletTracerEffects` 以射擊者的 `isLocal()` 設定），只有開槍的人本機才把燈泡設成 null 並送這個封包，旁觀者重播曳光不再送；上面「看到這發子彈的其他客戶端」那幾種情況（晚到的打燈封包、遠方旁觀者被擋）在 42.22 不會再出現，相關的 log 規則只是不再觸發，程式不改。SmokeCheck 的合法來源清冊改成新簽名 `shootPlacedItems(IsoGridSquare,Vector3,Z)Z`。`LightSettingsGuardTest` on／off／vanilla 綠。
 
 ---
+
+### 2026-12-15 42.23.0 對版（退役）
+
+**官方已修，退役**（PR #4）。42.23.0 的 `SyncCustomLightSettingsPacket.parse` 只讀欄位、不再呼叫任何 `IsoLightSwitch` setter；`processServer` 只處理「拔掉非房間燈的燈泡」一種請求，量送封包連線上玩家到燈的距離，超出原版的相關範圍就交給反作弊、不套用，範圍內才由伺服器自己拔掉燈泡，轉發的是伺服器那份物件。客戶端送來的其他欄位一律不採用，比 W82 更嚴（W82 另放行關燈）；距離門檻用原版自己的相關範圍，不再另外收緊。`MdcLightSettingsGuard`、`LightSettingsGuardTest` 與 SmokeCheck 的 W82 斷言一併刪除。復活：`git checkout b34dd13 -- patcher/game/zombie/network/packets/MdcLightSettingsGuard.java patcher/tests/light-settings-guard`，再回填 PatchConfig／SmokeCheck／build.ps1。
 
 <a id="2cr"></a>
 ## 2cr. 玩家視線只走視窗內的物件（W83，server，預設 observe）
@@ -5290,7 +5302,7 @@ console（首次生效一行、每 5 分鐘一行 beat，停用後照印、停�
 **2026-11-10 42.22.2 對版**：保留，閒置條件加一項。改道點 `bucket.add` 的語境（`getUpdateSchedulerSimulationLevelForObject`→`simulationLevels[getUpdateOrderIndex()]`→`aload_3`→呼叫）不變。SmokeCheck 的原版本體 SHA 鎖紅了 6 個，逐一重核：`startFrame` 新增「`IDToPlayerMap` 每個玩家的 `Stats.numChasingZombies` 歸 0、殭屍目標是玩家就 +1」，與車無關；`VehiclePhysicsPacket.processServer` 的 `hasAuthorization` 仍在最前，只多丟比 `networkUpdateTime` 舊或與伺服器時間差 ≥1 秒的包；`hitCharacter` 把速度抽成等價的 `getImpactVelocity()`（`getLinearVelocity`、y 歸零、`min(length, 15)`，新加 SHA 鎖）；`constraintChanged` 的 `setPhysicsActive` 改看 `CarController.shouldBeActive()`，它設 `constraintChangedTime`＝不閒置；`tryReconnectToTowedVehicle` 只多一個「周圍 chunk 不足就早退」；`BaseVehicle.update` 的 `constraintChangedTime` 在物理沒開時續期（只會讓車更不閒置），以及新增**等著重新掛回拖車**的處理：`isWaitingToReattachTowingPartner()`（有拖車 ID 但 `constraintTowing == -1`）而周圍 chunk 都載入、對方不在時，`shouldAbandonReattachingTowingPartner()` 每次 update 累加 `getRealworldSecondsSinceLastUpdate()`，滿 5 秒清掉拖車 ID。原本的條件只看拖車物件，這種車（心跳的 `orphanTow`）算閒置，on 時這段計時會慢 N 倍；所以閒置條件加 `!isWaitingToReattachTowingPartner()`、state 指紋加 `reattach` 位元、兩個方法加 SHA 鎖，這種車照原版每幀跑，放棄後就回到一般判斷。`IdleVehicleThrottleTest` 真值表加這一項，orphanTow 那台車移到活動車；jar 原版負對照「來自 jar」的檢查改成看 `.jar` 結尾（42.22 起測試用拿掉簽章的 jar）。八個模式通過。
 
 <a id="2cy"></a>
-## 2cy. 車輛聲音網路相關性預篩（W90，server，預設 observe）
+## 2cy. 車輛聲音網路相關性預篩（W90，server；42.23.0 官方已修，退役）
 
 **成本**：`vehicleNetworkSound.server.Manager.update`（`IngameState.UpdateStuff` 每幀呼叫）對每條連線呼叫 `getVehiclesRelevantToConnection`，每次走完整個 `IsoCell.getVehicles()`，`vehicleId != -1` 的車都呼叫 `Connection.isRelevant`：連線數 × 車數，46 條連線 × 約 2,090 輛約每幀 9.6 萬次。`isRelevant` 的聲音半徑只看車本身：警報（500）、倒車蜂鳴（150）、車門警報（50）、引擎不是 Idle（200）、喇叭（500）、警笛（500）；半徑大於 0 才用連線的 `RelevantTo`。這版 jar 的 `isRelevant` 本身沒有呼叫 `isListenerInRange`，它在五個聲音條件裡（警報不呼叫），伺服器上開頭就回 true。11-01 晚峰 dump 有 2/60 停在 `isRelevant`。
 
@@ -5322,6 +5334,10 @@ console（首次生效一行、每 5 分鐘一行 beat，停用後照印、停�
 **退場**：官方讓聲音相關性不再逐連線掃全部車時撤刀；SmokeCheck 的語境或原版本體 SHA 鎖變紅時先重新核對等價，不改斷言或 SHA 讓它變綠。
 
 **2026-11-10 42.22.2 對版**：保留。`VehicleNetworkSoundManager$Manager` 改道的方法逐指令相同，SmokeCheck 的語境與原版本體 SHA 鎖照舊通過。`MdcVehicleSoundPrefilterTest` 的 jar 原版負對照「來自 jar」檢查改成看 `.jar` 結尾（42.22 起測試用拿掉簽章的 jar），其餘不變；全部模式通過。
+
+### 2026-12-15 42.23.0 對版（退役）
+
+**官方已修，退役**（PR #4）。42.23.0 的 `vehicleNetworkSound.server.Manager` 每幀先掃一次 `IsoCell.getVehicles()`，把有 id、聲音半徑大於 0 的車連同半徑放進 `activeVehicles`（半徑涵蓋的聲源與 W90 相同），`getVehiclesRelevantToConnection` 只走訪這份清單、用算好的半徑判斷：做的就是 W90 的事，而且每條連線不必再重算半徑。`MdcVehicleSoundPrefilter`、`MdcVehicleSoundPrefilterTest` 與 SmokeCheck 的 W90 斷言一併刪除。W89、W91（[2cx](#2cx)、[2cz](#2cz)）保留。復活：`git checkout b34dd13 -- patcher/game/zombie/vehicleNetworkSound/server/MdcVehicleSoundPrefilter.java patcher/tests/vehicle-sound-prefilter`，再回填 PatchConfig／SmokeCheck／build.ps1。
 
 <a id="2cz"></a>
 ## 2cz. `checkIsNearVehicle` 只在潛行時跑（W91，server，預設 observe）
@@ -5410,15 +5426,17 @@ console（併入 W13 的 `[MinidoracatJavaPatch][AnimalRelevancy]` 心跳，同�
 **退場**：W13 撤刀時一起撤；SmokeCheck 的語境或 SHA 鎖變紅時先重新核對「同一輪內連線常數不變」，不改斷言或 SHA 讓它變綠。
 
 <a id="2dc"></a>
-## 2dc. 伺服器跳過 `setBodyPartsLastState`（W94，server，預設 observe）
+## 2dc. 伺服器跳過動物的 `setBodyPartsLastState`（W94，server，預設 observe；42.23.0 起只跳動物）
+
+> **42.23.0 縮小範圍（2026-12-15）**：42.23 把 `IsoGameCharacter$Bandages.update` 開頭的早退從 `GameServer.server` 改成 `GameClient.client`，伺服器現在會讀**玩家**這份狀態，所以玩家一律照原版抄。動物仍沒有讀者：`Bandages.update` 唯一的呼叫者 `IsoGameCharacter.updateBandages()` 開頭 `aload_0`→`instanceof IsoAnimal`→`ifeq`→`return`，而本刀九成五以上的呼叫量來自動物。下文的「伺服器上為什麼沒有讀者」是 42.22.2 的前提；42.23 的前提與檢查見本節末「42.23.0 對版」。
 
 **成本**：`IsoPlayer.postupdateInternal`（玩家與動物都走這裡，`IsoAnimal` 沒有覆寫）最後一步 `getBodyDamage().setBodyPartsLastState()`，把 17 個 `BodyPart` 的包紮、咬傷、抓傷、割傷、髒繃帶狀態抄進 17 個 `BodyPartLast`。角色數 × 每幀，約每秒 1.3 萬次、22 萬個部位，動物的部位多是冷記憶體。三批晚峰 dump 1/176（約 6 ms/s，Wilson 1–31；11-01 單晚 1/60）。
 
 **伺服器上為什麼沒有讀者**：`bodyPartsLastState` 只經 `getBodyPartsLastState` 讀，全 jar 唯一的呼叫者 `IsoGameCharacter$Bandages.update` 開頭 `getstatic GameServer.server`→`ifeq`→`return`；欄位只在 `BodyDamage` 的建構子與這兩個方法；不存檔（`save` 沒寫）、不進封包。其他寫入點（建構子、`load`、`BodyDamageSync.startSendingUpdates` 對另一份 `bdSent`）照原版，這刀只跳過 postupdate 那一次。客戶端自己對自己的角色照原版抄（給 `Bandages.update` 用），伺服器這份本來就不送出去，沒有 desync。Lua 端：正式服 233 個 Workshop 項目與本機 466 個的 Lua 都沒有呼叫 `getBodyPartsLastState`（2026-11-02 grep；本機有 1 個 MOD 用 Lua 直接呼叫 `setBodyPartsLastState`，那是寫入、不經這個呼叫點，不受影響）。
 
-**做法與手術**（併在 W83／W91 既有的 `IsoPlayer` ClassPatch，新 helper `zombie/mdc/BodyLastStateGate`）：`postupdateInternal()V` offset 121 唯一的 `invokevirtual BodyDamage.setBodyPartsLastState()V`（前面 `aload_0`→`getBodyDamage`，後面 `return`）同形改道 `BodyLastStateGate.setBodyPartsLastState(BodyDamage)V`，`expectedHits` 1。伺服器 on 時直接回傳，其他情況照原版。W83 的「IsoPlayer 其餘方法不變」把 `postupdateInternal` 加進例外，由本刀的語境鎖與「手術後只差這個呼叫」鎖住。
+**做法與手術**（併在 W83／W91 既有的 `IsoPlayer` ClassPatch，新 helper `zombie/mdc/BodyLastStateGate`）：`postupdateInternal()V` offset 121 唯一的 `invokevirtual BodyDamage.setBodyPartsLastState()V`（前面 `aload_0`→`getBodyDamage`，後面 `return`）同形改道 `BodyLastStateGate.setBodyPartsLastState(BodyDamage)V`，`expectedHits` 1。伺服器 on 時動物直接回傳，其他情況照原版。W83 的「IsoPlayer 其餘方法不變」把 `postupdateInternal` 加進例外，由本刀的語境鎖與「手術後只差這個呼叫」鎖住。
 
-**模式與 kill switch**：`-Dmdc.bodyLastStateSkip=2|observe`（程式預設，未設與未知值都是）、`1|on`、`0|off`，需重啟。observe 照原版呼叫，依 `getParentChar()` 分玩家／動物計數，每 64 次量一次 µs；on 在伺服器跳過（客戶端照原版）；off 完全原版、不計數。沒有稽核與停用（跳過的東西在伺服器上沒有任何讀者，SmokeCheck 守前提）。心跳與記錄（格式化、輸出）包在不外拋的邊界內，例外只記 anomalies（RuntimeException／LinkageError；Error 如 OOM／SOE 照常外拋，不被吞）；原版呼叫不在 try 內。
+**模式與 kill switch**：`-Dmdc.bodyLastStateSkip=2|observe`（程式預設，未設與未知值都是）、`1|on`、`0|off`，需重啟。observe 照原版呼叫，依 `getParentChar()` 分玩家／動物計數，動物每 64 次量一次 µs；on 在伺服器只跳過動物（玩家與客戶端照原版）；off 完全原版、不計數。沒有稽核與停用（跳過的東西在伺服器上沒有任何讀者，SmokeCheck 守前提）。心跳與記錄（格式化、輸出）包在不外拋的邊界內，例外只記 anomalies（RuntimeException／LinkageError；Error 如 OOM／SOE 照常外拋，不被吞）；原版呼叫不在 try 內。
 
 console（首次生效一行、每 5 分鐘一行 beat）：
 
@@ -5426,17 +5444,23 @@ console（首次生效一行、每 5 分鐘一行 beat）：
 [MinidoracatJavaPatch][BodyLastStateGate] beat mode=<observe|on> players=<n> animals=<n> skipped=<n> usAvg=<µs> samples=<n> anomalies=<n>
 ```
 
-`players`／`animals` 是這 5 分鐘兩類的 postupdate 次數（也就是 postupdate 的玩家／動物拆分），`usAvg × (players+animals) / 300` 是 on 之後每秒省下的時間；`anomalies` 是心跳與記錄自己的失敗數，必須是 0。
+`players`／`animals` 是這 5 分鐘兩類的 postupdate 次數（也就是 postupdate 的玩家／動物拆分），`usAvg × animals / 300` 是 on 之後每秒省下的時間（42.23.0 起 `usAvg` 只量動物、on 只跳動物）；`anomalies` 是心跳與記錄自己的失敗數，必須是 0。
 
 **守門與驗證**：
-- SmokeCheck：原版前提——`postupdateInternal` 恰 1 個 `setBodyPartsLastState` 且語境如上；`getBodyPartsLastState` 全 jar 只有 `Bandages.update` 呼叫、`setBodyPartsLastState` 的呼叫者恰為上述 4 個、`bodyPartsLastState` 欄位只在建構子與兩個存取方法；`Bandages.update` 開頭是伺服器早退；4 個原版方法本體 SHA 鎖（`BODY_LAST_STATE_LOCKED`，各配負對照）：`postupdateInternal`、`setBodyPartsLastState`、`getBodyPartsLastState`、`Bandages.update`。手術後只差改道；helper 先看 `GameServer.server`，三個原版呼叫（off／客戶端、observe、抽樣）都不在 try 內。
-- `BodyLastStateGateTest`（`build.ps1` [9zzh/10]，observe、on、off、logthrow、jar 原版五個 JVM）：真 `BodyDamage.setBodyPartsLastState`（3 個部位：包紮、咬傷＋割傷、抓傷）經 helper 呼叫後：observe／off 與原版一樣抄進 lastState，on 在伺服器上不抄；客戶端（`GameServer.server=false`）一律照原版抄；玩家 1 次、動物 127 次分開計數，observe 抽樣 2 次；心跳。`logthrow` JVM（observe）：DebugLog 輸出導到會拋例外的串流，第 1024 次（首次生效）與第 2048 次（心跳）呼叫的記錄爆掉時，那一次照原版抄寫、例外不外拋、記下 anomalies；第 3072 次心跳時串流改拋 `OutOfMemoryError`，它從 helper 照常拋出。jar 原版負對照：原版會抄。
+- SmokeCheck：原版前提——`postupdateInternal` 恰 1 個 `setBodyPartsLastState` 且語境如上；`getBodyPartsLastState` 全 jar 只有 `Bandages.update` 呼叫、`setBodyPartsLastState` 的呼叫者恰為上述 4 個、`bodyPartsLastState` 欄位只在建構子與兩個存取方法；`Bandages.update` 開頭是伺服器早退；4 個原版方法本體 SHA 鎖（`BODY_LAST_STATE_LOCKED`，各配負對照）：`postupdateInternal`、`setBodyPartsLastState`、`getBodyPartsLastState`、`Bandages.update`。手術後只差改道；helper 先看 `GameServer.server`，三個原版呼叫（off／客戶端、observe、抽樣）都不在 try 內。（42.22.2 的檢查；42.23.0 改成的版本見本節末「42.23.0 對版」。）
+- `BodyLastStateGateTest`（`build.ps1` [9zzh/10]，observe、on、off、logthrow、jar 原版五個 JVM）：真 `BodyDamage.setBodyPartsLastState`（3 個部位：包紮、咬傷＋割傷、抓傷）經 helper 呼叫後：observe／off 與原版一樣抄進 lastState，on 在伺服器上動物不抄、玩家照抄；客戶端（`GameServer.server=false`）一律照原版抄；玩家 1 次、動物 127 次分開計數，observe 抽樣 2 次；心跳。`logthrow` JVM（observe）：DebugLog 輸出導到會拋例外的串流，第 1024 次（首次生效）與第 2048 次（心跳）呼叫的記錄爆掉時，那一次照原版抄寫、例外不外拋、記下 anomalies；第 3072 次心跳時串流改拋 `OutOfMemoryError`，它從 helper 照常拋出。jar 原版負對照：原版會抄。
 
 **部署**：manifest 新增 `zombie/mdc/BodyLastStateGate.class`，`IsoPlayer.class` 換新。
 
-**退場**：官方在伺服器上不再呼叫它，或伺服器上出現新的讀者時撤刀；SmokeCheck 的普查或 SHA 鎖變紅時先重新核對，不改斷言或 SHA 讓它變綠。
+**退場**：官方在伺服器上不再替動物呼叫它，或動物這份在伺服器上出現讀者（例如 `updateBandages` 不再排除 `IsoAnimal`）時撤刀；SmokeCheck 的普查或 SHA 鎖變紅時先重新核對，不改斷言或 SHA 讓它變綠。
 
 **2026-11-10 42.22.2 對版**：`postupdateInternal` 只拿掉 `Core.lastStand` 的 hoursSurvived 分支，結尾 `getBodyDamage`→`setBodyPartsLastState`→`return` 不變（呼叫點 offset 97，42.21 是 121）；`Bandages.update` 開頭仍是伺服器早退，之後只有客戶端的 `removeBandageModel` 改回傳 boolean、移除時 `syncClothing`；讀者／寫入者清冊不變。這兩個 SHA 鎖更新為 42.22.2 的值。
+
+### 2026-12-15 42.23.0 對版（縮成只跳動物）
+
+42.23.0（RC2 起；Stable build 27379912、jar `88987df1…` 與 RC4 的差異只有版本字串）`Bandages.update` 開頭改成 `getstatic GameClient.client`→`ifeq`→`return`，伺服器會讀玩家的 `getBodyPartsLastState`，原本「伺服器上沒有讀者」對玩家不成立。PR #4（sum117）因此整刀退役；我們改成只跳動物：`getBodyPartsLastState` 全 jar 仍只有 `Bandages.update` 呼叫，`Bandages.update` 只經 `IsoGameCharacter.updateBandages()V` 呼叫，它開頭 `aload_0`→`instanceof IsoAnimal`→`ifeq`→`return`，`IsoPlayer`／`IsoAnimal`／`IsoZombie`／`IsoSurvivor` 都沒有覆寫；`IsoAnimal` 仍繼承 `IsoPlayer.postupdateInternal`（呼叫點與 42.22.2 同形）。helper 在伺服器上先看 `getParentChar() instanceof IsoAnimal`，不是動物就照原版抄並計入 `players`。
+
+SmokeCheck 的 W94 改成：`postupdateInternal` 語境、讀者／寫入者／欄位清冊（同 42.22.2）、`updateBandages` 開頭排除 `IsoAnimal` 且沒有子類覆寫、`Bandages.update` 開頭是 `GameClient.client` 早退；`BODY_LAST_STATE_LOCKED` 改鎖 5 個方法（加 `updateBandages`）的 42.23.0 SHA；helper 恰 1 個 `instanceof IsoAnimal`、4 處原版呼叫（off／客戶端、玩家、動物 observe、抽樣）都不在 try 內。`BodyLastStateGateTest` 的 on 改成玩家照抄、動物不抄。這刀沒有改變玩家的行為，所以不影響 42.23 伺服器上的繃帶與傷口模型。
 
 <a id="2dd"></a>
 ## 2dd. 動物與液體容器純觀測（W95，server，預設 observe）
@@ -5749,7 +5773,7 @@ console（`kept`、`dropped` 合計每 10 秒最多 20 行）：
 ---
 
 <a id="2dk"></a>
-## 2dk. 穿戴同步驗證（W103，server，預設 observe）
+## 2dk. 穿戴同步驗證（W103，server；42.23.0 官方已修，退役）
 
 強化伺服器端的 `SyncClothing` 驗證：封包列的穿戴物要在伺服器那位玩家的背包裡找得到。缺口細節不在公開文件描述。
 
@@ -5782,6 +5806,10 @@ console（`unbacked`、`anomaly` 合計每 10 秒最多 20 行）：
 **部署**：manifest 新增 `zombie/network/packets/MdcWornItemGuard.class` 與 `zombie/network/packets/SyncClothingPacket.class`（188 → 190 個 class：85 個 patched class、250 個命中點、105 個 helper）。
 
 **退場**：官方在伺服器端驗證這個封包列的物品，或 SmokeCheck 的上游指紋／SHA 鎖轉紅時重估。W115（[2dw](#2dw)）還在時，`SyncClothingPacket` 的 ClassPatch 與 `parse`／`parseClothing` 的 SHA 鎖要留給 W115，撤 W103 時只刪 `processServer` 的 HeadCall，不刪整個 ClassPatch。
+
+### 2026-12-15 42.23.0 對版（退役）
+
+**官方已修，退役**（PR #4）。42.23.0 的 `SyncClothingPacket.process` 只有客戶端才在找不到物品時建新物品（`itemForAdd == null && GameClient.client`），伺服器不再憑空建出不在背包裡的穿戴物；清舊穿戴時保留繃帶與傷口（`WornItem.isBandageOrWound`）；`processServer` 轉發前先 `set(player)`，用伺服器的穿戴清單重建封包。W103 擋的「伺服器採用背包裡沒有的穿戴物」原版已不會發生。這個封包其他不在 W103 範圍內的驗證缺口另案追蹤，細節不在公開文件描述。`SyncClothingPacket` 的 `parse`／`parseClothing` SHA 鎖移給 W115（[2dw](#2dw)）。`MdcWornItemGuard`、`WornItemGuardTest` 與 SmokeCheck 的 W103 斷言一併刪除。復活：`git checkout b34dd13 -- patcher/game/zombie/network/packets/MdcWornItemGuard.java patcher/tests/worn-item-guard`，再回填 PatchConfig／SmokeCheck／build.ps1。
 
 <a id="2dl"></a>
 ## 2dl. 衣物換型種類驗證（W104，server，預設 on）
@@ -5913,7 +5941,7 @@ console：
 ---
 
 <a id="2dp"></a>
-## 2dp. 引擎沒熄火就下車走遠，回來後車門與引擎蓋的模型綁著舊零件（W108，client，預設 on；client 包 0.3.8）
+## 2dp. 引擎沒熄火就下車走遠，回來後車門與引擎蓋的模型綁著舊零件（W108，client；42.23.0 官方已修，退役）
 
 **症狀**（單機；TIS [#99519](https://theindiestone.com/forums/topic/99519-42202-vehicle-state-reloading-with-engine-on/)）：引擎發動中下車走遠，回來後車門、引擎蓋的位置跑掉，而且打不開。原版 `BaseVehicle.shouldUpdateInMeta` 是「警報響、警笛開或引擎運轉」三者之一，所以警報與警笛推測也會，沒實測。
 
@@ -5938,6 +5966,10 @@ console：
 **退場**：官方在收養時重綁或重建 `models`，SmokeCheck 的存在理由轉紅時撤刀。
 
 ---
+
+### 2026-12-15 42.23.0 對版（退役）
+
+**官方已修，退役**（PR #4）。42.23.0 的 `BaseVehicle.adoptParts` 收養零件後，逐個把 `models` 裡 `ModelInfo.part` 換成新車上同一個 id 的零件，和 W108 做的一樣；全 jar 唯一的呼叫者仍是 `VirtualVehicle.removeFromMeta`。`VehicleModelRebind`、client 包的這一刀與 `VehicleModelRebindBehaviorTest` 一併刪除。復活：`git checkout b34dd13 -- patcher/game-client/zombie/mdc/VehicleModelRebind.java patcher/tests-client/zombie/mdc/VehicleModelRebindBehaviorTest.java`，再回填 `PatchConfig.client*()` 與 `build-client.ps1`。
 
 <a id="2dq"></a>
 ## 2dq. 長大撞同號只刪同物種（W109，server，預設 on）

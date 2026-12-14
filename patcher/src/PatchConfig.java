@@ -1922,10 +1922,15 @@ public final class PatchConfig {
         playerNearVehicle.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/characters/IsoPlayer", "checkIsNearVehicle",
                 "()Z", "zombie/mdc/NearVehicleSneakGate", "checkIsNearVehicle"));
         playerNearVehicle.expectedHits = 2;
-        // 退役（2026-12-07，42.23.0-RC2 前提失效）：W94 伺服器跳過 setBodyPartsLastState（docs/patches.md 2dc）。
-        // 42.23 把 IsoGameCharacter$Bandages.update 開頭的早退從 GameServer.server 改成 GameClient.client：
-        // 專用伺服器現在會執行 Bandages.update 並讀取 BodyDamage.getBodyPartsLastState，跳過 setBodyPartsLastState 不再是 no-op。
-        // 復活：git checkout b217c7f -- patcher/game/zombie/mdc/BodyLastStateGate.java patcher/tests/body-last-state-gate
+        // ---- W94 伺服器跳過動物的 setBodyPartsLastState（docs/patches.md 2dc；併在 W83 的 IsoPlayer ClassPatch）----
+        // postupdateInternal 唯一的 invokevirtual BodyDamage.setBodyPartsLastState()V（前面 aload_0→getBodyDamage，後面 return）
+        // 同形改道 BodyLastStateGate。42.23 起 Bandages.update 開頭改成 GameClient.client 才回傳，伺服器會讀玩家這份狀態；
+        // 唯一呼叫者 IsoGameCharacter.updateBandages 仍排除 IsoAnimal，所以 on 只跳過動物，玩家照原版。
+        // -Dmdc.bodyLastStateSkip=2|observe（預設）／1|on／0|off。
+        Patcher.MethodOps playerPostupdate = isoPlayer.method("postupdateInternal", "()V");
+        playerPostupdate.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/characters/BodyDamage/BodyDamage",
+                "setBodyPartsLastState", "()V", "zombie/mdc/BodyLastStateGate", "setBodyPartsLastState"));
+        playerPostupdate.expectedHits = 1;
         patches.add(isoPlayer);
 
         // ---- W123 流血沾到衣物的血送回本人與附近玩家（2026-12-13；docs/patches.md 2ef）----
