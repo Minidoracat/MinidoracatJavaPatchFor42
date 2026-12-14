@@ -58,7 +58,6 @@ public final class TeleportWatchTest {
     private static String modeArg;
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();   // DebugLog 第一次寫行時經 GameClient → ServerOptions 呼叫 Rand
         String mode = args[0];
         modeArg = mode;
         Class<?> sc = NetworkCharacterAI.SpeedChecker.class;
@@ -415,7 +414,8 @@ public final class TeleportWatchTest {
     private static String spoof(Rig rig, Rig twin, UdpConnection spoofer, float x, float y) throws Exception {
         arm(rig.sc, 1000);
         rig.packet.prediction.position.set(x, y, 0F);
-        String v = new AntiCheatSpeed().validate(spoofer, rig.packet);
+        zombie.network.anticheats.Result res = new AntiCheatSpeed().validate(spoofer, rig.packet);
+        String v = res == null ? null : res.description();
         arm(twin.sc, 1000);
         twin.sc.set(x, y, false, null);
         return v;

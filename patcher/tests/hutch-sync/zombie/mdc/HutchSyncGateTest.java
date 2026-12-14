@@ -66,7 +66,6 @@ public final class HutchSyncGateTest {
     private static IsoGridSquare playerSquare;
 
     public static void main(String[] args) throws Exception {
-        RandStandard.INSTANCE.init();
         GameServer.server = true;
 
         String want = args.length > 0 ? args[0] : "enforce";
@@ -422,11 +421,12 @@ public final class HutchSyncGateTest {
         sync(hutch, far);
         expect("全數過濾時（mode=" + HutchSyncGate.MODE + "）封包數符合模式",
                 far.packets.size() == (FILTERS ? 0 : 1));
-        expect("全數過濾時仍標記 hot-save", hutch.chunk.requiresHotSave);
+        // 42.23 起 IsoChunk.flagForHotSave() 在 GameServer.server==true 時不再設 requiresHotSave（與原版 sync() 一致）
+        expect("全數過濾時與 42.23 原版一致（伺服器不設 requiresHotSave）", !hutch.chunk.requiresHotSave);
 
-        // 連線清單為空（伺服器沒人在線）：原版也會走到 flagForHotSave，過濾不得改變這點
+        // 連線清單為空（伺服器沒人在線）：與原版一致
         sync(hutch);
-        expect("連線清單為空時仍標記 hot-save", hutch.chunk.requiresHotSave);
+        expect("連線清單為空時與 42.23 原版一致（伺服器不設 requiresHotSave）", !hutch.chunk.requiresHotSave);
     }
 
     /**
@@ -469,7 +469,7 @@ public final class HutchSyncGateTest {
         sync(derived, farFromDerived);
         expect("IsoHutch 子類別：一律走原版全量廣播（不代管未知覆寫）",
                 farFromDerived.packets.size() == 1);
-        expect("IsoHutch 子類別：仍標記 hot-save", derived.chunk.requiresHotSave);
+        expect("IsoHutch 子類別：仍呼叫 flagForHotSave", ((HutchSubclass) derived.object).hotSaveCalled);
     }
 
     /**
@@ -582,7 +582,7 @@ public final class HutchSyncGateTest {
         if (far.packets.size() == 1) {
             expect("簿記故障後：wire 與原版逐位元相同", Arrays.equals(far.packets.get(0), vanilla));
         }
-        expect("簿記故障後：仍標記 hot-save", hutch.chunk.requiresHotSave);
+        expect("簿記故障後：與 42.23 原版一致（伺服器不設 requiresHotSave）", !hutch.chunk.requiresHotSave);
     }
 
     // ------------------------------------------------------------ 驅動與斷言
@@ -676,8 +676,16 @@ public final class HutchSyncGateTest {
 
     /** 只為了驗「非本體類別一律交回 vanilla」；同樣永不執行建構子。 */
     public static final class HutchSubclass extends IsoHutch {
+        boolean hotSaveCalled;
+
         private HutchSubclass() {
             super((IsoCell) null);
+        }
+
+        @Override
+        public void flagForHotSave() {
+            hotSaveCalled = true;
+            super.flagForHotSave();
         }
     }
 
@@ -833,6 +841,7 @@ public final class HutchSyncGateTest {
         setAny(player, "health", 1.0f);
         setDeclared(IsoMovingObject.class, player, "current", playerSquare);
         player.cheats = new PlayerCheats();
+        setDeclared(IsoPlayer.class, player, "extraInfoFlags", new PlayerCheats());
         c.players[slot] = player;
         move(c, slot, x, y);
         return player;
@@ -877,6 +886,7 @@ public final class HutchSyncGateTest {
         r.getByte();                    // object index
         r.getBoolean();                 // vanilla 固定 true
         r.getBoolean();                 // vanilla 固定 false
+        r.getByte();                    // 42.23 object class ID (IsoObject.factoryGetClassID)
         w.open = r.getBoolean();
         w.openEggHatch = r.getBoolean();
         w.hutchDirt = r.getFloat();

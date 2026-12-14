@@ -83,7 +83,6 @@ public final class ClothingStateGuardTest {
     private static final Map<Long, UdpConnection> CONN_BY_GUID = new HashMap<>();
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         String mode = args.length > 0 ? args[0] : "on";
         boolean guard = "on".equals(mode) || "w112off".equals(mode) || "w102off".equals(mode) || "logthrow".equals(mode);
         boolean observe = "observe".equals(mode);

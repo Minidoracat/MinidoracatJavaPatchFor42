@@ -101,6 +101,15 @@ public final class ProcessItemsGuard {
         return true;
     }
 
+    /** {@code ItemContainer.AddItem} 的 {@code InventoryItem.addToProcessItems()} 改道（42.23 起封裝進物品方法）：非主執行緒時排入佇列。 */
+    public static void addToProcessItems(InventoryItem item) {
+        IsoCell cell = IsoWorld.instance == null ? null : IsoWorld.instance.currentCell;
+        if (cell == null) {
+            return;
+        }
+        addToProcessItems(cell, item);
+    }
+
     /** {@code ItemContainer.AddItem} 的 {@code IsoCell.addToProcessItems} 改道：非主執行緒時排入佇列。 */
     public static void addToProcessItems(IsoCell cell, InventoryItem item) {
         Thread main = GameServer.mainThread;

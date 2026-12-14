@@ -41,7 +41,6 @@ public final class AnimalLosIndexTest {
     private static IsoGridSquare square;
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         Field rand = zombie.core.random.RandAbstract.class.getDeclaredField("rand");
         rand.setAccessible(true);
         rand.set(zombie.core.random.RandStandard.INSTANCE, new Random(1L));

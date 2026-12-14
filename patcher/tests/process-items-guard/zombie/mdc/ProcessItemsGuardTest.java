@@ -25,7 +25,6 @@ public final class ProcessItemsGuardTest {
     private static int failed;
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         boolean off = args.length > 0 && args[0].equals("off");
         boolean noDefer = args.length > 0 && args[0].equals("nodefer");
         expect("旗標與 argv 相符", ProcessItemsGuard.enabledForTest() == !off

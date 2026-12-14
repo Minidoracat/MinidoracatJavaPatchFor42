@@ -118,7 +118,6 @@ public final class MdcPathfindVehicleScopeTest {
 
     public static void main(String[] args) throws Exception {
         String mode = args.length == 0 ? "observe" : args[0];
-        zombie.core.random.RandStandard.INSTANCE.init();
         GameServer.server = true;
         GameServer.mainThread = Thread.currentThread();
         logBuf = new ByteArrayOutputStream();

@@ -1,6 +1,6 @@
 package zombie.mdc;
 
-import java.util.ArrayList;
+import java.util.List;
 
 import se.krka.kahlua.vm.KahluaTable;
 import zombie.characters.IsoPlayer;
@@ -220,7 +220,7 @@ public final class VehicleRemoveGuard {
     /** 近距玩家摘要：「nearest=<dist> near=[a,b,c]」；環境不可用（測試 JVM）時回占位。 */
     private static String nearbyPlayers(BaseVehicle vehicle) {
         try {
-            ArrayList<IsoPlayer> players = GameServer.getPlayers();
+            List<IsoPlayer> players = GameServer.getPlayers();
             if (players == null || players.isEmpty()) {
                 return "nearest=- near=[]";
             }

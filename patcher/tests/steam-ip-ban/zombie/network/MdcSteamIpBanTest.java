@@ -23,7 +23,6 @@ public final class MdcSteamIpBanTest {
     private static int failed;
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         boolean on = "on".equals(args[0]);
         expect("自驗：argv=" + args[0] + " 與 -Dmdc.steamIpBan=" + System.getProperty("mdc.steamIpBan") + " 相符", MdcSteamIpBan.ENABLED == on);
         expect("parseEnabled：null／1／亂寫→on、0／off／ OFF →off",

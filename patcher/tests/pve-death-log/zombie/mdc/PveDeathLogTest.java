@@ -87,7 +87,6 @@ public final class PveDeathLogTest {
     }
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();   // DebugLog 第一次寫行時經 GameClient → ServerOptions 呼叫 Rand
         String jar = args[0];
         Path dist = Path.of(args[1]);
         String mode = args[2];

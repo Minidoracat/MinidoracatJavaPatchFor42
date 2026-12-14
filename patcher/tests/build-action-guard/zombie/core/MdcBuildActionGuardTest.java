@@ -54,7 +54,6 @@ public final class MdcBuildActionGuardTest {
     private static int ctorCalls;
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         String mode = args.length > 0 ? args[0] : "both";
         boolean wantType = !"type-off".equals(mode);
         boolean wantRange = !"range-off".equals(mode);
@@ -76,6 +75,10 @@ public final class MdcBuildActionGuardTest {
         KahluaTable loopA = classTable("LoopA", null);
         KahluaTable loopB = classTable("LoopB", loopA);
         loopA.setMetatable(loopB);                       // metatable 循環：不能無限迴圈
+        loopA.rawset("SuperType", loopB);                // 42.23 getLuaClassDerivedFrom 走 SuperType（32 步上限）
+        // 偽造 SuperType 指向 ISBuildingObject 但 metatable 不繼承（繞過 42.23 getLuaClassDerivedFrom，W76 仍須擋）
+        KahluaTable spoofedSuper = classTable("SpoofedSuper", base);
+        spoofedSuper.rawset("SuperType", building);
 
         IsoPlayer owner = player(OWNER_ID, "builder", 100.5F, 200.5F, 0.0F, false);
         IsoPlayer admin = player(ADMIN_ID, "admin", 100.5F, 200.5F, 0.0F, true);
@@ -93,15 +96,18 @@ public final class MdcBuildActionGuardTest {
         expectBuilt("封包 z 帶小數 1.9：引擎建在取整後的 1 層，照樓層差 1 算", OWNER_ID, "ISWoodenWall", 100, 200, 1.9F);
 
         // ---- W76：類別不是 ISBuildingObject 子類 ----
+        // 42.23 原版已先以 getLuaClassDerivedFrom 攔下非 ISBuildingObject／循環／含點號字串（不到 protectedCall），
+        // 但放過 ISBuildingObject 本身（hop 0）與只偽造 SuperType 的表，仍由 W76 擋下。
         long type0 = MdcBuildActionGuard.typeRefusedForTest();
-        expectTypeCase(wantType, "有 new 的非建造全域（ISUIElement）", "ISUIElement");
+        expectVanillaTypeBlocked("有 new 的非建造全域（ISUIElement）", "ISUIElement");
         expectTypeCase(wantType, "ISBuildingObject 本身（不是子類）", "ISBuildingObject");
-        expectTypeCase(wantType, "metatable 循環的全域表", "LoopA");
-        expectTypeCase(wantType, "不存在的全域（Type 亂填、含點號）", "ISWoodenWall.SuperType");
+        expectTypeCase(wantType, "偽造 SuperType 但 metatable 非子類（SpoofedSuper）", "SpoofedSuper");
+        expectVanillaTypeBlocked("SuperType 循環的全域表", "LoopA");
+        expectVanillaTypeBlocked("不存在的全域（Type 亂填、含點號）", "ISWoodenWall.SuperType");
         if (wantType) {
-            expect("W76 計數恰 +4", MdcBuildActionGuard.typeRefusedForTest() == type0 + 4);
+            expect("W76 計數恰 +2（ISBuildingObject 本身＋偽造 SuperType）", MdcBuildActionGuard.typeRefusedForTest() == type0 + 2);
             expect("W76 log：refused reason=type 帶客戶端給的 Type",
-                    rows(log).stream().anyMatch(r -> r.contains(TAG + " refused reason=type type=ISUIElement object=? sprite=carpentry_01_24 owner=3:builder")));
+                    rows(log).stream().anyMatch(r -> r.contains(TAG + " refused reason=type type=ISBuildingObject object=? sprite=carpentry_01_24 owner=3:builder")));
         } else {
             expect("type-off：零計數", MdcBuildActionGuard.typeRefusedForTest() == type0);
         }
@@ -250,7 +256,7 @@ public final class MdcBuildActionGuardTest {
 
         // ---- 拒絕後原版 processServer 回 Reject（客戶端不卡）----
         if (wantType) {
-            expectReject("非建造類別", parse(OWNER_ID, "ISUIElement", 100, 200, 0));
+            expectReject("ISBuildingObject 本身", parse(OWNER_ID, "ISBuildingObject", 100, 200, 0));
         }
 
         // ---- 上下文 ----
@@ -261,8 +267,8 @@ public final class MdcBuildActionGuardTest {
         expect("沒有 parse 上下文（不是從 BuildAction.parse 來）：照原版呼叫", ctorCalls == before + 1);
         GameServer.server = false;
         int beforeClient = ctorCalls;
-        parse(OWNER_ID, "ISUIElement", 9000, 9000, 0);
-        expect("非伺服器：照原版呼叫（不檢查）", ctorCalls == beforeClient + 1);
+        parse(OWNER_ID, "ISWoodenWall", 9000, 9000, 0);
+        expect("非伺服器：照原版呼叫（不檢查距離）", ctorCalls == beforeClient + 1);
         GameServer.server = true;
         expect("anomalies 只有算占用格時拋例外的兩筆", MdcBuildActionGuard.anomaliesForTest() == (wantRange ? 2 : 0));
 
@@ -277,6 +283,12 @@ public final class MdcBuildActionGuardTest {
         int before = ctorCalls;
         BuildActionPacket p = parse(who, type, x, y, z);
         expect("照常建造：" + what + "（建構子恰 1 次、item 建立）", ctorCalls == before + 1 && p.item == MADE);
+    }
+
+    private static void expectVanillaTypeBlocked(String what, String type) {
+        int before = ctorCalls;
+        BuildActionPacket p = parse(OWNER_ID, type, 100, 200, 0);
+        expect("42.23 原版早退：" + what + "（不呼叫建構子、item=null）", ctorCalls == before && p.item == null);
     }
 
     private static void expectTypeCase(boolean typeCheck, String what, String type) {
@@ -448,6 +460,7 @@ public final class MdcBuildActionGuardTest {
         t.rawset("new", (JavaFunction) (frame, n) -> 0);
         if (parent != null) {
             t.setMetatable(parent);
+            t.rawset("SuperType", parent);
         }
         LuaManager.env.rawset(name, t);
         return t;

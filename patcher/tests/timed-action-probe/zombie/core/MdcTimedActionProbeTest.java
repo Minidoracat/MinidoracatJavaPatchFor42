@@ -37,7 +37,6 @@ public final class MdcTimedActionProbeTest {
     public static void main(String[] args) throws Exception {
         // W14 坑解：GameTime.getServerTimeMills → GameClient → ServerOptions → Rand 靜態鏈
         // 需要已播種的全域 Rand，否則 ExceptionInInitializerError 且該 JVM 內永久 NoClassDefFoundError。
-        zombie.core.random.RandStandard.INSTANCE.init();
         zombie.network.GameServer.server = true;
         String want = args.length > 0 ? args[0] : "observe";
         int wantMode = switch (want) {

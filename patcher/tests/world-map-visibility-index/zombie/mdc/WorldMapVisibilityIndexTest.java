@@ -77,7 +77,6 @@ public final class WorldMapVisibilityIndexTest {
     public static void main(String[] args) throws Exception {
         mode = args.length == 0 ? "observe" : args[0];
         engaged = !"off".equals(mode);
-        RandStandard.INSTANCE.init();   // Faction 建構子用 Rand；DebugLog 格式化鏈也要
         GameServer.server = true;
         logBuf = new ByteArrayOutputStream();
         DebugType.General.setLogSeverity(LogSeverity.All);

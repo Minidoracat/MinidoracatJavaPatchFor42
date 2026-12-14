@@ -80,7 +80,7 @@ public final class LoadCheck {
                         throw new NoSuchMethodException("TexturePipelineGuard.bytesAllocatedObserved signature");
                     }
                     // 門檻常數與 PatchConfig.client() 的手術值連動（clinit 僅設 long，無遊戲副作用）
-                    if (guard.getDeclaredField("VANILLA_LIMIT_BYTES").getLong(null) != 52428800L
+                    if (guard.getDeclaredField("VANILLA_LIMIT_BYTES").getLong(null) != 67108864L
                             || guard.getDeclaredField("PATCHED_LIMIT_BYTES").getLong(null) != 4294967296L) {
                         throw new IllegalStateException("TexturePipelineGuard 門檻常數與手術值不一致");
                     }
@@ -130,23 +130,6 @@ public final class LoadCheck {
                     throw new NoSuchMethodException("VehicleClampGuard.setWorldTransform signature");
                 }
                 System.out.println("vehicle clamp guard OK VehicleClampGuard.setWorldTransform(BaseVehicle,Transform) 簽名一致");
-                Class<?> orphanGuard = Class.forName("zombie.mdc.VehicleOrphanGuard", false, cl);
-                var orphanContains = orphanGuard.getDeclaredMethod("contains", java.util.ArrayList.class, Object.class);
-                var orphanRecall = orphanGuard.getDeclaredMethod("setPosition",
-                        Class.forName("zombie.characters.IsoPlayer", false, cl), float.class, float.class, float.class);
-                if (orphanContains.getReturnType() != boolean.class || (orphanContains.getModifiers() & psf) != psf
-                        || orphanRecall.getReturnType() != void.class || (orphanRecall.getModifiers() & psf) != psf) {
-                    throw new NoSuchMethodException("VehicleOrphanGuard signature");
-                }
-                System.out.println("vehicle orphan guard OK VehicleOrphanGuard.contains(ArrayList,Object)、"
-                        + "setPosition(IsoPlayer,float,float,float) 簽名一致");
-                var modelRebind = Class.forName("zombie.mdc.VehicleModelRebind", false, cl).getDeclaredMethod(
-                        "adoptParts", Class.forName("zombie.vehicles.BaseVehicle", false, cl),
-                        Class.forName("zombie.vehicles.VehicleParts", false, cl));
-                if (modelRebind.getReturnType() != void.class || (modelRebind.getModifiers() & psf) != psf) {
-                    throw new NoSuchMethodException("VehicleModelRebind.adoptParts signature");
-                }
-                System.out.println("vehicle model rebind OK VehicleModelRebind.adoptParts(BaseVehicle,VehicleParts) 簽名一致");
                 Class<?> symbolMemo = Class.forName("zombie.mdc.MapSymbolMemo", false, cl);
                 Class<?> ui = Class.forName("zombie.worldMap.UIWorldMap", false, cl);
                 for (var sig : new Object[][]{

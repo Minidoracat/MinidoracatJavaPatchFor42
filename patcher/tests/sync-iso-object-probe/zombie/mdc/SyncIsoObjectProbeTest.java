@@ -34,7 +34,6 @@ public final class SyncIsoObjectProbeTest {
     public static void main(String[] args) throws Exception {
         String mode = args.length == 0 ? "on" : args[0];
         // DebugLog 格式化鏈在裸 JVM 的前置條件（同 MdcWorldSoundProbeTest）。
-        zombie.core.random.RandStandard.INSTANCE.init();
         GameServer.server = true;
         logBuf = new ByteArrayOutputStream();
         DebugType.General.setLogSeverity(LogSeverity.All);

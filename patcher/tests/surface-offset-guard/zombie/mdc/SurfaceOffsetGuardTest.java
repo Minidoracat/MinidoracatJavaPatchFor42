@@ -48,7 +48,6 @@ public final class SurfaceOffsetGuardTest {
     public static void main(String[] args) throws Exception {
         mode = args.length == 0 ? "on" : args[0];
         // 沒有 RandStandard 時 DebugLog.log 丟 ExceptionInInitializerError（helper 吞掉），就驗不到 log 行
-        zombie.core.random.RandStandard.INSTANCE.init();
         DebugType.General.setLogSeverity(LogSeverity.All);
         if (mode.equals("logthrow")) {
             logThrow();

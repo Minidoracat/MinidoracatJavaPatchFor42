@@ -54,7 +54,6 @@ public final class SpriteUpdateGuardTest {
     private static boolean oom;
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         String mode = args.length > 0 ? args[0] : "on";
         boolean wantRange = !"off".equals(mode);
         int wantCheck = "observe".equals(mode) ? 1 : "checkoff".equals(mode) || "off".equals(mode) ? 0 : 2;

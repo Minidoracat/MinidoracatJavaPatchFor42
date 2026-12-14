@@ -59,7 +59,6 @@ public final class MdcFluidDrySkipTest {
     static Field fAmountCache, fDirty, fColor, fFluids, fiAmount, fiPct, fEquipParent, fPrimaryHand;
 
     public static void main(String[] args) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
         String mode = args[0];
         GameServer.server = true;
         GameServer.mainThread = Thread.currentThread();

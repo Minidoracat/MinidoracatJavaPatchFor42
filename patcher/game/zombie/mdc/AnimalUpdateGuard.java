@@ -44,12 +44,12 @@ public final class AnimalUpdateGuard {
 
     /**
      * {@code GameServer.mainLoopDealWithNetData} 內
-     * {@code PacketType.onServerPacket(ByteBufferReader, UdpConnection)} 的改道目標。
+     * {@code PacketType.onServerPacket(ByteBufferReader, UdpConnection, long)} 的改道目標。
      * 形狀不符的動物同步上行封包整包丟棄（不委派、不拋例外）；其餘原樣委派，
      * vanilla 例外原樣穿透。
      */
-    public static void onServerPacket(PacketTypes.PacketType type, ByteBufferReader reader, UdpConnection connection)
-            throws Exception {
+    public static void onServerPacket(PacketTypes.PacketType type, ByteBufferReader reader, UdpConnection connection,
+            long time) throws Exception {
         if (ENFORCE && reader != null
                 && (type == PacketTypes.PacketType.AnimalUpdateReliable
                         || type == PacketTypes.PacketType.AnimalUpdateUnreliable)) {
@@ -62,7 +62,7 @@ public final class AnimalUpdateGuard {
                 }
             }
         }
-        type.onServerPacket(reader, connection);
+        type.onServerPacket(reader, connection, time);
     }
 
     /**
