@@ -11089,6 +11089,12 @@ public final class SmokeCheck {
             failed += check("W125 逐指令核對 " + lock[0] + "." + lock[1],
                     expected.equals(methodText(method(distJava, lock[0], lock[1], lock[2]))));
         }
+        failed += check("W125 三個 patched class 其餘方法與原版相同",
+                otherMethodsSame(jar, distJava, util, "update", "()V", "callUrl", "(Ljava/lang/String;)V",
+                        "readResponse", "(Ljava/net/HttpURLConnection;)Ljava/lang/String;", "lambda$callUrl$0", "(Ljava/lang/String;)V")
+                && otherMethodsSame(jar, distJava, flag, "setValue", "(Z)V")
+                && otherMethodsSame(jar, distJava, map, "preupdate", "()V", "QueueQuit", "()V", "QueuedQuit", "()V",
+                        "init", "(Lzombie/iso/IsoMetaGrid;)V"));
         return failed;
     }
 

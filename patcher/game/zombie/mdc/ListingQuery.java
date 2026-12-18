@@ -132,8 +132,10 @@ public final class ListingQuery {
         Pending p = pending;
         if (worker.isAlive()) {
             if (p != null && p.fetch.expired()) {
+                // 不用 discard()：工人剛好在這之間退出時它會清掉 worker，留下沒人收的 late。
                 late = p.fetch;
-                discard();
+                late.cancelled = true;
+                pending = null;
                 log("[W125] listing reply expired; waiting for worker exit before next query");
             }
             return Long.MAX_VALUE;
@@ -151,12 +153,14 @@ public final class ListingQuery {
             if (f.expired()) {
                 if (f.error != null) failure(f.error, f.connecting, true);
                 else log("[W125] discarded expired listing reply");
-            } else if (p.current()) {
-                if (f.error != null) failure(f.error, f.connecting, false);
-                else if (!f.complete) log("[W125] listing worker stopped without a reply");
-                else apply(f);
-            } else {
+            } else if (f.error != null) {
+                failure(f.error, f.connecting, false);
+            } else if (!p.current()) {
                 log("[W125] discarded stale listing reply");
+            } else if (!f.complete) {
+                log("[W125] listing worker stopped without a reply");
+            } else {
+                apply(f);
             }
         } catch (Exception e) {
             Fields.ENABLED.set(false);

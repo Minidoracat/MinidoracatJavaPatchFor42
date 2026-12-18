@@ -156,6 +156,7 @@ public final class ListingCase {
         var log = async && expectedError != null ? new ByteArrayOutputStream() : null;
         if (log != null) {
             DebugType.Network.setLogSeverity(LogSeverity.All);
+            DebugType.General.setLogSeverity(LogSeverity.All);  // 捨棄訊息走 DebugLog.log（General）
             DebugLog.getInstance().setStdOut(log);
             DebugLog.getInstance().setStdErr(log);
         }
@@ -244,6 +245,11 @@ public final class ListingCase {
             assert System.nanoTime() - start < 9_000_000_000L : "no completion";
             if (Offline.uncaught != null) throw new AssertionError(Offline.uncaught);
         } while (occupied());
+        // 工人逾期後才失敗：原因在它退出後的下一次收件才記，這裡補那一次收件。
+        if (id.equals("slowUnknown")) {
+            long collected = ListingQuery.gate(0L);
+            assert collected == Long.MAX_VALUE && worker.get(null) == null;
+        }
         long gapStalls = stallCount() - stalls, snapshots = dumpCount() - dumps;
         if (log != null) {
             DebugLog.getInstance().setStdOut(System.out);
