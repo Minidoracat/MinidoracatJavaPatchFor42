@@ -37,7 +37,7 @@ public final class Offline extends InetAddressResolverProvider implements InetAd
             this.id = id;
             dnsDelay = switch (id) {
                 case "slow" -> 3250;
-                case "heldDns" -> 5350;
+                case "heldDns", "slowUnknown" -> 5350;
                 default -> 0;
             };
             readDelay = switch (id) {
@@ -89,7 +89,7 @@ public final class Offline extends InetAddressResolverProvider implements InetAd
         delay(s.dnsDelay);
         s.dnsNs = System.nanoTime() - t;
         s.dnsTicks = MainLoopWatchdog.tickCount() - ticks;
-        if (s.id.equals("unknown")) throw new UnknownHostException("injected");
+        if (s.id.equals("unknown") || s.id.equals("slowUnknown")) throw new UnknownHostException("injected");
         return Stream.of(InetAddress.getByAddress(host, new byte[]{(byte)192, 0, 2, 42}));
     }
     static void delay(int ms) {

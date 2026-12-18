@@ -33,6 +33,8 @@ public final class ListingQuery {
     private static volatile boolean closed;
     // 關閉時丟掉整份遊戲快照；名額獨立於快照，只有確認 Thread 已終止才能再用。
     private static Thread worker;
+    // 逾期作廢時工人還在跑的那一筆：只等它退出後補記錯誤原因，不再套用。
+    private static Fetch late;
     private static long sequence;
     private static volatile long retiredThrough;
     private static final ThreadLocal<Proof> dispatch = new ThreadLocal<>();
@@ -45,11 +47,7 @@ public final class ListingQuery {
         boolean ack;
 
         void log(String event) {
-            try {
-                DebugLog.log("[W125] periodic seq=" + seq + " " + event);
-            } catch (RuntimeException | LinkageError ignored) {
-                // 診斷失敗不能改變原版送件或判定。
-            }
+            ListingQuery.log("[W125] periodic seq=" + seq + " " + event);
         }
     }
 
@@ -87,7 +85,7 @@ public final class ListingQuery {
             return owner == Thread.currentThread() && owner == GameServer.mainThread && GameServer.server
                     && Objects.equals(server, GameServer.serverName) && Objects.equals(ip, GameServer.ip)
                     && visible == options.isPublic && debug == DebugOptions.instance.network.publicServerUtil.enabled
-                    && debug.getValue() && name.equals(options.publicName.getValue())
+                    && debug.getValue() && Objects.equals(name, options.publicName.getValue())
                     && Objects.equals(description, options.publicDescription.getValue()) && (boolean) Fields.PUBLIC.invoke(null)
                     && !PublicServerUtil.isEnabled() && stamp == (long) Fields.STAMP.get()
                     && period == (long) Fields.PERIOD.get() && players == (long) Fields.PLAYERS.get();
@@ -114,11 +112,13 @@ public final class ListingQuery {
     public static synchronized void close() {
         closed = true;
         retiredThrough = sequence;
+        late = null;
         discard();
     }
 
     public static synchronized void restart() {
         retiredThrough = sequence;
+        late = null;
         discard();
         closed = false;
     }
@@ -132,25 +132,35 @@ public final class ListingQuery {
         Pending p = pending;
         if (worker.isAlive()) {
             if (p != null && p.fetch.expired()) {
+                late = p.fetch;
                 discard();
-                DebugLog.log("[W125] listing reply expired; waiting for worker exit before next query");
+                log("[W125] listing reply expired; waiting for worker exit before next query");
             }
             return Long.MAX_VALUE;
         }
         worker = null;
-        if (p == null) return Long.MAX_VALUE;
+        Fetch gone = late;
+        late = null;
+        if (p == null) {
+            // 工人退出後才讀欄位：Thread 終止對 isAlive()==false 有 happens-before。
+            if (gone != null && gone.error != null) failure(gone.error, gone.connecting, true);
+            return Long.MAX_VALUE;
+        }
         try {
             Fetch f = p.fetch;
             if (f.expired()) {
-                DebugLog.log("[W125] discarded expired listing reply");
+                if (f.error != null) failure(f.error, f.connecting, true);
+                else log("[W125] discarded expired listing reply");
             } else if (p.current()) {
-                if (f.error != null) failure(f.error, f.connecting);
-                else if (!f.complete) DebugLog.log("[W125] listing worker stopped without a reply");
+                if (f.error != null) failure(f.error, f.connecting, false);
+                else if (!f.complete) log("[W125] listing worker stopped without a reply");
                 else apply(f);
+            } else {
+                log("[W125] discarded stale listing reply");
             }
         } catch (Exception e) {
             Fields.ENABLED.set(false);
-            failure(e, false);
+            failure(e, false, false);
         } finally {
             // 套用前保持選項掛點可見，讓停用與收件用同一把鎖定序。工人不取鎖。
             pending = null;
@@ -180,7 +190,7 @@ public final class ListingQuery {
             synchronized (ListingQuery.class) {
                 if (closed || (boolean) Fields.DONE.getVolatile() || worker != null
                         || !options.isPublic.getValue() || !debug.getValue()) return;
-                DebugLog.log("connecting to public server list");
+                log("connecting to public server list");
                 pending = new Pending(fetch, options.isPublic, debug, Thread.currentThread(), GameServer.serverName,
                         options.publicName.getValue(), options.publicDescription.getValue(), GameServer.ip, (long) Fields.STAMP.get(),
                         (long) Fields.PERIOD.get(), (long) Fields.PLAYERS.get());
@@ -191,7 +201,7 @@ public final class ListingQuery {
             }
         } catch (Exception e) {
             synchronized (ListingQuery.class) { discard(); }
-            failure(e, false);
+            failure(e, false, false);
         }
     }
 
@@ -262,13 +272,26 @@ public final class ListingQuery {
 
     private static String value(String field) { return field.split("=")[1].trim(); }
 
-    private static void failure(Exception e, boolean connecting) {
+    /** 診斷失敗不能改變原版送件或判定，也不能從主迴圈拋出。 */
+    private static void log(String line) {
+        try {
+            DebugLog.log(line);
+        } catch (RuntimeException | LinkageError ignored) {
+            // 同上。
+        }
+    }
+
+    private static void failure(Exception e, boolean connecting, boolean expired) {
         String reason = switch (e) {
             case UnknownHostException ignored -> "DNS lookup failed";
             case SocketTimeoutException ignored -> connecting ? "connect timeout" : "read timeout";
             default -> connecting ? "connection failed" : "query failed";
         };
-        DebugType.Network.printException(e, "[W125] " + reason, LogSeverity.Error);
+        try {
+            DebugType.Network.printException(e, "[W125] " + reason + (expired ? "; reply expired" : ""), LogSeverity.Error);
+        } catch (RuntimeException | LinkageError ignored) {
+            // 同 log。
+        }
     }
 
     private static final class Fetch implements Runnable {

@@ -11053,9 +11053,25 @@ public final class SmokeCheck {
             {map, "QueuedQuit", "()V", "8431ce5c123a9e709f985c77c0423f6b028ef90f362fd0bf0201ce6d6cf682c3"}
         };
         int failed = shaLocks(jar, "W125", locks);
+        // 收件與送件只在 GameServer.main 的週期 update；多一個呼叫點就有未改道的同步查詢。
+        failed += check("W125 vanilla 前提：PublicServerUtil.update() 全 jar 只有 GameServer.main 呼叫 1 次",
+                jarWideCallers(jar, Opcodes.INVOKESTATIC, util, "update", "()V")
+                        .equals(List.of("zombie/network/GameServer.main([Ljava/lang/String;)V")));
+        // 作廢掛點在 BooleanConfigOption 本身：子類覆寫這四個入口就會繞過它。
+        failed += checkNoBooleanOptionOverrides(jar, flag);
         for (String[] lock : locks) {
             String v = methodText(methodFromJar(jar, lock[0], lock[1], lock[2]));
             String call = "    INVOKESTATIC " + helper + ".";
+            String[] sites = switch (lock[1]) {
+                case "update" -> new String[]{"    GETSTATIC " + util + ".updateTick : J", "    INVOKESTATIC " + util + ".init ()V"};
+                case "callUrl" -> new String[]{"    INVOKESTATIC zombie/util/Lambda.invoker "};
+                case "readResponse" -> new String[]{"    INVOKEVIRTUAL java/net/HttpURLConnection.getResponseCode ()I"};
+                case "lambda$callUrl$0" -> new String[]{"    INVOKEVIRTUAL java/lang/String.equals (Ljava/lang/Object;)Z"};
+                default -> new String[0];
+            };
+            for (String site : sites) {
+                failed += check("W125 vanilla 前提：" + lock[1] + " 內 " + site.trim() + " 恰 1 處", occurrences(v, site) == 1);
+            }
             String expected = switch (lock[1]) {
                 case "update" -> v.replace("    GETSTATIC " + util + ".updateTick : J",
                                 "    GETSTATIC " + util + ".updateTick : J\n" + call + "gate (J)J")
@@ -11074,6 +11090,48 @@ public final class SmokeCheck {
                     expected.equals(methodText(method(distJava, lock[0], lock[1], lock[2]))));
         }
         return failed;
+    }
+
+    /** W125 前提：全 jar 沒有 BooleanConfigOption 的子類覆寫 setValue／parse／setValueFromObject／resetToDefault。 */
+    static int checkNoBooleanOptionOverrides(Path jar, String base) throws Exception {
+        Set<String> entries = Set.of("setValue(Z)V", "parse(Ljava/lang/String;)V",
+                "setValueFromObject(Ljava/lang/Object;)V", "resetToDefault()V");
+        Map<String, String> superOf = new HashMap<>();
+        Set<String> declares = new HashSet<>();
+        try (ZipFile zf = new ZipFile(jar.toFile())) {
+            Enumeration<? extends ZipEntry> en = zf.entries();
+            while (en.hasMoreElements()) {
+                ZipEntry e = en.nextElement();
+                if (!e.getName().endsWith(".class")) {
+                    continue;
+                }
+                ClassNode cn = new ClassNode();
+                new ClassReader(zf.getInputStream(e).readAllBytes())
+                        .accept(cn, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+                superOf.put(cn.name, cn.superName);
+                if (cn.methods.stream().anyMatch(m -> entries.contains(m.name + m.desc))) {
+                    declares.add(cn.name);
+                }
+            }
+        }
+        int family = 0;
+        int bad = 0;
+        for (String cls : superOf.keySet()) {
+            String cur = superOf.get(cls);
+            while (cur != null && !cur.equals(base)) {
+                cur = superOf.get(cur);
+            }
+            if (cur == null) {
+                continue;
+            }
+            family++;
+            if (declares.contains(cls)) {
+                System.out.println("  !! BooleanConfigOption 子類覆寫作廢入口: " + cls);
+                bad++;
+            }
+        }
+        return check("W125 vanilla 前提：BooleanConfigOption 的 " + family + " 個子類都不覆寫 setValue／parse／setValueFromObject／resetToDefault",
+                bad == 0 && family >= 2);
     }
 
     /** W116：42.22.2 原版 IsoGridSquare.fixPlacedItemRenderOffsets() 以 SKIP_DEBUG 讀入的 methodText SHA-256。 */

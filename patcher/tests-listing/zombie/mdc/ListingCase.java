@@ -137,17 +137,20 @@ public final class ListingCase {
                 "queuedQuit", "restart", "replace", "readyThenClose", "close").contains(id);
         boolean transition = invalidates || Set.of("shutdown", "ipChange", "optionChange", "descriptionChange", "delayedPickup").contains(id);
         boolean skip = Set.of("notDue", "private", "empty", "debugOff").contains(id);
-        boolean failure = Set.of("unknown", "connect", "read", "malformed", "oversize").contains(id);
+        boolean failure = Set.of("unknown", "slowUnknown", "connect", "read", "malformed", "oversize").contains(id);
         boolean stale = async && (transition || Set.of("late", "heldDns", "drip").contains(id));
         boolean accepted = !(skip || failure || stale);
         boolean allow = accepted && !id.equals("denied");
         boolean register = allow && !id.equals("local");
-        boolean burst = Set.of("burst", "late", "heldDns", "drip", "restart", "replace").contains(id);
+        boolean burst = Set.of("burst", "late", "heldDns", "slowUnknown", "drip", "restart", "replace").contains(id);
         long initial = burst ? 40 : 600000;
         String expectedError = switch (id) {
             case "unknown" -> "DNS lookup failed";
             case "connect" -> "connect timeout";
             case "read" -> "read timeout";
+            // 工人在 5 秒期限後才失敗：原因仍要記下，不可只剩逾期訊息。
+            case "slowUnknown" -> "DNS lookup failed; reply expired";
+            case "ipChange", "optionChange", "descriptionChange" -> "discarded stale listing reply";
             default -> null;
         };
         var log = async && expectedError != null ? new ByteArrayOutputStream() : null;
@@ -266,7 +269,7 @@ public final class ListingCase {
                 assert s.io.isDaemon() && s.io.getName().equals("ListingQuery");
                 assert !burst || dueBusy >= 4;
                 if (s.dnsDelay > 5000 || s.readDelay > 5000) assert expiredBusy >= 2;
-                assert s.closed == (Set.of("heldDns", "unknown", "connect").contains(id) ? 0 : 1);
+                assert s.closed == (Set.of("heldDns", "unknown", "slowUnknown", "connect").contains(id) ? 0 : 1);
             }
             assert Files.isRegularFile(ini) && options.publicName.getValue().equals(async && id.equals("optionChange") ? "Renamed" : "Listing")
                     && options.publicDescription.getValue().equals(async && id.equals("descriptionChange") ? "Up--dated" : "Demo");
@@ -358,6 +361,7 @@ public final class ListingCase {
             case "timers" -> {
                 for (String id : List.of("limit", "connect", "read", "late", "heldDns")) measure("timer", id);
                 if (on) {
+                    measure("timer", "slowUnknown");
                     recover();
                     measure("timer", "oversize");
                     measure("timer", "drip");

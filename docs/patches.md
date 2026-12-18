@@ -6658,10 +6658,17 @@ console（第一次擋下時印一行）：
 
 - 主線沿用原版的嚴格到期比較、記時、名稱與描述清理及公開資格。`ListingQuery` 的 daemon 只抓 `serverVar`，不讀寫遊戲狀態。主線確認工人已退出、服別、主執行緒、選項、名稱、描述、IP、時間戳與週期仍相符後才解析，符合資格才走原版註冊。收件當幀不再使用舊的經過時間派工。週期查詢的 `[W125]` 錯誤會區分名稱解析失敗、連線逾時與讀取逾時。
 - `ServerMap.QueueQuit`、`QueuedQuit` 與 `init(IsoMetaGrid)` 作廢舊請求。`BooleanConfigOption.setValue` 只對在途的公開或清單偵錯開關設為關閉時作廢，即使同一幀又開啟也不回填。關機不等工人，重啟不繼承舊回覆。
-- 連線及單次讀取各限 3,000 ms，回覆最多 16 KiB。送出到主線收件滿 5,000 ms 即捨棄；這不是強制取消 DNS。若工人仍在，記一次 `[W125]` 逾期訊息，不排隊也不另開工人，直到它退出才允許下一次到期查詢。連續失敗可能讓伺服器暫時不在公開清單上。用 `-Dmdc.listingQuery=off` 重啟即回原版同步路徑。
+- 連線及單次讀取各限 3,000 ms，回覆最多 16 KiB。送出到主線收件滿 5,000 ms 即捨棄這一輪：不套用、不註冊；主線自己停頓 5 秒以上才收件時，準時到的回覆也一樣捨棄。這不是強制取消 DNS。若工人仍在，記一次 `[W125]` 逾期訊息，不排隊也不另開工人，直到它退出才允許下一次到期查詢；工人退出時帶著錯誤，就補記一行原因並加上 `; reply expired`。回覆沒逾期、但主線核對時服別、選項、名稱、描述、IP、時間戳或週期已經變了，記 `[W125] discarded stale listing reply` 後捨棄。逾時或失敗的那一輪不註冊，連續失敗時伺服器可能暫時不在公開清單上，下一輪成功才回來。
 - 非除錯 `DebugLog-server` 的 `LOG / General`：同次啟動、同一 `[W125] periodic seq=7` 的 `start` 表示開始查詢，`applied` 表示主線已有效套用並獲允許，仍可能略過註冊。`result http=200 ack=1` 才是完整註冊收到肯定回覆。`http=100` 至 `599` 表示讀到 HTTP 狀態；`http=0` 或缺少結果不能判定有沒有送出。`ack=0` 只代表沒有肯定回覆。回覆可能亂序，只有失敗之後才 `start` 的新工作可按上述順序證明相應階段恢復。首啟同步、人數更新、關閉修補都不產生這組訊號。清單是否仍列名要另查同模式的新鮮清單。
-- 只把關聯傳給 `callUrl`（13）建立的原版完整註冊工作。`readResponse`（1）沿用原本讀取的狀態碼；`lambda$callUrl$0`（48）沿用 HTTP 200 分支對去除頭尾空白後的 `SUCCESS` 精確比較，兩處均確認 200 才肯定。不重讀、不另發請求，保留原版警告。新增行不記網址、位址或回覆內容。
-- `SmokeCheck` 核對原版方法指紋與改動後指令。`patcher/tests-listing/run.ps1` 用簽章 jar、記憶體端點及解析器，比較原版、agent 關與開；目標 tick 100 ms、W15 門檻 2,000 ms，注入 3,250 ms 解析延遲時要求主線至少推進 25 tick，且原版及關閉組須重現停頓。這不是網際網路或整服效能測試。
+- 只把關聯傳給 `callUrl`（13）建立的原版完整註冊工作。`readResponse`（1）沿用原本讀取的狀態碼；`lambda$callUrl$0`（48）沿用 HTTP 200 分支對去除頭尾空白後的 `SUCCESS` 精確比較，兩處均確認 200 才肯定。不重讀、不另發請求，保留原版警告。`[W125] periodic` 行不記網址、位址或回覆內容；查詢失敗的 `[W125]` 錯誤行照遊戲慣例附上例外，例外訊息可能含主機名稱。記錄行寫不出來（`RuntimeException`／`LinkageError`）時照常運作。
+- `SmokeCheck` 核對原版方法指紋與改動後指令，另有三項前提：全 jar 只有 `GameServer.main` 呼叫 `PublicServerUtil.update` 一次、每個改道點在原版方法裡恰好出現一次、`BooleanConfigOption` 的子類都不覆寫 `setValue`／`parse`／`setValueFromObject`／`resetToDefault`。`patcher/tests-listing/run.ps1` 用簽章 jar、記憶體端點及解析器，比較原版、agent 關與開；目標 tick 100 ms、W15 門檻 2,000 ms，注入 3,250 ms 解析延遲時要求主線至少推進 25 tick，且原版及關閉組須重現停頓；on 另測 5,350 ms 後才解析失敗時要記下原因，以及收件前改了 IP、名稱、描述時要記下捨棄。這不是網際網路或整服效能測試。
+- 實機：2026-12-19 在 Linux 容器內的完整專服（42.23.0 同一顆遊戲 jar、遊戲自帶的 Zulu 25.0.5.1、98 個 patched class）on、off 各跑一輪。週期縮成 6,000／2,000 ms，只連程序內的假清單，0 玩家。on：3,250 ms 慢查詢期間主迴圈照走 32 個 tick，相鄰 tick 最大間隔 103.97 ms；5 次 `start`、3 次 `result http=200 ack=1`、1 次讀取逾時後下一輪恢復；在途時關服，查詢在 3,414 ms 收尾。off：同一段 0 個 tick，停頓 3,252.54 ms。真的清單後端、自然週期、有玩家的負載沒有驗。
+
+**開關**：`-Dmdc.listingQuery=on|off`，預設 on，需重啟。只有 `off`（不分大小寫）與 `0` 會關閉，寫 `false` 仍是 on。
+
+**部署**：伺服器 agent 包。patched class +2（`BooleanConfigOption`、`PublicServerUtil`；`ServerMap` 原本就有 W15 的 ClassPatch）、命中點 +9、helper +5（`ListingQuery` 與四個 nested class）。
+
+**退場**：`-Dmdc.listingQuery=off` 重啟即回原版同步路徑。官方把週期查詢移出主線，或 SmokeCheck 的 SHA 鎖、前提轉紅時重估。撤刀時刪掉：`PatchConfig` 的 `BooleanConfigOption` 與 `PublicServerUtil` 兩個 ClassPatch，以及 `ServerMap` ClassPatch 裡 W125 的三個方法（`QueueQuit`、`QueuedQuit`、`init`），`ServerMap` 本身留給 W15；SmokeCheck 的 `checkListingQuery`、`checkNoBooleanOptionOverrides` 與註冊；`build.ps1` 的 5 筆 helper 與 `[9-W125/10]`；`patcher/tests-listing/`；`ListingQuery.java`。
 
 ---
 
