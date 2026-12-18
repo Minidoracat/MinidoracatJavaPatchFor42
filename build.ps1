@@ -94,6 +94,11 @@ $helperEntries = @(
     'zombie/mdc/AnimalRequestGate.class',
     'zombie/mdc/AnimalRequestGate$Bucket.class',
     'zombie/mdc/MainLoopWatchdog.class',
+    'zombie/mdc/ListingQuery.class',
+    'zombie/mdc/ListingQuery$Fields.class',
+    'zombie/mdc/ListingQuery$Pending.class',
+    'zombie/mdc/ListingQuery$Fetch.class',
+    'zombie/mdc/ListingQuery$Proof.class',
     'zombie/mdc/AnimalLosGate.class',
     'zombie/mdc/AnimalLosScan.class',
     'zombie/mdc/VehicleRemoveGuard.class',
@@ -412,6 +417,9 @@ java "-Dmdc.mainLoopWatchdog=0" -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.Ma
 Assert-Ok "MainLoopWatchdogTest（off kill switch：零記錄零偵測）"
 java "-Dmdc.mainLoopWatchdogThresholdMs=999999" -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.MainLoopWatchdogTest clamp
 Assert-Ok "MainLoopWatchdogTest（threshold 上限 clamp）"
+
+Write-Host "[9-W125/10] 週期清單離線差分：簽章 jar、候選 agent 關／開、非除錯登記回執、W15 與關機重啟..."
+& "$R\patcher\tests-listing\run.ps1"
 
 # 退役（2026-09-02）：[9m/10] W16 動物卸載接手守衛測試隨刀移除（8 天全零遺失，
 # 觀測結論已達）。詳見 docs/patches.md 2ad。

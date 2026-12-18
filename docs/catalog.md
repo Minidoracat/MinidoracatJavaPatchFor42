@@ -2,7 +2,7 @@
 
 [English](catalog.en.md) | **繁體中文** · [回到 README](../README.zh-TW.md)
 
-本 repo 的所有修補，依類別分表：原版哪裡出錯、修補做什麼、有沒有回報給 TIS。第一欄的連結會開啟那項修補在 [patches.md](patches.md) 的技術說明（附 bytecode 證據的根因、安全論證、檢查、實測結果）。42.23.0 的伺服器修補共 96 個 patched class、312 個命中點、126 個 helper class。
+本 repo 的所有修補，依類別分表：原版哪裡出錯、修補做什麼、有沒有回報給 TIS。第一欄的連結會開啟那項修補在 [patches.md](patches.md) 的技術說明（附 bytecode 證據的根因、安全論證、檢查、實測結果）。42.23.0 的伺服器修補共 98 個 patched class、321 個命中點、131 個 helper class。
 
 
 狀態欄以 42.23.0 的預設值為準。每項伺服器修補都有 `-Dmdc.*` 開關可回原版（見各節）。**TIS** 欄：編號連到我們的論壇回報；「草稿」表示回報稿寫好了但還沒發；「未回報」表示還沒寫；「不回報」後面寫原因；「42.xx 已修」表示官方那一版已修好，所以不回報。42.22.2–42.23.0 由官方修掉（或前提失效）而退役的修補移到[官方已修](#官方已修)。
@@ -17,6 +17,7 @@
 | W40／W41 `processItems`（[2bc](patches.md#2bc)、[2bd](patches.md#2bd)） | 載車的背景執行緒直接寫 `IsoCell.processItems`，混進 null 後 `ProcessItems` 每 5 秒丟例外、清單不再縮減，chunk 載入時的線性 `contains` 讓伺服器凍結 5–16 秒（FPS 9.8 → 2–3）。 | W40 同一幀略過並移除 null；W41 把非主執行緒的登記排入佇列，由主執行緒補登記。 | [#103599](https://theindiestone.com/forums/topic/103599-42222-mp-dedicated-serverplayersvehicles-adds-the-ignition-key-to-isocellprocessitems-while-the-main-thread-uses-the-list-one-null-entry-then-breaks-processitems-until-restart/) |
 | hit 封包 null 守衛（[2c](patches.md#2c)） | `hit/Zombie.process` 與 `hit/Fall.process` 會解參考損壞封包留下的 null 欄位。 | 在呼叫 super 之前加 null 守衛。 | 未回報 |
 | W15 主迴圈看門狗（[2ac](patches.md#2ac)） | 凍結當下沒有任何 stack 可查。 | 純觀測：超過 5 秒沒有新的一幀就對主執行緒拍 stack。結果顯示剩下的凍結都來自同步的 `QueuedSaveAll`。 | 建議 [#100925](https://theindiestone.com/forums/topic/100925-42204-mp-dedicated-suggestion-full-world-save-queuedsaveall-blocks-the-main-loop-for-57-s-on-a-busy-server-consider-an-incremental-off-thread-cell-save/) |
+| W125 公開清單週期查詢（[2eh](patches.md#2eh)） | 更新公開清單時，伺服器主線會等名稱解析、連線與讀取。 | 背景只查一筆，主線重新核對資格並套用。逾時或失效就跳過這次註冊。日誌分辨套用與註冊回執，不改首次啟服。 | 未回報 |
 | W70 Bandit Raid 劇情無限迴圈（[2cf](patches.md#2cf)） | 死亡倖存者劇情 Bandit Raid 的內層放屍體迴圈重用外層的計數器，沒探索過、50–100 間房的建築抽到時外層永遠跑不完：主執行緒卡在載入那個 cell，一直生殭屍和屍體直到 heap 用盡（本服加新地圖後凍結 10 分鐘，關機存檔存下數萬隻殭屍和大量屍體）。 | 輪數上限改成 4（原版迴圈會結束的最大值），這些建築改照 40–49 間房的方式跑；更小的建築行為不變。 | [#98271](https://theindiestone.com/forums/topic/98271-42200-critical-server-main-thread-hangs-forever-when-a-short-typed-objectid-space-playerzombiedeadbodyvehicle-runs-out-of-free-ids-infinite-loop/)、[#103777](https://theindiestone.com/forums/topic/103777-42222-mp-bandit-raid-story-never-ends-in-a-building-with-50-100-rooms-the-main-thread-hangs-until-it-runs-out-of-memory/) |
 | W75 非主執行緒的每幀更新清單移除（[2cj](patches.md#2cj)） | 拖車裡有動物的車在 `ServerPlayersVehicles` 執行緒載入時，`IsoObject.removeFromWorld` 在那條執行緒呼叫 `IsoCell.addToProcessIsoObjectRemove`，讀寫主執行緒每幀在 `ProcessIsoObject` 改動的兩個 `HashSet`（本服 50 分鐘 20 次）。 | 把這些呼叫排隊，下一次 `ProcessIsoObject` 頭部在主執行緒、原版移除步驟之前執行，移除在同一輪生效；主執行緒加回同一物件時取消待移除，與原版加入時的行為相同。 | 未回報 |
 | W75-2 非主執行緒的每幀更新清單加入（[2ck](patches.md#2ck)） | `LoadChunk` 執行緒讀 chunk 檔時，屠宰鉤的建構子在那條執行緒呼叫 `IsoCell.addToProcessIsoObject`，寫入主執行緒每幀使用的清單與集合（本服重啟後 50 分鐘 81 次）。 | 與 W75 共用同一條 FIFO 佇列（加入與移除保留先後），下一次 `ProcessIsoObject` 頭部在主執行緒執行；直接移除同一物件時取消待加入，任何先後順序的結果都與原版相同。 | 未回報 |

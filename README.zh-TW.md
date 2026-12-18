@@ -64,6 +64,7 @@ bash -c "$(curl -fsSL https://github.com/Minidoracat/MinidoracatJavaPatchFor42/r
 - **頻寬**：動物完整快照重送（佔出向流量 38–40%）、製作站廣播（17.5%）、`VehicleCollide` 迴圈（單一 client 每秒 239 包）。（[網路](docs/catalog.md#網路頻寬與重送迴圈)）
 - **多人同步 bug**：讀條卡在 100%、殭屍隱形、隊友不在地圖上、車卡在地板下、動物區域消失或重複、PVE 死亡被公告成擊殺、物品很多的屍體放不進車廂或容器（64 KB 以內），以及跌倒沾上的髒污或流血沾上的血在自己畫面上看不到。（[多人同步正確性](docs/catalog.md#多人同步正確性)、[W120](docs/patches.md#2ec)、[W122](docs/patches.md#2ee)、[W123](docs/patches.md#2ef)）
 - **帳號與濫用**：伺服器端多驗證幾種 client 請求（建造、物件圖、物品資料與數值、書本已讀頁數、物件資料、衣物狀態、車輛碰撞授權），Steam 模式也擋 IP 封鎖，每個 Steam ID 的帳號數上限，並記下步行瞬移和不在駕駛座的人移動車輛。（[帳號與濫用](docs/catalog.md#帳號與濫用)）
+- **公開伺服器清單**：定期查詢慢時不再卡住遊戲主迴圈；回覆太晚會跳過這次註冊。日誌能查到每次定期註冊是否收到肯定回覆，但不能證明清單上仍看得到伺服器。啟服時第一次查詢不變。（[W125](docs/patches.md#2eh)）
 - **log 噪音**：已知的洗版訊息不再印出，反作弊與未知警告照常輸出。（[log 噪音](docs/catalog.md#log-噪音)）
 - **Linux native 崩潰**：尋路函式庫的崩潰與記憶體洩漏、Steam 網路函式庫的越界讀取。（[Native 防護](docs/catalog.md#native-防護linux-dedicated-server)）
 

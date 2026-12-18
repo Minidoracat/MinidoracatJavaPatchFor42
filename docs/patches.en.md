@@ -7509,6 +7509,20 @@ console (one line, the first time a packet is dropped):
 
 ---
 
+<a id="2eh"></a>
+## 2eh. Periodic public listing query (W125, dedicated server, on by default)
+
+In 42.23.0 `GameServer.main` calls `PublicServerUtil.update` at 4814. When due, vanilla calls `init` on the main thread. Its three-second connect timeout covers neither DNS nor the entire response. W125 collects replies at the `updateTick` read (7) and redirects only the `init` call here (20). The initial `init` / `insertOrUpdate` at 2734 / 2737, player count updates, local address lookup during registration and settings writes are unchanged.
+
+- The main thread retains the strict interval comparison, timestamps, name and description cleanup and public eligibility checks. One `ListingQuery` daemon fetches `serverVar` without accessing game state. The main thread checks for worker termination and matches the server, main thread, options, name, description, IP, timestamp and intervals before parsing the reply and calling the original registration path if eligible. It does not dispatch again using the old elapsed time on the collection tick. Periodic `[W125]` errors distinguish DNS failures, connect timeouts and read timeouts.
+- `ServerMap.QueueQuit`, `QueuedQuit` and `init(IsoMetaGrid)` invalidate old requests. The `BooleanConfigOption.setValue` hook invalidates a pending request only when its public or listing debug option is switched off, even if switched back on within one tick. Shutdown does not wait for the worker; restart cannot apply an old reply.
+- Connect and individual read timeouts are 3,000 ms each. The reply limit is 16 KiB. Results aged 5,000 ms or more at collection are discarded. This **does not cancel DNS**. If the worker is still alive, the server logs one `[W125]` expiry and neither queues nor spawns another query until it exits and a refresh is due. Repeated failures may cause the listing to lapse. Restart with `-Dmdc.listingQuery=off` to restore synchronous vanilla behavior.
+- In non-debug `DebugLog-server` (`LOG / General`), follow the same `[W125] periodic seq=7` within one startup. `start` begins a query. `applied` means the main thread applied an eligible reply; it may still skip registration. Only `result http=200 ack=1` confirms acknowledgement of a full registration. Status 100–599 means an HTTP response was observed. `http=0` or a missing result cannot tell whether the request went out. `ack=0` is not proof of rejection. Replies can arrive out of order: only a new `start` after the failure can establish recovery, stage by stage. Startup, player updates and the off switch produce none of these events. Current visibility requires a fresh list for the same mode.
+- Only the original full registration task at `callUrl` (13) receives the correlation token. The status comes from the existing read at `readResponse` (1); `lambda$callUrl$0` (48) observes the original exact `SUCCESS` comparison after trimming on the HTTP 200 branch. Both status checks must agree on 200. No extra reads or requests, no changes to vanilla warnings, and no URLs, addresses or response bodies in the new lines.
+- `SmokeCheck` checks method fingerprints and patched instructions. `patcher/tests-listing/run.ps1` compares vanilla and the signed game jar with the agent switch off and on, using an in-memory endpoint and resolver. With a 100 ms tick target, 2,000 ms W15 threshold and 3,250 ms injected lookup delay, the main thread must advance at least 25 ticks and the synchronous controls must stall. This is not a live network or whole-server benchmark.
+
+---
+
 <a id="3"></a>
 ## 3. Post-deployment verification checklist
 

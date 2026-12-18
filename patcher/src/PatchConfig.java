@@ -866,7 +866,42 @@ public final class PatchConfig {
         preupdate.headCall = new Patcher.HeadCall("zombie/mdc/MainLoopWatchdog", "tick",
                 "(Lzombie/network/ServerMap;)V");
         preupdate.expectedHits = 1;
+
+        // W125（docs/patches.md 2eh）：週期收件與送件；首啟仍直接呼叫原版 init。
+        String listing = "zombie/mdc/ListingQuery";
+        for (String name : new String[]{"QueueQuit", "QueuedQuit", "init"}) {
+            boolean init = name.equals("init");
+            var lifecycle = serverMap.method(name, init ? "(Lzombie/iso/IsoMetaGrid;)V" : "()V");
+            lifecycle.headCall = new Patcher.HeadCall(listing, init ? "restart" : "close", "()V", new int[0]);
+            lifecycle.expectedHits = 1;
+        }
         patches.add(serverMap);
+
+        var flag = new Patcher.ClassPatch("zombie/config/BooleanConfigOption");
+        var setFlag = flag.method("setValue", "(Z)V");
+        setFlag.headCall = new Patcher.HeadCall(listing, "option", "(Lzombie/config/BooleanConfigOption;I)V", new int[]{0, 1});
+        setFlag.expectedHits = 1;
+        patches.add(flag);
+
+        String publicUtil = "zombie/util/PublicServerUtil";
+        var publicList = new Patcher.ClassPatch(publicUtil);
+        var periodic = publicList.method("update", "()V");
+        periodic.fieldGetSwap = new Patcher.FieldGetSwap(Opcodes.GETSTATIC, publicUtil, "updateTick", "J", listing, "gate");
+        periodic.redirects.add(new Patcher.Site(Opcodes.INVOKESTATIC, publicUtil, "init", "()V", listing, "begin"));
+        periodic.expectedHits = 2;
+        var listingUrl = publicList.method("callUrl", "(Ljava/lang/String;)V");
+        listingUrl.redirects.add(new Patcher.Site(Opcodes.INVOKESTATIC, "zombie/util/Lambda", "invoker",
+                "(Ljava/lang/Object;Lzombie/util/lambda/Invokers$Params1$ICallback;)Ljava/lang/Runnable;", listing, "invoker"));
+        listingUrl.expectedHits = 1;
+        var listingRead = publicList.method("readResponse", "(Ljava/net/HttpURLConnection;)Ljava/lang/String;");
+        listingRead.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "java/net/HttpURLConnection",
+                "getResponseCode", "()I", listing, "responseCode"));
+        listingRead.expectedHits = 1;
+        var listingResult = publicList.method("lambda$callUrl$0", "(Ljava/lang/String;)V");
+        listingResult.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "java/lang/String", "equals",
+                "(Ljava/lang/Object;)Z", listing, "success"));
+        listingResult.expectedHits = 1;
+        patches.add(publicList);
 
         // 退役（2026-09-02）：W16 動物卸載接手守衛 observe。8 天正式服全零遺失
         // （s2Missed／queueFailures／sourceGap／cellNull／chunkNull／duplicateRemoved 全 0，

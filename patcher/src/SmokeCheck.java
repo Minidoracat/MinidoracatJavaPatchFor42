@@ -4155,6 +4155,7 @@ public final class SmokeCheck {
         failed += checkPveDeathLog(jar, distJava);
         failed += checkFallDirtSync(jar, distJava);
         failed += checkBleedBloodSync(jar, distJava);
+        failed += checkListingQuery(jar, distJava);
         failed += checkVehicleUpdateCuts(jar, distJava);
         failed += checkAnimalCuts(jar, distJava);
         failed += checkTeleportWatch(jar, distJava);
@@ -11024,6 +11025,53 @@ public final class SmokeCheck {
             String mutation = body == null ? "none" : wmIndexMutate(body);
             failed += check(tag + " SHA 鎖負對照：" + what + " " + mutation + " → SHA 鎖變紅",
                     got.equals(lock[3]) && !mutation.equals("none") && !sha256Hex(methodText(body)).equals(lock[3]));
+        }
+        return failed;
+    }
+
+    static int checkListingQuery(Path jar, Path distJava) throws Exception {
+        String util = "zombie/util/PublicServerUtil", map = "zombie/network/ServerMap";
+        String flag = "zombie/config/BooleanConfigOption", helper = "zombie/mdc/ListingQuery";
+        String[][] locks = {
+            {util, "init", "()V", "7286c0f6e79ccb87f78e840afda6cf9d2d277d36d7842069d3f8a2b8f77ee140"},
+            {util, "checkHacking", "(Ljava/lang/String;)Ljava/lang/String;", "f95fc56c8981ca548abaa738145e03fd62b7a72651923a65d392cf41cfb692a4"},
+            {util, "isPublic", "()Z", "484bc46b6ef2eadd20e3b05ea6c6a453feb5b3f55b27e8f8f6c2617d8e9a0bd7"},
+            {util, "insertOrUpdate", "()V", "0f230d7c49789e64147132eb2abc11bba7507ad166752783f4309a75f813f04a"},
+            {util, "insertDatas", "()V", "978b15eea606e5112b69e066e08f95ca39705a389d5c57c114ff5586ec12888e"},
+            {util, "updatePlayerCountIfChanged", "()V", "9e9289fbbe479ce8c410d837d6c9f39efe7a2c101147d035001bb895a6e3b887"},
+            {util, "updatePlayers", "()V", "3ea2fbaa9479c220be9f7892eafe8a90ad090e8a9aa0fa055365c466a6f5f399"},
+            {util, "callUrl", "(Ljava/lang/String;)V", "3710e11106acf5a2d6c1e2973b89145feca45cc33b84cc802e0086a0c34f2951"},
+            {util, "readResponse", "(Ljava/net/HttpURLConnection;)Ljava/lang/String;", "0f116ed33c86d70031b0be4aea82164cf13472952cdef6dff9ca4c689ebaf696"},
+            {util, "lambda$callUrl$0", "(Ljava/lang/String;)V", "52e35e8bddd8d7ea8c548e6913596efacd39d09a290d34d9574d8955537e8d5c"},
+            {util, "update", "()V", "d3971c4cd3de4dccb88df6a89ac572500aecd381f557c8dde848cdbbe48a94d9"},
+            {flag, "setValue", "(Z)V", "45632a830613fcae3dfcd1df02c6a9e59463a86d1d048f908b3c392ffb4f624f"},
+            {flag, "parse", "(Ljava/lang/String;)V", "1a552b11214458fb5b59371b3fa411a25a8b2bea4ad6b2515f0a5e932ede0b7b"},
+            {flag, "setValueFromObject", "(Ljava/lang/Object;)V", "4704977e4a9801579e488eba48355cfb1bafcc47ee4a0ce18b80c7cab02148d0"},
+            {flag, "resetToDefault", "()V", "7bce6aa14d452405b8d695bf6bfbd5e587de526317e10e42ae7f2680edb28ee7"},
+            {map, "init", "(Lzombie/iso/IsoMetaGrid;)V", "4700ae443a2c9627ea915af7cc155cf844f71b999565a9877e616e5245ec966e"},
+            {map, "QueueQuit", "()V", "677745f9fb67a994e917c3ae8f7234669fb7785abedc539aacc486c4d37c7d5f"},
+            {map, "QueuedQuit", "()V", "8431ce5c123a9e709f985c77c0423f6b028ef90f362fd0bf0201ce6d6cf682c3"}
+        };
+        int failed = shaLocks(jar, "W125", locks);
+        for (String[] lock : locks) {
+            String v = methodText(methodFromJar(jar, lock[0], lock[1], lock[2]));
+            String call = "    INVOKESTATIC " + helper + ".";
+            String expected = switch (lock[1]) {
+                case "update" -> v.replace("    GETSTATIC " + util + ".updateTick : J",
+                                "    GETSTATIC " + util + ".updateTick : J\n" + call + "gate (J)J")
+                        .replace("    INVOKESTATIC " + util + ".init ()V", call + "begin ()V");
+                case "callUrl" -> v.replace("    INVOKESTATIC zombie/util/Lambda.invoker ", call + "invoker ");
+                case "readResponse" -> v.replace("    INVOKEVIRTUAL java/net/HttpURLConnection.getResponseCode ()I",
+                        call + "responseCode (Ljava/net/HttpURLConnection;)I");
+                case "lambda$callUrl$0" -> v.replace("    INVOKEVIRTUAL java/lang/String.equals (Ljava/lang/Object;)Z",
+                        call + "success (Ljava/lang/String;Ljava/lang/Object;)Z");
+                case "setValue" -> afterTryBlocks(v, "    ALOAD 0\n    ILOAD 1\n" + call + "option (L" + flag + ";I)V\n");
+                case "QueueQuit", "QueuedQuit" -> afterTryBlocks(v, call + "close ()V\n");
+                case "init" -> lock[0].equals(map) ? afterTryBlocks(v, call + "restart ()V\n") : v;
+                default -> v;
+            };
+            failed += check("W125 逐指令核對 " + lock[0] + "." + lock[1],
+                    expected.equals(methodText(method(distJava, lock[0], lock[1], lock[2]))));
         }
         return failed;
     }
