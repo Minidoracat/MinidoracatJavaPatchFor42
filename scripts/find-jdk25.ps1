@@ -27,4 +27,6 @@ foreach ($from in $candidates.Keys) {
     $tried += "${from}: $jdk ($why)"
     Write-Host "Skipping ${from}: $jdk ($why)" -ForegroundColor Yellow
 }
-throw "JDK 25 not found. Tried:`n  $($tried -join "`n  ")`nSet JAVA_HOME to a JDK 25 root (e.g. `$env:JAVA_HOME = 'C:\Program Files\Zulu\zulu-25'), or: scoop install java/temurin25-jdk"
+# 清單用 Write-Host 印：pwsh 7 的錯誤框會把訊息裡的換行壓成空格，清單擠成一段
+Write-Host "JDK 25 not found. Tried:`n  $($tried -join "`n  ")" -ForegroundColor Red
+throw "JDK 25 not found (tried list above). Set JAVA_HOME to a JDK 25 root (e.g. `$env:JAVA_HOME = 'C:\Program Files\Zulu\zulu-25'), or: scoop install java/temurin25-jdk"
