@@ -1,7 +1,7 @@
 # W125：遊戲 class 只從簽章 jar 載入。原版僅帶 W15 觀測器，不放任何手術後的 class。
 $ErrorActionPreference = 'Stop'
 $r = (Resolve-Path "$PSScriptRoot\..\..").Path
-$bin = "$env:USERPROFILE\scoop\apps\temurin25-jdk\current\bin"
+$bin = "$(& "$r\scripts\find-jdk25.ps1")\bin"
 $jar = "$r\work\projectzomboid.jar"
 $agent = "$r\dist\mdc-javapatch-agent.jar"
 $tmp = New-Item -ItemType Directory "$r\work\listing-$([guid]::NewGuid())"

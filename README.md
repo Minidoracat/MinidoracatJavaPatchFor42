@@ -94,7 +94,7 @@ At ~63 players the main loop held 9.4–10.1 FPS with every patch counter report
 
 ## Server: build and deploy
 
-Requirements: JDK 25 (the 42.22 jar is class file version 69) and the server's `projectzomboid.jar`.
+Requirements: JDK 25 (the 42.22 jar is class file version 69) and the server's `projectzomboid.jar`. The build scripts use `JAVA_HOME` if it points to a JDK 25, otherwise Scoop's `temurin25-jdk`; any other version is skipped (`scripts/find-jdk25.ps1`).
 
 ```powershell
 copy <serverfiles>\java\projectzomboid.jar work\

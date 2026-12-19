@@ -5,11 +5,11 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $R = $PSScriptRoot
 
-# 鎖定 JDK 25（scoop temurin25-jdk），不依賴 PATH 順序
-$JDK = "$env:USERPROFILE\scoop\apps\temurin25-jdk\current"
-if (-not (Test-Path "$JDK\bin\javac.exe")) { throw "找不到 JDK 25（$JDK）——scoop install java/temurin25-jdk" }
+# 鎖定 JDK 25（JAVA_HOME 或 scoop temurin25-jdk，見 scripts\find-jdk25.ps1），不依賴 PATH 順序
+$JDK = & "$R\scripts\find-jdk25.ps1"
 Set-Alias -Name javac -Value "$JDK\bin\javac.exe"
 Set-Alias -Name java -Value "$JDK\bin\java.exe"
+Set-Alias -Name jar -Value "$JDK\bin\jar.exe"
 
 # $ErrorActionPreference 攔不住原生程式的非零退出碼——每步都要顯式驗 $LASTEXITCODE
 function Assert-Ok([string]$step) {
