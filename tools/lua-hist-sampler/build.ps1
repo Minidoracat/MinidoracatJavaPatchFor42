@@ -2,8 +2,7 @@
 # 用法：pwsh -NoProfile -File tools/lua-hist-sampler/build.ps1
 # --release 21：和 2026-09-28 起用的那份 jar 的 class 逐位元組相同；jar 本身的 SHA 會因壓縮檔中繼資料而不同
 $ErrorActionPreference = 'Stop'
-$JDK = "$env:USERPROFILE\scoop\apps\temurin25-jdk\current"
-if (-not (Test-Path "$JDK\bin\javac.exe")) { throw "找不到 JDK 25（$JDK）——scoop install java/temurin25-jdk" }
+$JDK = & "$PSScriptRoot\..\..\scripts\find-jdk25.ps1"
 $out = Join-Path (Resolve-Path "$PSScriptRoot\..\..") 'work\lua-hist-sampler'
 Remove-Item -Recurse -Force "$out\classes", "$out\lua-hist-sampler.jar" -ErrorAction SilentlyContinue
 

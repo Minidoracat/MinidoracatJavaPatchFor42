@@ -4,10 +4,9 @@ param()
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $R = $PSScriptRoot
-$JDK = "$env:USERPROFILE\scoop\apps\temurin25-jdk\current"
+$JDK = & "$R\scripts\find-jdk25.ps1"
 $JAVA = Join-Path $JDK 'bin/java.exe'
 $JAVAC = Join-Path $JDK 'bin/javac.exe'
-if (-not (Test-Path -LiteralPath $JAVAC)) { throw '找不到 JDK 25' }
 $JAR = Join-Path $R 'work/projectzomboid.jar'
 if (-not (Test-Path -LiteralPath $JAR)) { throw '缺 work/projectzomboid.jar' }
 $GAME_VERSION = '42.23.0'

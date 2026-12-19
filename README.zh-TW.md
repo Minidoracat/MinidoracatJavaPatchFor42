@@ -90,7 +90,7 @@ bash -c "$(curl -fsSL https://github.com/Minidoracat/MinidoracatJavaPatchFor42/r
 
 ## 伺服器：建置與部署
 
-需求：JDK 25（42.22 的 jar 是 class file 版本 69）與伺服器的 `projectzomboid.jar`。
+需求：JDK 25（42.22 的 jar 是 class file 版本 69）與伺服器的 `projectzomboid.jar`。建置腳本先用 `JAVA_HOME`（要是 JDK 25），否則用 Scoop 的 `temurin25-jdk`，其他版本會略過（`scripts/find-jdk25.ps1`）。
 
 ```powershell
 copy <serverfiles>\java\projectzomboid.jar work\
