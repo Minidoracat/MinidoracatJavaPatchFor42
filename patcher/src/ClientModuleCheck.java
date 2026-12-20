@@ -5,11 +5,14 @@ import java.util.List;
 import java.util.jar.JarFile;
 
 import org.objectweb.asm.ClassReader;
-import org.objectweb.asm.ClassVisitor;
-import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Handle;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.FieldInsnNode;
+import org.objectweb.asm.tree.InsnList;
+import org.objectweb.asm.tree.InvokeDynamicInsnNode;
+import org.objectweb.asm.tree.LdcInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 import org.objectweb.asm.tree.VarInsnNode;
@@ -32,12 +35,27 @@ public final class ClientModuleCheck {
             int lookups = 0;
             for (MethodNode m : server.methods) lookups += calls(m, "zombie/commands/CommandBase", "findCommandCls", find);
             require(lookups == 1, "vanilla 前提：GameServer 全 class 只有 handleServerCommand 這一個 CommandBase.findCommandCls");
-            // SHA 鎖只抓方法本體變動；遊戲更新多出新的指令來源時，靠呼叫者數量擋下來重新盤點
-            int handlers = 0;
-            for (MethodNode m : server.methods) handlers += calls(m, owner, "handleServerCommand", desc);
-            require(handlers == 3, "vanilla 前提：handleServerCommand 恰3個呼叫者（主控台、rcon、receiveReceiveCommand）；新來源需重新盤點");
-            require(jarCalls(jarPath, owner, "rcon", "(Ljava/lang/String;)Ljava/lang/String;") == 2,
-                    "vanilla 前提：全 jar 呼叫 GameServer.rcon 恰2處（RCON、DiscordBot）；新來源需重新盤點");
+            // SHA 鎖只抓方法本體變動；遊戲更新多出新的指令來源時，靠全 jar 參照清冊擋下來重新盤點。
+            // 清冊含任何 descriptor 的同名方法、欄位存取與 invokedynamic／ldc 的 method handle，一減一增也會變紅。
+            selfTestRefs();
+            requireRefs(jarPath, owner, "handleServerCommand", List.of(
+                    "zombie/network/GameServer.main([Ljava/lang/String;)V call",
+                    "zombie/network/GameServer.rcon(Ljava/lang/String;)Ljava/lang/String; call",
+                    "zombie/network/GameServer.receiveReceiveCommand(Lzombie/core/network/ByteBufferReader;Lzombie/core/raknet/UdpConnection;S)V call"),
+                    "主控台、rcon、遊戲內");
+            requireRefs(jarPath, owner, "rcon", List.of(
+                    "zombie/network/DiscordBot.receiveMessage(Lorg/javacord/api/event/message/MessageCreateEvent;)V call",
+                    "zombie/network/RCONServer$ExecCommand.update()V call"),
+                    "Discord 執行緒、RCON 主執行緒");
+            String main = "zombie/network/GameServer.main([Ljava/lang/String;)V field";
+            String stdin = "zombie/network/GameServer.lambda$launchCommandHandler$0()V field";
+            requireRefs(jarPath, owner, "consoleCommands", List.of("zombie/network/GameServer.<clinit>()V field",
+                    stdin, stdin, stdin, main, main, main, main), "主控台佇列：stdin 執行緒放入、主迴圈取出");
+            String rconMain = "zombie/network/RCONServer.updateMain()V field";
+            requireRefs(jarPath, "zombie/network/RCONServer", "toMain", List.of(
+                    "zombie/network/RCONServer$ClientThread.handlePacket(IILjava/lang/String;)V field",
+                    "zombie/network/RCONServer.<init>(ILjava/lang/String;Z)V field", rconMain, rconMain),
+                    "RCON 佇列：連線執行緒放入、主執行緒取出");
             MethodNode after = method(patched(output, owner), "handleServerCommand", desc);
             require(calls(before, "zombie/commands/CommandBase", "findCommandCls", find) == 1,
                     "vanilla 前提：handleServerCommand 恰一個 CommandBase.findCommandCls");
@@ -134,30 +152,65 @@ public final class ClientModuleCheck {
         return count;
     }
 
-    private static int jarCalls(Path jarPath, String owner, String name, String desc) throws Exception {
-        int[] count = {0};
-        MethodVisitor counter = new MethodVisitor(Opcodes.ASM9) {
-            @Override
-            public void visitMethodInsn(int opcode, String o, String n, String d, boolean itf) {
-                if (o.equals(owner) && n.equals(name) && d.equals(desc)) count[0]++;
-            }
-        };
-        ClassVisitor visitor = new ClassVisitor(Opcodes.ASM9) {
-            @Override
-            public MethodVisitor visitMethod(int access, String n, String d, String sig, String[] ex) {
-                return counter;
-            }
-        };
+    private static void requireRefs(Path jarPath, String owner, String name, List<String> expected, String what) throws Exception {
+        List<String> got = new ArrayList<>();
         try (JarFile jar = new JarFile(jarPath.toFile())) {
             for (var entries = jar.entries(); entries.hasMoreElements(); ) {
                 var entry = entries.nextElement();
                 if (!entry.getName().endsWith(".class")) continue;
+                ClassNode node = new ClassNode();
                 try (var in = jar.getInputStream(entry)) {
-                    new ClassReader(in).accept(visitor, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+                    new ClassReader(in).accept(node, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
                 }
+                got.addAll(refs(node, owner, name));
             }
         }
-        return count[0];
+        got.sort(null);
+        if (!got.equals(expected)) System.out.println("  實際清冊 " + owner + "." + name + "：" + got);
+        require(got.equals(expected), "vanilla 前提：全 jar 參照 " + owner + "." + name + " 的清冊不變（" + what + "）；新來源需重新盤點");
+    }
+
+    /** node 裡對 owner.name 的參照，每處一筆「class.method desc 種類」：任何 descriptor 的呼叫、欄位存取、indy／ldc 的 method handle。 */
+    static List<String> refs(ClassNode node, String owner, String name) {
+        List<String> found = new ArrayList<>();
+        for (MethodNode m : node.methods) {
+            String at = node.name + "." + m.name + m.desc;
+            for (AbstractInsnNode in : m.instructions) {
+                if (in instanceof MethodInsnNode c && c.owner.equals(owner) && c.name.equals(name)) found.add(at + " call");
+                else if (in instanceof FieldInsnNode f && f.owner.equals(owner) && f.name.equals(name)) found.add(at + " field");
+                else if (in instanceof InvokeDynamicInsnNode indy) {
+                    if (handle(indy.bsm, owner, name)) found.add(at + " indy");
+                    for (Object arg : indy.bsmArgs) if (handle(arg, owner, name)) found.add(at + " indy");
+                } else if (in instanceof LdcInsnNode ldc && handle(ldc.cst, owner, name)) found.add(at + " ldc");
+            }
+        }
+        return found;
+    }
+
+    private static boolean handle(Object value, String owner, String name) {
+        return value instanceof Handle h && h.getOwner().equals(owner) && h.getName().equals(name);
+    }
+
+    // 負對照：清冊掃描真的看得到 method reference、ldc handle、欄位存取與別的 descriptor
+    private static void selfTestRefs() {
+        String gs = "zombie/network/GameServer";
+        Handle rcon = new Handle(Opcodes.H_INVOKESTATIC, gs, "rcon", "(Ljava/lang/String;)Ljava/lang/String;", false);
+        MethodNode m = new MethodNode(Opcodes.ACC_STATIC, "probe", "()V", null, null);
+        InsnList code = m.instructions;
+        code.add(new InvokeDynamicInsnNode("apply", "()Ljava/util/function/Function;",
+                new Handle(Opcodes.H_INVOKESTATIC, "java/lang/invoke/LambdaMetafactory", "metafactory",
+                        "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;", false),
+                org.objectweb.asm.Type.getType("(Ljava/lang/Object;)Ljava/lang/Object;"), rcon,
+                org.objectweb.asm.Type.getType("(Ljava/lang/String;)Ljava/lang/String;")));
+        code.add(new LdcInsnNode(rcon));
+        code.add(new FieldInsnNode(Opcodes.GETSTATIC, gs, "consoleCommands", "Ljava/util/ArrayList;"));
+        code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, gs, "rcon", "(Ljava/lang/String;I)Ljava/lang/String;", false));
+        ClassNode probe = new ClassNode();
+        probe.name = "Probe";
+        probe.methods.add(m);
+        require(refs(probe, gs, "rcon").equals(List.of("Probe.probe()V indy", "Probe.probe()V ldc", "Probe.probe()V call"))
+                && refs(probe, gs, "consoleCommands").equals(List.of("Probe.probe()V field")),
+                "清冊負對照：method reference、ldc handle、新 overload 與欄位存取都會進清冊");
     }
 
     private static List<AbstractInsnNode> real(MethodNode node) {

@@ -1,6 +1,7 @@
 package zombie.mdc;
 
 import java.io.BufferedWriter;
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -73,13 +74,14 @@ public final class MdcProfiler {
             if (active != null) return failure("already-recording", "A capture is already recording.");
             if (last != null && "saving".equals(last.state)) return failure("saving", "The previous capture is still being saved.");
             Recording recording = null;
+            Path output = null;
             try {
                 Path root = Path.of(ZomboidFileSystem.instance.getCacheDir(), "Lua", "MinidoracatDevProfiler", "captures");
                 String side = GameServer.server ? "server" : GameClient.client ? "client" : "single";
                 String pzVersion = String.valueOf(Core.getInstance().getVersion());
                 String id = Instant.now().toString().replace(':', '-') + "-" + UUID.randomUUID();
                 Files.createDirectories(root);
-                Path output = Files.createDirectory(root.resolve(id));
+                output = Files.createDirectory(root.resolve(id));
                 recording = new Recording(Configuration.getConfiguration("default"));
                 recording.setName("MinidoracatDevProfiler-" + id);
                 recording.setMaxSize(64L * 1024 * 1024);
@@ -104,6 +106,8 @@ public final class MdcProfiler {
                 return result;
             } catch (Exception e) {
                 if (recording != null) recording.close();
+                // 開錄失敗時資料夾還沒寫進任何東西：刪掉，免得服主的 captures/ 多出空資料夾；刪不掉不影響回覆
+                if (output != null) try { Files.deleteIfExists(output); } catch (IOException ignored) {}
                 return failure("start-failed", brief(e));
             }
         }

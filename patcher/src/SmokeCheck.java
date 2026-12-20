@@ -71,6 +71,12 @@ public final class SmokeCheck {
                 {"zombie/network/DiscordBot", "receiveMessage", "(Lorg/javacord/api/event/message/MessageCreateEvent;)V", "24c82e9871869f5c28363e12e8ebc88f27cfe616e4c7707d1c84043b573fd09d"},
                 {"zombie/commands/CommandBase", "<init>",
                         "(Ljava/lang/String;Lzombie/characters/Role;Ljava/lang/String;Lzombie/core/raknet/UdpConnection;)V", "c16afe2b8615f2fe83125f4c025f443771900bd01fa6c3f392036e416db67bcd"},
+                // 主控台佇列在 main 裡取出、以 connection null 派送：main 加了別的指令來源，清冊看不出來，靠這個鎖
+                {gs, "main", "([Ljava/lang/String;)V", "f3b06bd70283eebd96c3a5b17c6b09a0568a931f62bc46e58ee237e3b8a20445"},
+                // 兩個佇列的放入端：主控台只讀 stdin、RCON 驗過密碼才排進主執行緒；ClientModuleCheck 另鎖兩個佇列的全 jar 存取清冊
+                {gs, "lambda$launchCommandHandler$0", "()V", "95909bf5b369d9a9ac470440c6789b2fcd527b1b3e622389b1f380a199c0fd46"},
+                {"zombie/network/RCONServer$ClientThread", "handlePacket", "(IILjava/lang/String;)V", "4a9e80cd926b9df5780e0e61c8c969fcc796c54c9cde90a14da86c67c518ec7c"},
+                {"zombie/network/RCONServer$ExecCommand", "update", "()V", "bafd6202975d349c8c5d2d255e321d9a976f8f7f7ce55eebf4576e9d0d73e155"},
             }) > 0) {
                 System.exit(1);
             }

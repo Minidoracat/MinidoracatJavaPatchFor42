@@ -124,7 +124,10 @@ Write-Host "[4/7] 打包 agent jar..."
 java -cp "$OUT;$ASM_CP" AgentJarBuilder $JAR "$DIST\java" "$DIST\manifest.txt" $AGENT_CLASSES $version $builtAt `
     "$DIST\mdc-javapatch-agent.jar" "$DIST\agent-manifest.txt"
 Assert-Ok 'AgentJarBuilder'
-Copy-Item "$R\deploy\install.sh", "$R\deploy\uninstall.sh" $DIST -Force
+Copy-Item "$R\deploy\install.sh", "$R\deploy\uninstall.sh", "$R\deploy\manage-server.sh" $DIST -Force
+# 服主選單與正式包同一份：在這個資料夾執行 manage-server.sh 就是裝分析器版
+& "$R\scripts\i18n.ps1" export-tsv -Strict -Prefix 'server.', 'lang.', 'common.' -Out "$DIST\mdc-i18n-server.tsv"
+Assert-Ok 'i18n export-tsv（dist-server-profiler\mdc-i18n-server.tsv）'
 
 Write-Host "[5/7] 連結（-Xverify:all）、JVMS 資料流、守衛語意（正式 server 全部檢查＋兩處新掛點）..."
 java -Xverify:all -cp $OUT LoadCheck "$DIST\java" $TJ "$DIST\manifest.txt"
@@ -177,4 +180,6 @@ if (-not (Test-Path -LiteralPath $bash)) { throw "找不到 Git Bash（$bash）�
 $env:MDC_DIST_DIR = $DIST -replace '\\', '/'
 try { & $bash "$R\patcher\tests\install-roundtrip.sh" } finally { Remove-Item Env:MDC_DIST_DIR }
 Assert-Ok 'install-roundtrip.sh（dist-server-profiler）'
-Write-Host "完成：dist-server-profiler\mdc-javapatch-agent.jar ＋ agent-manifest.txt ＋ manifest.txt ＋ install/uninstall.sh（$version；只給隔離測試服）"
+& $bash "$R\patcher\tests\variant-menu-smoke.sh"
+Assert-Ok 'variant-menu-smoke.sh'
+Write-Host "完成：dist-server-profiler\mdc-javapatch-agent.jar ＋ agent-manifest.txt ＋ manifest.txt ＋ install/uninstall.sh ＋ manage-server.sh ＋ mdc-i18n-server.tsv（$version；只給隔離測試服）"
