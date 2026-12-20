@@ -92,7 +92,7 @@ public final class MdcProfiler {
                 long now = System.nanoTime();
                 Capture capture = new Capture(++sequence, id, selected, seconds, now, output, side, pzVersion, recording);
                 ensureWorker();
-                capture.expiry = worker.schedule(() -> finish(capture, "timeout", null),
+                capture.expiry = worker.schedule(() -> finish(capture, "timeout", null, capture.starter),
                         (long) (seconds * 1_000_000_000d), TimeUnit.NANOSECONDS);
                 // 期限任務排定後才發布：start 失敗時不留下永遠回報 recording 的假 capture。
                 last = capture;
@@ -115,7 +115,7 @@ public final class MdcProfiler {
 
     public static Map<String, Object> stop() {
         Capture capture = active;
-        if (capture != null) finish(capture, "stop", null, ownOpen(capture));
+        if (capture != null) finish(capture, "stop", null, LOCAL.get());
         Capture resultCapture = capture == null ? last : capture;
         Map<String, Object> result = head(resultCapture);
         result.put("ok", true);
@@ -170,7 +170,7 @@ public final class MdcProfiler {
         if (capture == null) return null;
         try {
             if (System.nanoTime() >= capture.deadlineNs) {
-                finish(capture, "timeout", null);
+                finish(capture, "timeout", null, capture.starter);
                 return null;
             }
             if (!(function instanceof LuaClosure closure) || closure.prototype == null) {
@@ -400,22 +400,23 @@ public final class MdcProfiler {
     }
 
     /**
-     * stop 一定是從某個 Lua callback 裡呼叫的（按鈕、指令、事件），包住這次呼叫的入口必然還沒返回：
-     * 那不是資料缺口，不算 unfinished；這幾次呼叫本身也不進統計。別條執行緒上還沒返回的入口照算。
+     * 收尾那一刻 state 那條執行緒上還沒返回、屬於這個 capture 的入口（巢狀入口與開著的具名區段都算）；呼叫端持有 capture.lock。
+     * 這些呼叫是被收尾截斷，不是資料缺口：不算 unfinished，本身也不進統計（close 看到 closed 就不記）。
+     * stop 一定是從某個 Lua callback 裡呼叫的（按鈕、指令、事件），免計呼叫 stop 的那條；到期免計開錄的那條，也就是遊戲執行緒
+     * （client 由 Lua bridge 開錄，伺服器指令只在 GameServer.mainThread 執行），期限隨時可能落在它的 callback 中間。
+     * 別條執行緒上還沒返回的入口照算。掃整排 Frame、不讀 depth：期限任務在另一條執行緒，depth 也會在別的 capture 的鎖下變動。
      */
-    private static long ownOpen(Capture capture) {
-        ThreadState state = LOCAL.get();
+    private static long openOn(ThreadState state, Capture capture) {
         long open = 0;
-        for (int i = 0; i < state.depth; i++) {
-            Frame frame = state.frames[i];
-            if (frame.capture == capture && frame.source != null) open++;
+        for (Frame frame : state.frames) {
+            if (frame.live && frame.capture == capture && frame.source != null) open++;
         }
         return open;
     }
 
-    private static void finish(Capture capture, String reason, String error) { finish(capture, reason, error, 0); }
+    private static void finish(Capture capture, String reason, String error) { finish(capture, reason, error, null); }
 
-    private static void finish(Capture capture, String reason, String error, long excused) {
+    private static void finish(Capture capture, String reason, String error, ThreadState excused) {
         synchronized (LIFECYCLE) {
             synchronized (capture.lock) {
                 if (capture.closed) return;
@@ -424,7 +425,7 @@ public final class MdcProfiler {
                 capture.endUtc = Instant.now().toString();
                 capture.stopReason = reason;
                 if (error != null && capture.error == null) capture.error = error;
-                capture.unfinished = capture.openSelected - excused;
+                capture.unfinished = capture.openSelected - (excused == null ? 0 : openOn(excused, capture));
                 capture.dropped += capture.unfinished;
                 capture.state = "saving";
                 if (active == capture) active = null;
@@ -582,6 +583,8 @@ public final class MdcProfiler {
         final Object lock = new Object();
         final long sequence, startNs, deadlineNs, tokenFloor;
         final String id, filter, startUtc, side, pzVersion;
+        // 開錄的那條執行緒（建構在 start 裡）：到期時它還開著的入口免計（openOn）
+        final ThreadState starter = LOCAL.get();
         final double seconds;
         final Path output;
         final Recording recording;

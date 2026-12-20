@@ -27,11 +27,13 @@ public final class MdcProfilerBehaviorTest {
             deadlineWithoutPolling();
             stopDuringCallbackIsIncomplete();
             stopFromItsOwnCallbackIsComplete();
+            deadlineDuringGameThreadCallbackIsComplete();
+            deadlineSeenInsideGameThreadCallbackIsComplete();
             oldCaptureCannotConsumeNewSamples();
             failedStartLeavesNoFolder(cache);
             require(!Boolean.TRUE.equals(MdcProfiler.start(Double.NaN, "").get("ok")), "NaN duration accepted");
             require(!Boolean.TRUE.equals(MdcProfiler.start(301, "").get("ok")), "unbounded duration accepted");
-            System.out.println("PASS profiler behavior: real Kahlua return/failure/nesting, identity/filter quotas, thread/token ownership, autonomous deadline, incomplete and next-capture isolation");
+            System.out.println("PASS profiler behavior: real Kahlua return/failure/nesting, identity/filter quotas, thread/token ownership, autonomous deadline, game-thread deadline excuse, incomplete and next-capture isolation");
         } finally { clean(cache); }
     }
 
@@ -327,6 +329,95 @@ public final class MdcProfilerBehaviorTest {
                     "stop excused a callback still running on another thread: " + other);
         } finally { release.countDown(); blocked.join(); }
         if (failure.get() != null) throw new AssertionError(failure.get());
+    }
+
+    /**
+     * 期限任務（另一條執行緒）收尾時，開錄的遊戲執行緒正在 callback 裡（含裡面開著的具名區段）：
+     * 那是被錄製邊界截斷，不算缺口、也不進統計；別條執行緒上還沒返回的照算。
+     */
+    private static void deadlineDuringGameThreadCallbackIsComplete() throws Exception {
+        LuaContext lua = context();
+        // 遊戲執行緒停在 callback 裡直到 capture 收尾：這段期間不會再進任何入口，只有期限任務能收尾
+        lua.env.rawset("holdPastDeadline", (JavaFunction) (frame, count) -> {
+            long token = MdcProfiler.beginNamed("Probe:hot");
+            long end = System.nanoTime() + 120_000_000_000L;
+            while (MdcProfiler.isRecording() && System.nanoTime() < end) {
+                try { Thread.sleep(5); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+            }
+            MdcProfiler.endNamed(token);
+            return 0;
+        });
+        LuaClosure finished = lua.compile("/mods/Probe/42/media/lua/client/finished.lua", "return 1");
+        LuaClosure hot = lua.compile("/mods/Probe/42/media/lua/client/hot.lua", "holdPastDeadline(); return true");
+        start(1, "Probe");
+        Path alone = output();
+        lua.call(finished);
+        lua.call(hot);
+        require(!MdcProfiler.isRecording(), "deadline task did not finish while the game thread was inside a callback");
+        await(() -> !"saving".equals(snapshot().get("state")), "deadline during game-thread callback writer completion");
+        var meta = metadata(alone);
+        require("timeout".equals(meta.getString("stopReason")) && meta.getBoolean("complete")
+                && meta.getLong("dropped") == 0 && meta.getLong("unfinished") == 0,
+                "deadline cut through the game thread's callback and marked the capture incomplete: " + meta);
+        requireDeadlineOnTime(meta);
+        require(rows().size() == 1 && number(row("finished.lua"), "calls") == 1,
+                "the call cut short by the deadline was exported as a finished call: " + rows());
+
+        LuaClosure template = lua.compile("/mods/Probe/42/media/lua/client/blocked.lua", "block(); return true");
+        CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        start(1, "Probe");
+        Path shared = output();
+        Thread blocked = blockedCallback(template, entered, release, failure);
+        try {
+            require(entered.await(5, java.util.concurrent.TimeUnit.SECONDS), "blocked callback did not start");
+            lua.call(hot);
+            await(() -> !"saving".equals(snapshot().get("state")), "deadline with another thread in flight");
+            var other = metadata(shared);
+            require("timeout".equals(other.getString("stopReason")) && !other.getBoolean("complete")
+                    && other.getLong("unfinished") == 1 && other.getLong("dropped") == 1,
+                    "deadline excused a callback still running on another thread: " + other);
+        } finally { release.countDown(); blocked.join(); }
+        if (failure.get() != null) throw new AssertionError(failure.get());
+    }
+
+    /** 期限任務排不上時，遊戲執行緒在 callback 裡再進一個入口才看到期限、由 enter() 自己收尾：外層這次同樣免計。 */
+    private static void deadlineSeenInsideGameThreadCallbackIsComplete() throws Exception {
+        LuaContext lua = context();
+        LuaClosure late = lua.compile("/mods/Probe/42/media/lua/client/late.lua", "return 1");
+        lua.env.rawset("enterAfterDeadline", (JavaFunction) (frame, count) -> {
+            while (((Number) MdcProfiler.snapshot(1).get("remainingSeconds")).doubleValue() > 0) {
+                try { Thread.sleep(5); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+            }
+            lua.caller.pcallvoid(lua.thread, late, new Object[0]);
+            return 0;
+        });
+        LuaClosure outer = lua.compile("/mods/Probe/42/media/lua/client/outer-late.lua", "enterAfterDeadline(); return true");
+        // 先佔住唯一的 worker 執行緒，期限任務跑不了：收尾只能來自 enter() 的期限檢查
+        java.lang.reflect.Field field = MdcProfiler.class.getDeclaredField("worker");
+        field.setAccessible(true);
+        var worker = (java.util.concurrent.ScheduledThreadPoolExecutor) field.get(null);
+        require(worker != null, "profiler worker was not created by the earlier captures");
+        CountDownLatch busy = new CountDownLatch(1), release = new CountDownLatch(1);
+        worker.execute(() -> {
+            busy.countDown();
+            try { release.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        });
+        Path directory;
+        try {
+            require(busy.await(5, java.util.concurrent.TimeUnit.SECONDS), "worker blocker did not start");
+            start(1, "Probe");
+            directory = output();
+            lua.call(outer);
+            require(!MdcProfiler.isRecording(), "an entry after the deadline did not finish the capture");
+        } finally { release.countDown(); }
+        await(() -> !"saving".equals(snapshot().get("state")), "deadline seen by enter() writer completion");
+        var meta = metadata(directory);
+        require("timeout".equals(meta.getString("stopReason")) && meta.getBoolean("complete")
+                && meta.getLong("dropped") == 0 && meta.getLong("unfinished") == 0,
+                "enter() deadline check marked the game thread's own open callback as unfinished: " + meta);
+        requireDeadlineOnTime(meta);
+        require(meta.getInt("rowsWritten") == 0, "a call cut short or started after the deadline was exported: " + rows());
     }
 
     // await 的期限只擋卡死（機器忙時要等很久）；期限有沒有準時觸發另外看 metadata：停止那一刻算的長度不該比要求的多太多
