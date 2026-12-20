@@ -62,7 +62,7 @@
   "plan.key-m-keep": "[M] Mantener el límite de memoria en {current} MB",
   "plan.key-m-raise": "[M] Subir el límite de memoria a {to} MB",
   "plan.key-n": "[N] Cancelar",
-  "plan.key-v": "[V] Cambiar versión",
+  "plan.key-v": "[V] Cambiar a Estándar / Poca memoria / Compatible",
   "plan.key-y": "[Y] Empezar instalación",
   "plan.memory-keep": "Límite de memoria: {current} MB (sin cambios)",
   "plan.memory-raise": "Límite de memoria: {from} -> {to} MB",

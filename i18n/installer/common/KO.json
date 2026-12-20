@@ -62,7 +62,7 @@
   "plan.key-m-keep": "[M] 메모리 상한을 {current} MB로 유지",
   "plan.key-m-raise": "[M] 메모리 상한을 {to} MB로 높이기",
   "plan.key-n": "[N] 취소",
-  "plan.key-v": "[V] 버전 변경",
+  "plan.key-v": "[V] 표준/저메모리/호환 중 다시 선택",
   "plan.key-y": "[Y] 설치 시작",
   "plan.memory-keep": "메모리 상한: {current} MB (변경 없음)",
   "plan.memory-raise": "메모리 상한: {from} -> {to} MB",

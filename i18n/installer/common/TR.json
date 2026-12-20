@@ -62,7 +62,7 @@
   "plan.key-m-keep": "[M] Bellek sınırını {current} MB olarak tut",
   "plan.key-m-raise": "[M] Bellek sınırını yükselt: {to} MB",
   "plan.key-n": "[N] İptal",
-  "plan.key-v": "[V] Sürümü değiştir",
+  "plan.key-v": "[V] Seç: Standart / Düşük bellek / Uyumlu",
   "plan.key-y": "[Y] Kurulumu başlat",
   "plan.memory-keep": "Bellek sınırı: {current} MB (değişmeyecek)",
   "plan.memory-raise": "Bellek sınırı: {from} -> {to} MB",

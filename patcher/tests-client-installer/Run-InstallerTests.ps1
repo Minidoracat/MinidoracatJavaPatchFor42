@@ -1475,7 +1475,7 @@ try {
     $got = [System.IO.File]::ReadAllBytes((GameFile $LAUNCHER_REL))
     Check ($r.Code -eq 0 -and [Convert]::ToBase64String($got) -ceq [Convert]::ToBase64String([byte[]]$want)) '位元組等於原檔只把 3072 換成 8192'
 
-    Start-Case '79. 選單安裝走計畫卡：預選調高記憶體，[V] 換版本'
+    Start-Case '79. 選單安裝走計畫卡：預選調高記憶體，[V] 改選省記憶體版'
     Reset-GameDir
     $env:MDC_PATCHES_TEST_RAM_GB = '32'
     try {

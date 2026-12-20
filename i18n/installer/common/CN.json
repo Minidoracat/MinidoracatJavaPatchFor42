@@ -62,7 +62,7 @@
   "plan.key-m-keep": "[M] 内存上限保持 {current} MB",
   "plan.key-m-raise": "[M] 将内存上限提高到 {to} MB",
   "plan.key-n": "[N] 取消",
-  "plan.key-v": "[V] 更换版本",
+  "plan.key-v": "[V] 改选标准／低内存／兼容版",
   "plan.key-y": "[Y] 开始安装",
   "plan.memory-keep": "内存上限：{current} MB（不变）",
   "plan.memory-raise": "内存上限：{from} -> {to} MB",

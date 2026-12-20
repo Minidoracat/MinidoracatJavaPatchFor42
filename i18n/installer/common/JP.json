@@ -62,7 +62,7 @@
   "plan.key-m-keep": "[M] メモリ上限を {current} MB のままにする",
   "plan.key-m-raise": "[M] メモリ上限を {to} MB に上げる",
   "plan.key-n": "[N] キャンセル",
-  "plan.key-v": "[V] バージョンを変更",
+  "plan.key-v": "[V] 標準版・省メモリ版・互換版を選び直す",
   "plan.key-y": "[Y] インストール開始",
   "plan.memory-keep": "メモリ上限: {current} MB（変更なし）",
   "plan.memory-raise": "メモリ上限: {from} -> {to} MB",

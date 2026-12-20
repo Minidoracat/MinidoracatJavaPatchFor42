@@ -62,7 +62,7 @@
   "plan.key-m-keep": "[M] 記憶體維持 {current} MB",
   "plan.key-m-raise": "[M] 記憶體調高到 {to} MB",
   "plan.key-n": "[N] 取消",
-  "plan.key-v": "[V] 換版本",
+  "plan.key-v": "[V] 改選標準／省記憶體／相容版",
   "plan.key-y": "[Y] 開始安裝",
   "plan.memory-keep": "記憶體上限：{current} MB（不變）",
   "plan.memory-raise": "記憶體上限：{from} -> {to} MB",

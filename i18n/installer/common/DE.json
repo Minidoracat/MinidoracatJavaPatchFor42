@@ -62,7 +62,7 @@
   "plan.key-m-keep": "[M] Speicherlimit bei {current} MB belassen",
   "plan.key-m-raise": "[M] Speicherlimit auf {to} MB erhöhen",
   "plan.key-n": "[N] Abbrechen",
-  "plan.key-v": "[V] Version ändern",
+  "plan.key-v": "[V] Standard / Wenig Speicher / Kompatibel wählen",
   "plan.key-y": "[Y] Installation starten",
   "plan.memory-keep": "Speicherlimit: {current} MB (unverändert)",
   "plan.memory-raise": "Speicherlimit: {from} -> {to} MB",

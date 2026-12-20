@@ -62,7 +62,7 @@
   "plan.key-m-keep": "[M] Оставить лимит памяти {current} MB",
   "plan.key-m-raise": "[M] Повысить лимит памяти до {to} MB",
   "plan.key-n": "[N] Отмена",
-  "plan.key-v": "[V] Сменить версию",
+  "plan.key-v": "[V] Выбрать: Стандартная / Мало памяти / Совместимая",
   "plan.key-y": "[Y] Начать установку",
   "plan.memory-keep": "Лимит памяти: {current} MB (без изменений)",
   "plan.memory-raise": "Лимит памяти: {from} -> {to} MB",

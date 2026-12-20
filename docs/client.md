@@ -11,7 +11,7 @@
 irm https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/download/install-windows.ps1 | iex
 ```
 
-它會從最新的發布下載 `MinidoracatClientPatches-<遊戲版本>-<包版本>.zip`，用腳本內建的值比對 SHA-256，解壓到暫存資料夾再開安裝器的選單；暫存資料夾用完就刪。選單有 12 種語言（繁體中文、简体中文、English、日本語、한국어、Русский、Español、Português (Brasil)、Türkçe、Français、Polski、Deutsch），預設跟著 Windows 的語言（依序看語言喜好設定、顯示語言、地區格式；只看得出是中文、分不出繁簡時看遊戲的語言設定，再分不出就用繁體中文；不是這 12 種就用英文）。主選單按 `L` 換語言，選過會記在 `%LOCALAPPDATA%\MinidoracatPatches\lang`，下次直接用；在語言畫面按 `A` 改回跟著系統。繁體中文與英文以外的翻譯由機器產生，意思有出入時以英文或繁體中文為準。主選單最上面會寫目前狀態、原因和下一步。安裝或更新：輸入 `1`，安裝器列出一張安裝計畫：建議的版本（已裝過就沿用那個版本；沒裝過時 32GB 以上 RAM 選標準版，其餘選省記憶體版；遊戲資料夾裡已有其他 MOD 替換完整版要修補的 class 時改選相容版）、把遊戲記憶體上限調到建議值，以及會改動哪些檔案。按 `V` 換版本、`M` 改成不調記憶體、`D` 加裝 DevProfiler（進階），輸入 `Y` 開始安裝，`N` 取消；完成後按 Enter，再輸入 `0` 離開。遊戲還開著時安裝器會停下來，關掉遊戲後按 `R` 重新檢查。要全部移除或看狀態，貼同一行，在選單選 `3`（全部移除，先列出會移除的東西再確認）或 `4`（查看狀態）。
+它會從最新的發布下載 `MinidoracatClientPatches-<遊戲版本>-<包版本>.zip`，用腳本內建的值比對 SHA-256，解壓到暫存資料夾再開安裝器的選單；暫存資料夾用完就刪。選單有 12 種語言（繁體中文、简体中文、English、日本語、한국어、Русский、Español、Português (Brasil)、Türkçe、Français、Polski、Deutsch），預設跟著 Windows 的語言（依序看語言喜好設定、顯示語言、地區格式；只看得出是中文、分不出繁簡時看遊戲的語言設定，再分不出就用繁體中文；不是這 12 種就用英文）。主選單按 `L` 換語言，選過會記在 `%LOCALAPPDATA%\MinidoracatPatches\lang`，下次直接用；在語言畫面按 `A` 改回跟著系統。繁體中文與英文以外的翻譯由機器產生，意思有出入時以英文或繁體中文為準。主選單最上面會寫目前狀態、原因和下一步。安裝或更新：輸入 `1`，安裝器列出一張安裝計畫：建議的版本（已裝過就沿用那個版本；沒裝過時 32GB 以上 RAM 選標準版，其餘選省記憶體版；遊戲資料夾裡已有其他 MOD 替換完整版要修補的 class 時改選相容版）、把遊戲記憶體上限調到建議值，以及會改動哪些檔案。按 `V` 改選標準／省記憶體／相容版、`M` 改成不調記憶體、`D` 加裝 DevProfiler（進階），輸入 `Y` 開始安裝，`N` 取消；完成後按 Enter，再輸入 `0` 離開。遊戲還開著時安裝器會停下來，關掉遊戲後按 `R` 重新檢查。要全部移除或看狀態，貼同一行，在選單選 `3`（全部移除，先列出會移除的東西再確認）或 `4`（查看狀態）。
 
 **調整遊戲記憶體上限（0.3.7 起）。** 主選單的 `5` 會顯示目前的上限和這台電腦的建議值。選 `5` 之後輸入 `1` 改成建議值、`2` 自己輸入（MB 整數，至少 3072、不能超過電腦的記憶體，超過一半會提醒）、`3` 恢復遊戲預設的 3072 MB，再輸入 `Y` 確認。它只改 `ProjectZomboid64.json`（macOS 是 `Info.plist`）的 `-Xmx`，有沒有裝修補都能用，下次開遊戲生效。移除修補不會改回；Steam 的「驗證遊戲檔案的完整性」會回到 3072 MB。Windows 與 Linux 裝了 PZ_Optimization 時，它可能在遊戲啟動時自己改掉這個值。
 
@@ -22,7 +22,7 @@ irm https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/dow
 1. 關閉遊戲，把整個 zip 解壓縮到任何資料夾（桌面、下載都可以，不必放進遊戲目錄）。安裝程式會自己透過 Steam
    找到遊戲目錄，遊戲裝在別的硬碟也找得到；找不到時才會請你貼上路徑（也可以用 `-GameDir "<路徑>"` 指定）。
 2. 執行 `Install-Patches.bat`，輸入 `1`（安裝或更新）。
-3. 看過安裝計畫（建議的版本、把遊戲記憶體上限調到建議值）後輸入 `Y` 開始安裝；要換版本按 `V`，不想調記憶體按 `M`。
+3. 看過安裝計畫（建議的版本、把遊戲記憶體上限調到建議值）後輸入 `Y` 開始安裝；要改選標準／省記憶體／相容版按 `V`，不想調記憶體按 `M`。
 
 安裝器的語言規則同上（主選單按 `L` 或加 `-Lang <代碼>` 切換）。它只接受對應的遊戲版本，會比對 `projectzomboid.jar` 與包內檔案的 SHA-256。0.3.0 起修補以 Java agent 載入（42.22 起官方 jar 加了簽章，以前把 `.class` 檔放進遊戲資料夾的做法會讓遊戲起不來）：安裝器把 `MinidoracatClientPatches.jar` 和一個小小的載入器 `mdc-agent-loader.dll`（遊戲的啟動器要靠它才載入得了 Java agent，原始碼在 `patcher/agent-loader/`）放進遊戲資料夾的 `.mdc-patches`，並在 `ProjectZomboid64.json` 加一條 `-agentpath:` 啟動參數，遊戲本身的檔案不動；卸載時只拿掉那一條，其他設定（例如自己改過的 `-Xmx`）原樣保留，安裝時同意調高的記憶體上限也一樣保留（要回到 3072 MB 用 Steam 驗證遊戲檔案的完整性），中斷的安裝也能復原。**遊戲更新前不必先移除**：jar 換了，修補會自動停用、照原版執行。Steam 更新常把 `ProjectZomboid64.json` 換回原版，這時修補沒有啟用（安裝器查看狀態會顯示「已安裝但沒有啟用」），等對應新版的包發布後再貼一次一行指令（或重新執行 `Install-Patches.bat`）即可。不要手動刪 `.mdc-patches` 資料夾：啟動參數還在而檔案不在時，遊戲起不來；要移除請再貼一次一行指令選 `3`，或執行 `Uninstall-Patches.bat`（選 `A`）。移除只看遊戲資料夾裡的安裝紀錄，用比較新的安裝器也能移除舊版，所以用 zip 安裝的也不必留著解壓縮的資料夾（刪掉了就貼一行指令）。從 `ProjectZomboid64.bat` 或 `ShowConsole.bat` 啟動不會讀 `ProjectZomboid64.json`，修補不會載入。從 0.2.x 升級：關閉遊戲，直接用一行指令或新版 `Install-Patches.bat` 安裝，舊版放進遊戲資料夾的 `.class` 檔會在同一次安裝裡移除；只附 `uninstall.bat` 的舊版 TexPipeline v3.0 也認得。
 
@@ -48,7 +48,7 @@ irm https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/dow
 /bin/bash -c "$(curl -fsSL https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/download/install-mac.sh)"
 ```
 
-它會從最新的發布下載 `MinidoracatClientPatches-<遊戲版本>-<包版本>-macOS.zip`，用腳本內建的值比對 SHA-256，再開安裝器的選單（和 Windows 版相同）。選單跟著 macOS 的偏好語言（取清單裡第一個屬於那 12 種的語言，都不是就用英文），按 `L` 換語言，選過會記在 `~/Library/Application Support/MinidoracatPatches/lang`。安裝或更新：輸入 `1`，看過安裝計畫後輸入 `Y`（`V` 換版本、`M` 不調記憶體）；完成後按 Return，再輸入 `0` 離開。全部移除也是貼同一行，選 `3`。同一行最後加一個空格和 `status` 或 `uninstall --all` 會直接執行那個動作、不開選單；加 `--lang EN` 會用英文開選單（代碼和 Windows 版相同）。只看到一行 `curl:` 開頭的英文就是沒下載成功，再貼一次即可。這行指令執行的是本 repo 發布頁上的 `install-mac.sh`，用它就是信任這個 repo 和 GitHub；比對 SHA-256 只能擋下載損壞或版本不同步，擋不了 repo 被盜用。想先看內容可以執行 `curl -fsSL <那個網址> | less`。要裝舊版，把網址裡的 `releases/latest/download/install-mac.sh` 換成 `releases/download/client-v<包版本>/install-mac.sh`（0.3.5 以前不帶參數時會直接安裝，不開選單）。
+它會從最新的發布下載 `MinidoracatClientPatches-<遊戲版本>-<包版本>-macOS.zip`，用腳本內建的值比對 SHA-256，再開安裝器的選單（和 Windows 版相同）。選單跟著 macOS 的偏好語言（取清單裡第一個屬於那 12 種的語言，都不是就用英文），按 `L` 換語言，選過會記在 `~/Library/Application Support/MinidoracatPatches/lang`。安裝或更新：輸入 `1`，看過安裝計畫後輸入 `Y`（`V` 改選標準／省記憶體／相容版、`M` 不調記憶體）；完成後按 Return，再輸入 `0` 離開。全部移除也是貼同一行，選 `3`。同一行最後加一個空格和 `status` 或 `uninstall --all` 會直接執行那個動作、不開選單；加 `--lang EN` 會用英文開選單（代碼和 Windows 版相同）。只看到一行 `curl:` 開頭的英文就是沒下載成功，再貼一次即可。這行指令執行的是本 repo 發布頁上的 `install-mac.sh`，用它就是信任這個 repo 和 GitHub；比對 SHA-256 只能擋下載損壞或版本不同步，擋不了 repo 被盜用。想先看內容可以執行 `curl -fsSL <那個網址> | less`。要裝舊版，把網址裡的 `releases/latest/download/install-mac.sh` 換成 `releases/download/client-v<包版本>/install-mac.sh`（0.3.5 以前不帶參數時會直接安裝，不開選單）。
 
 主選單的 `5` 可以調整遊戲記憶體上限，用法和 Windows 版相同（見上方）。
 
