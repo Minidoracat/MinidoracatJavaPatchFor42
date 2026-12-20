@@ -1133,7 +1133,7 @@ public final class PatchInstaller {
             if (xi >= 0) info("  " + T("removeall.keep-memory", "mb", xmxMb(config.options.get(xi))));
             info("");
             option(T("removeall.key-y") + "    " + T("removeall.key-n"));
-            if (!confirm(T("removeall.prompt"))) {
+            if (!confirm(T("removeall.prompt", "key", n().enterKey()))) {
                 info(T("nix.cancelled"));
                 return;
             }
@@ -1304,7 +1304,7 @@ public final class PatchInstaller {
             option(memoryLine(), next);
             option(T("menu.item-l", "name", langName(msg.code)), next);
             option(T("menu.item-0"), next);
-            String c = choice(T("menu.prompt"), List.of("0", "1", "2", "3", "4", "5", "L"), null);
+            String c = choice(T("menu.prompt", "key", n().enterKey()), List.of("0", "1", "2", "3", "4", "5", "L"), null);
             if (c.equals("L")) {
                 // 選完語言直接重畫選單，不必再按 Enter
                 languageMenu();
@@ -1340,7 +1340,7 @@ public final class PatchInstaller {
             }
             if (back) continue;
             info("");
-            if (ask(T("common.enter-back")) == null) return;
+            if (ask(T("common.enter-back", "key", n().enterKey())) == null) return;
         }
     }
 
@@ -1617,7 +1617,7 @@ public final class PatchInstaller {
             if (canRaise) option(mb > 0 ? T("plan.key-m-keep", "current", cur) : T("plan.key-m-raise", "to", rec));
             if (hasProfiler && variant != null && !profilerKept) option(addProfiler ? T("plan.key-d-drop") : T("plan.key-d-add"));
             option(T("plan.key-n"));
-            String r = ask(T("plan.prompt"));
+            String r = ask(T("plan.prompt", "key", n().enterKey()));
             if (r == null) return true;
             String a = r.toUpperCase(Locale.ROOT);
             if (a.equals("Y")) {
@@ -1641,7 +1641,7 @@ public final class PatchInstaller {
                     if (cur0) suggested = num;
                     option("  [" + num + "] " + T("module.name." + variants.get(k)) + (cur0 ? " " + T("variant.suggested") : ""));
                 }
-                String pick = choice(T("variant.prompt"), nums, suggested);
+                String pick = choice(T("variant.prompt", "key", n().enterKey()), nums, suggested);
                 if (pick.equals("0")) return true; // EOF
                 if (!variants.get(Integer.parseInt(pick) - 1).equals(variant)) {
                     variant = variants.get(Integer.parseInt(pick) - 1);
@@ -1695,7 +1695,7 @@ public final class PatchInstaller {
             option(T("err.key-retry") + "      " + T("err.key-back"));
             info(T("err.code", "code", RUNNING));
             while (true) {
-                String a = ask(T("err.prompt-retry"));
+                String a = ask(T("err.prompt-retry", "key", n().enterKey()));
                 if (a == null || a.equals("0")) return false;
                 if (a.equalsIgnoreCase("R")) break;
                 mark("[X]", T("common.invalid-choice", "input", a));

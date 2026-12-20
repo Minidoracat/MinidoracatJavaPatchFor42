@@ -2226,7 +2226,7 @@ function Invoke-Uninstall {
             Write-Info ('  ' + (T 'removeall.keep-game'))
             if ($launcher.Xmx) { Write-Info ('  ' + (T 'removeall.keep-memory' @{ mb = (Get-HeapMb $launcher.Xmx) })) }
             Write-Option ((T 'removeall.key-y') + '    ' + (T 'removeall.key-n'))
-            $ans = Read-Answer (T 'removeall.prompt')
+            $ans = Read-Answer (T 'removeall.prompt' @{ key = 'Enter' })
             if ($ans -notmatch '^[Yy]') { Write-Info (T 'win.install.cancelled'); return }
         } elseif ($Interactive) {
             $ans = Read-Answer (T 'win.uninstall.remove-now-type-y-and')
@@ -2697,7 +2697,7 @@ function Wait-GameClosed([string]$GameRoot, [string]$detail) {
         Write-Option ((T 'err.key-retry') + '  ' + (T 'err.key-back'))
         Write-Info (T 'err.code' @{ code = $EXIT_RUNNING })
         while ($true) {
-            $ans = (Read-Answer (T 'err.prompt-retry')).Trim()
+            $ans = (Read-Answer (T 'err.prompt-retry' @{ key = 'Enter' })).Trim()
             if ($ans -eq '0') { return $false }
             if ($ans -match '^[Rr]$') { break }
             Write-Mark '[X]' (T 'common.invalid-choice' @{ input = $ans })
@@ -2795,7 +2795,7 @@ function Invoke-PlanCard {
             if ($canRaise) { Write-Option $(if ($mb) { T 'plan.key-m-keep' @{ current = $cur } } else { T 'plan.key-m-raise' @{ to = $rec } }) }
             if ($hasProfiler -and $variant -and -not $profilerKept) { Write-Option $(if ($addProfiler) { T 'plan.key-d-drop' } else { T 'plan.key-d-add' }) }
             Write-Option (T 'plan.key-n')
-            $ans = (Read-Answer (T 'plan.prompt')).Trim().ToUpperInvariant()
+            $ans = (Read-Answer (T 'plan.prompt' @{ key = 'Enter' })).Trim().ToUpperInvariant()
         }
         if ($ans -eq 'Y') {
             $req = @()
@@ -2822,7 +2822,7 @@ function Invoke-PlanCard {
                 if ($variants[$i] -eq $variant) { $suggested = "$($i + 1)"; $mark = ' ' + (T 'variant.suggested') }
                 Write-Option ("  [$($i + 1)] " + (T "module.name.$($variants[$i])") + $mark)
             }
-            $pick = Read-Choice (T 'variant.prompt') @(1..$variants.Count | ForEach-Object { "$_" }) $suggested
+            $pick = Read-Choice (T 'variant.prompt' @{ key = 'Enter' }) @(1..$variants.Count | ForEach-Object { "$_" }) $suggested
             if ($variants[[int]$pick - 1] -ne $variant) { $variant = $variants[[int]$pick - 1]; $why = $null }
         } elseif ($ans -eq 'M' -and $canRaise) {
             $mb = if ($mb) { 0 } else { $rec }
@@ -2855,7 +2855,7 @@ function Invoke-Menu {
         Write-Option (Get-MemoryMenuLine $GameRoot $ramGb) $next
         Write-Option (T 'menu.item-l' @{ name = (T $LANG_NAME_KEY[$script:UiLang]) }) $next
         Write-Option (T 'menu.item-0') $next
-        $c = Read-Choice (T 'menu.prompt') @('0', '1', '2', '3', '4', '5', 'L')
+        $c = Read-Choice (T 'menu.prompt' @{ key = 'Enter' }) @('0', '1', '2', '3', '4', '5', 'L')
         if ($c -eq 'L') {
             # 選完語言直接重畫選單，不需要「按 Enter 回主選單」
             Invoke-LanguageMenu
@@ -2895,7 +2895,7 @@ function Invoke-Menu {
         }
         if ($script:BackToMenu) { $script:BackToMenu = $false; continue }
         Write-Info ''
-        Read-Answer (T 'common.enter-back') | Out-Null
+        Read-Answer (T 'common.enter-back' @{ key = 'Enter' }) | Out-Null
     }
 }
 

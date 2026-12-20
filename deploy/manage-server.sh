@@ -519,7 +519,7 @@ srv_confirm() {  # 印計畫後問 Y；回 0＝繼續
 
 srv_pause() {
     local _
-    srv_prompt "$(t 'common.enter-back')"
+    srv_prompt "$(t 'common.enter-back' key Enter)"
     IFS= read -r _ || true
 }
 

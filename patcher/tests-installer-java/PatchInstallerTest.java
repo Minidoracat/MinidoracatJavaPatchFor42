@@ -47,6 +47,8 @@ public final class PatchInstallerTest {
 
         String machineEn();
 
+        String enterKey();
+
         int vanillaMemoryMb();
 
         LaunchConfig parse(byte[] bytes);
@@ -159,6 +161,7 @@ public final class PatchInstallerTest {
             @Override public String configFileName() { return "Info.plist"; }
             @Override public String optionsName() { return "JVMOptions"; }
             @Override public String machineEn() { return "Mac"; }
+            @Override public String enterKey() { return "Return"; }
             @Override public int vanillaMemoryMb() { return MacPlatform.VANILLA_MEMORY_MB; }
             @Override public LaunchConfig parse(byte[] bytes) { return InfoPlist.parse(bytes); }
 
@@ -188,6 +191,7 @@ public final class PatchInstallerTest {
             @Override public String configFileName() { return "ProjectZomboid64.json"; }
             @Override public String optionsName() { return "vmArgs"; }
             @Override public String machineEn() { return "computer"; }
+            @Override public String enterKey() { return "Enter"; }
             @Override public int vanillaMemoryMb() { return LinuxPlatform.VANILLA_MEMORY_MB; }
             @Override public LaunchConfig parse(byte[] bytes) { return LauncherJson.parse(bytes); }
 
@@ -1065,6 +1069,8 @@ public final class PatchInstallerTest {
         has("  This computer has 32 GB of memory");
         has("Memory limit: 3072 -> 8192 MB");
         has("[M] Keep the memory limit at 3072 MB");
+        has("Type Y and press " + l.enterKey() + ":");
+        has("Press " + l.enterKey() + " to return to the menu:");
         has("[1/3] [OK] Check files and game version");
         has("[2/3] [OK] Write patches and launch settings");
         has("[3/3] [OK] Save the install record");
@@ -1215,6 +1221,7 @@ public final class PatchInstallerTest {
             has("    No files were changed.");
             has("Wait for it to finish, then press R.");
             has("[R] Check again      [0] Back to menu");
+            has("Type R and press " + l.enterKey() + ":");
             has("Code 4 (include it when reporting a problem)");
             eq(Files.exists(root.resolve(".mdc-patches")), false, "locked: nothing written");
             String in = "1\nY\nR\nY\n\n0\n";
@@ -1258,26 +1265,26 @@ public final class PatchInstallerTest {
         has("[L] Language: English");
         eq(Files.readString(Path.of(lf)), "EN\n", "[L] remembers the pick");
         expectIn(0, "0\n", "menu", "--lang", "auto", "--sys-lang", "CH", "--lang-file", lf);
-        has("Enter a choice and press Enter:");
+        has("Enter a choice and press " + l.enterKey() + ":");
         expectIn(0, "L\n0\n0\n", "menu", "--lang", "auto", "--sys-lang", "CH", "--lang-file", lf);
         has("Current: English");
         expectIn(0, "0\n", "menu", "--lang", "zh", "--sys-lang", "EN", "--lang-file", lf);
-        has("輸入選項後按 Enter：");
+        has("輸入選項後按 " + l.enterKey() + "：");
         expectIn(0, "L\nA\n0\n", "menu", "--lang", "auto", "--sys-lang", "CH", "--lang-file", lf);
         eq(Files.exists(Path.of(lf)), false, "[A] forgets the language");
-        has("輸入選項後按 Enter：");
+        has("輸入選項後按 " + l.enterKey() + "：");
         Files.writeString(Path.of(lf), "klingon\n");
         expectIn(0, "0\n", "menu", "--lang", "auto", "--sys-lang", "CH", "--lang-file", lf);
-        has("輸入選項後按 Enter：");
+        has("輸入選項後按 " + l.enterKey() + "：");
         expectIn(0, "L\n3\n0\n", "menu", "--lang", "auto", "--sys-lang", "CH", "--lang-file", lf);
         eq(Files.readString(Path.of(lf)), "EN\n", "number 3 is EN");
         expectIn(0, "0\n", "menu", "--lang", "auto", "--sys-lang", "xx");
-        has("Enter a choice and press Enter:");
+        has("Enter a choice and press " + l.enterKey() + ":");
         // 記不住（上層是檔案）也照樣在這次切換
         Path blocker = work.resolve("blocker");
         Files.writeString(blocker, "x");
         expectIn(0, "L\n1\n0\n", "menu", "--lang", "auto", "--lang-file", blocker.resolve("lang").toString());
-        has("輸入選項後按 Enter：");
+        has("輸入選項後按 " + l.enterKey() + "：");
         // [A] 刪不掉記住檔（唯讀）：同一輪再進 [L] 仍是「跟隨系統」，不把記住的語言讀回來
         Path stuck = work.resolve("stuck dir/lang");
         Files.createDirectories(stuck.getParent());

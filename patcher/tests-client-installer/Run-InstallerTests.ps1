@@ -2193,6 +2193,7 @@ try {
     Check ($fn -and $keys.Count -ge 8 -and $bad.Count -eq 0) "提示交給 Read-Host 後沒有雙冒號（$($keys.Count) 把鍵）$(if ($bad) { '：' + ($bad -join ' | ') })"
     $r = & $Menu @('L', '0', '4', '', '0')
     Check (-not $r.Raw.Contains('::') -and -not $r.Raw.Contains('：:')) '選單輸出沒有雙冒號'
+    Check (-not $r.Raw.Contains('{key}')) '選單提示的 {key} 換成了 Enter'
 
     Start-Case '113. 顏色：按鍵青色、建議的按鍵綠色、警告只上標記、狀態頁結果上色與代號變灰'
     $Untag = { param([string]$s) ($s -replace '<[A-Za-z]+>|</>', '') -replace '\r', '' }
