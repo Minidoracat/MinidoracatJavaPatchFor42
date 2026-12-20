@@ -111,7 +111,7 @@ bash uninstall.sh       # 不用選單時：整個目錄搬到 patch-disabled-*�
 
 開服要經 `native-observer/deploy/run-with-pfguard.sh`：它驗過 agent jar 與遊戲 jar 的 SHA 才把 `-javaagent` 加進 `JAVA_TOOL_OPTIONS`，不符就以原版開服；JVM 設定檔不用改。不用這個啟動閘時，自己在 JVM 參數加 `-javaagent:<serverfiles>/mdc-javapatch/mdc-javapatch-agent.jar`（agent 自己也會比對 jar SHA，不符就不啟用）。
 
-**測試服用的分析器版**：想知道伺服器上哪個 MOD 的哪個 Lua 檔吃掉主執行緒時間，可以在 `build.ps1` 之後再跑 `.\build-server-profiler.ps1`，產出 `dist-server-profiler/`。把整個資料夾複製到伺服器，執行裡面的 `bash manage-server.sh`，就是同一個選單，裝的是多了 `mdcprofile` 主控台指令的分析器版；不用時在正式包的資料夾再選一次「安裝或更新」換回來。只建議給測試服，正式包不含它。用法、成本與限制見 [docs/patches.md 2ei](docs/patches.md#2ei)。
+**測試服用的分析器版**：想知道伺服器上哪個 MOD 的哪個 Lua 檔花掉多少 Lua 時間（各執行緒合計），可以在 `build.ps1` 之後再跑 `.\build-server-profiler.ps1`，產出 `dist-server-profiler/`。把裡面的檔案（不含 `java/` 資料夾）複製到伺服器上一個獨立的資料夾，在那裡執行 `bash manage-server.sh`，就是同一個選單，裝的是多了 `mdcprofile` 主控台指令的分析器版；不用時在正式包的資料夾再選一次「安裝或更新」換回來。選單預設裝到 `/home/pzserver/serverfiles`，選單的「伺服器：」那一行會顯示目標：測試服在別的路徑時，安裝與換回都用 `PZ_SERVERFILES=<測試服的 serverfiles> bash manage-server.sh`，同一台機器上有正式服時更要先看清楚那一行。只建議給測試服，正式包不含它。用法、成本與限制見 [docs/patches.md 2ei](docs/patches.md#2ei)。
 
 **遊戲更新後**：agent 比對到 jar 換了就不啟用，伺服器照原版開，不會有「新 jar＋舊修補」。對新 jar 重新建置，並用 `javap` 確認每個手術點的語境（命中數對不代表意思沒變），再重新安裝。仍建議得知新版就先 `uninstall.sh`。建置檢查與部署後驗證清單見 [docs/patches.md §3](docs/patches.md#3)。
 
