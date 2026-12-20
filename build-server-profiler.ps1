@@ -171,4 +171,10 @@ Assert-Ok 'MdcProfileCommandTest logthrow'
 # 原版負對照：classpath 只有測試 class 與 jar 原版
 java --enable-native-access=ALL-UNNAMED -Xverify:all -cp "$OUT;$TJ" zombie.mdc.MdcProfileCommandTest vanilla
 Assert-Ok 'MdcProfileCommandTest vanilla'
+# 變體自己的 install.sh／uninstall.sh：temp serverfiles 上兩輪（腳本拒碰正式路徑）
+$bash = 'C:\Program Files\Git\bin\bash.exe'
+if (-not (Test-Path -LiteralPath $bash)) { throw "找不到 Git Bash（$bash）：install-roundtrip.sh 要用 bash 跑" }
+$env:MDC_DIST_DIR = $DIST -replace '\\', '/'
+try { & $bash "$R\patcher\tests\install-roundtrip.sh" } finally { Remove-Item Env:MDC_DIST_DIR }
+Assert-Ok 'install-roundtrip.sh（dist-server-profiler）'
 Write-Host "完成：dist-server-profiler\mdc-javapatch-agent.jar ＋ agent-manifest.txt ＋ manifest.txt ＋ install/uninstall.sh（$version；只給隔離測試服）"

@@ -5,6 +5,8 @@ import java.util.List;
 import java.util.jar.JarFile;
 
 import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
@@ -30,6 +32,12 @@ public final class ClientModuleCheck {
             int lookups = 0;
             for (MethodNode m : server.methods) lookups += calls(m, "zombie/commands/CommandBase", "findCommandCls", find);
             require(lookups == 1, "vanilla 前提：GameServer 全 class 只有 handleServerCommand 這一個 CommandBase.findCommandCls");
+            // SHA 鎖只抓方法本體變動；遊戲更新多出新的指令來源時，靠呼叫者數量擋下來重新盤點
+            int handlers = 0;
+            for (MethodNode m : server.methods) handlers += calls(m, owner, "handleServerCommand", desc);
+            require(handlers == 3, "vanilla 前提：handleServerCommand 恰3個呼叫者（主控台、rcon、receiveReceiveCommand）；新來源需重新盤點");
+            require(jarCalls(jarPath, owner, "rcon", "(Ljava/lang/String;)Ljava/lang/String;") == 2,
+                    "vanilla 前提：全 jar 呼叫 GameServer.rcon 恰2處（RCON、DiscordBot）；新來源需重新盤點");
             MethodNode after = method(patched(output, owner), "handleServerCommand", desc);
             require(calls(before, "zombie/commands/CommandBase", "findCommandCls", find) == 1,
                     "vanilla 前提：handleServerCommand 恰一個 CommandBase.findCommandCls");
@@ -124,6 +132,32 @@ public final class ClientModuleCheck {
                     && call.name.equals(name) && call.desc.equals(desc)) count++;
         }
         return count;
+    }
+
+    private static int jarCalls(Path jarPath, String owner, String name, String desc) throws Exception {
+        int[] count = {0};
+        MethodVisitor counter = new MethodVisitor(Opcodes.ASM9) {
+            @Override
+            public void visitMethodInsn(int opcode, String o, String n, String d, boolean itf) {
+                if (o.equals(owner) && n.equals(name) && d.equals(desc)) count[0]++;
+            }
+        };
+        ClassVisitor visitor = new ClassVisitor(Opcodes.ASM9) {
+            @Override
+            public MethodVisitor visitMethod(int access, String n, String d, String sig, String[] ex) {
+                return counter;
+            }
+        };
+        try (JarFile jar = new JarFile(jarPath.toFile())) {
+            for (var entries = jar.entries(); entries.hasMoreElements(); ) {
+                var entry = entries.nextElement();
+                if (!entry.getName().endsWith(".class")) continue;
+                try (var in = jar.getInputStream(entry)) {
+                    new ClassReader(in).accept(visitor, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+                }
+            }
+        }
+        return count[0];
     }
 
     private static List<AbstractInsnNode> real(MethodNode node) {
