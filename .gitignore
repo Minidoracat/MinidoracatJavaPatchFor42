@@ -2,6 +2,7 @@ work/
 dist/
 dist-client/
 dist-client-modular/
+dist-server-profiler/
 output/
 *.class
 .omc/

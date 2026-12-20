@@ -17,6 +17,24 @@ public final class ClientModuleCheck {
     private ClientModuleCheck() {}
 
     public static void verify(Path output, Path jarPath, String mode) throws Exception {
+        if (mode.equals("server-profiler")) {
+            verify(output, jarPath, "client-profiler");
+            String owner = "zombie/network/GameServer";
+            String desc = "(Ljava/lang/String;Lzombie/core/raknet/UdpConnection;)Ljava/lang/String;";
+            String find = "(Ljava/lang/String;)Ljava/lang/Class;";
+            MethodNode before;
+            try (JarFile jar = new JarFile(jarPath.toFile())) {
+                before = method(vanilla(jar, owner), "handleServerCommand", desc);
+            }
+            MethodNode after = method(patched(output, owner), "handleServerCommand", desc);
+            require(calls(before, "zombie/commands/CommandBase", "findCommandCls", find) == 1,
+                    "vanilla 前提：handleServerCommand 恰一個 CommandBase.findCommandCls");
+            require(calls(after, "zombie/commands/CommandBase", "findCommandCls", find) == 0
+                    && calls(after, "zombie/mdc/MdcProfileCommand", "findCommandCls", find) == 1,
+                    "handleServerCommand 的 findCommandCls 同形改道 MdcProfileCommand 恰1");
+            require(real(before).size() == real(after).size(), "handleServerCommand 指令數不變");
+            return;
+        }
         try (JarFile jar = new JarFile(jarPath.toFile())) {
             if (mode.equals("client-profiler")) {
                 String owner = "se/krka/kahlua/integration/LuaCaller";

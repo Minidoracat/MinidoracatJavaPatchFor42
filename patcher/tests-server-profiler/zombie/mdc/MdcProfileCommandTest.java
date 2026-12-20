@@ -1,0 +1,134 @@
+package zombie.mdc;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicReference;
+
+import zombie.characters.Role;
+import zombie.characters.Roles;
+import zombie.commands.CommandBase;
+import zombie.core.raknet.UdpConnection;
+import zombie.network.CoopSlave;
+import zombie.network.GameServer;
+
+import static zombie.mdc.ProfilerTestSupport.*;
+
+/**
+ * 伺服器分析器測試變體的 mdcprofile 指令：走手術後的真 GameServer.handleServerCommand。
+ * variant＝變體 class 在 classpath 前面；vanilla＝只有 jar 原版（負對照：同一句指令是 Unknown command）；
+ * lowdisk＝可用空間門檻調到最大，start 被拒、不開錄。
+ */
+public final class MdcProfileCommandTest {
+    private static Method handle;
+
+    public static void main(String[] args) throws Exception {
+        String mode = args[0];
+        handle = GameServer.class.getDeclaredMethod("handleServerCommand", String.class, UdpConnection.class);
+        handle.setAccessible(true);
+        Field admin = Roles.class.getDeclaredField("defaultForAdmin");
+        admin.setAccessible(true);
+        admin.set(null, new Role("admin"));
+        GameServer.server = true;
+        GameServer.mainThread = Thread.currentThread();
+        if (mode.equals("vanilla")) {
+            // classpath 沒有變體 class：不碰採樣器
+            require(call("mdcprofile status", null).equals("Unknown command mdcprofile status"),
+                    "vanilla should not know mdcprofile");
+            System.out.println("PASS mdcprofile vanilla: jar 原版回 Unknown command（負對照）");
+            return;
+        }
+        Path cache = cache();
+        try {
+            switch (mode) {
+                case "lowdisk" -> {
+                    String reply = call("mdcprofile start 5", null);
+                    require(reply.contains("ok=false code=low-disk") && !MdcProfiler.isRecording(), "low disk start: " + reply);
+                    System.out.println("PASS mdcprofile lowdisk: " + reply);
+                }
+                case "variant" -> variant();
+                default -> throw new IllegalArgumentException(mode);
+            }
+        } finally {
+            clean(cache);
+        }
+    }
+
+    private static void variant() throws Exception {
+        // 改道只認 mdcprofile 整個字；其他指令照原版查表
+        require(MdcProfileCommand.findCommandCls("MDCPROFILE status") == MdcProfileCommand.class, "case-insensitive name");
+        require(MdcProfileCommand.findCommandCls("mdcprofilex") == null && CommandBase.findCommandCls("mdcprofilex") == null,
+                "mdcprofilex must not match");
+        Class<?> players = CommandBase.findCommandCls("players");
+        require(players != null && MdcProfileCommand.findCommandCls("players") == players, "other commands use vanilla table");
+        require(call("mdcprofilex", null).equals("Unknown command mdcprofilex"), "prefix collision");
+
+        // 遊戲內（含 coop host 身分）：和原版逐字相同的 Unknown command，不開錄
+        UdpConnection player = allocate(UdpConnection.class);
+        player.setUserName("Tester-A");
+        player.isCoopHost = true;
+        String reply = call("mdcprofile start 5", player);
+        require(reply.equals("Unknown command mdcprofile start 5") && !MdcProfiler.isRecording(), "in-game: " + reply);
+        player.isCoopHost = false;
+        Field role = UdpConnection.class.getDeclaredField("role");
+        role.setAccessible(true);
+        role.set(player, new Role("admin"));
+        reply = call("mdcprofile status", player);
+        require(reply.equals("Unknown command mdcprofile status"), "in-game admin: " + reply);
+
+        // connection 為 null 但不在主執行緒（Discord 指令頻道走 GameServer.rcon）
+        AtomicReference<Object> off = new AtomicReference<>();
+        Thread discord = new Thread(() -> {
+            try { off.set(GameServer.rcon("mdcprofile start 5")); } catch (Throwable t) { off.set(t); }
+        }, "DiscordProbe");
+        discord.start();
+        discord.join();
+        require("Unknown command mdcprofile start 5".equals(off.get()) && !MdcProfiler.isRecording(), "off-thread: " + off.get());
+
+        // coop 子行程（CoopSlave 在）：主控台輸入可以來自 host 的 Lua，同樣拒絕
+        CoopSlave.instance = allocate(CoopSlave.class);
+        reply = call("mdcprofile start 5", null);
+        CoopSlave.instance = null;
+        require(reply.equals("Unknown command mdcprofile start 5") && !MdcProfiler.isRecording(), "coop: " + reply);
+
+        // 主控台／RCON（主執行緒、connection null）
+        for (String bad : new String[]{"mdcprofile", "mdcprofile bogus", "mdcprofile start", "mdcprofile start soon",
+                "mdcprofile start 5 a b", "mdcprofile stop now", "mdcprofile status x"}) {
+            reply = call(bad, null);
+            require(reply.startsWith("Usage: mdcprofile start") && !MdcProfiler.isRecording(), bad + ": " + reply);
+        }
+        reply = call("mdcprofile start 0", null);
+        require(reply.contains("ok=false code=\"invalid-duration\"") && !MdcProfiler.isRecording(), "zero seconds: " + reply);
+        reply = call("mdcprofile status", null);
+        require(reply.contains("state=\"idle\"") && reply.contains("rejected=4") && !reply.contains("rows"), "idle status: " + reply);
+
+        reply = call("mdcprofile start 30 \"Probe Mod\"", null);
+        require(reply.contains("ok=true code=\"started\"") && reply.contains("filter=\"Probe Mod\"") && reply.contains("startMs=")
+                && MdcProfiler.isRecording(), "start: " + reply);
+        reply = call("mdcprofile start 30", null);
+        require(reply.contains("code=\"already-recording\""), "second start: " + reply);
+        reply = call("MDCPROFILE status", null);
+        require(reply.contains("state=\"recording\"") && reply.contains("remainingSeconds="), "recording status: " + reply);
+        reply = call("mdcprofile stop", null);
+        require(reply.contains("code=\"stopped\"") && reply.contains("outputDir=") && !MdcProfiler.isRecording(), "stop: " + reply);
+        Path output = output();
+        await(() -> !"saving".equals(snapshot().get("state")), "capture export");
+        var meta = metadata(output);
+        require(meta.getString("side").equals("server") && meta.getInt("schemaVersion") == 1 && meta.getBoolean("complete"),
+                "server capture metadata: " + meta);
+        reply = call("mdcprofile stop", null);
+        require(reply.contains("code=\"already-stopped\""), "idle stop: " + reply);
+        System.out.println("PASS mdcprofile variant: 主控台／RCON 開錄、狀態、停止；遊戲內、coop host、非主執行緒、coop 子行程回原版 Unknown command 且不開錄；用法錯誤不開錄");
+    }
+
+    private static String call(String input, UdpConnection connection) throws Exception {
+        return (String) handle.invoke(null, input, connection);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> T allocate(Class<T> type) throws Exception {
+        Field f = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        f.setAccessible(true);
+        return (T) ((sun.misc.Unsafe) f.get(null)).allocateInstance(type);
+    }
+}

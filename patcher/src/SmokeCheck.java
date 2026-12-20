@@ -58,6 +58,11 @@ public final class SmokeCheck {
             System.out.println(args[2] + " 模組掛點驗證全數通過");
             return;
         }
+        // 伺服器分析器測試變體：先驗兩處新掛點，再照正式 server 跑全部檢查（其餘手術與正式包相同）
+        if (args.length > 2 && args[2].equals("server-profiler")) {
+            ClientModuleCheck.verify(distJava, jar, args[2]);
+            System.out.println("server-profiler 掛點驗證通過；接著跑正式 server 的全部檢查");
+        }
 
 
         if (args.length > 2 && (args[2].equals("client") || args[2].equals("client-lowmem") || args[2].equals("client-compat"))) {

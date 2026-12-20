@@ -148,6 +148,8 @@ animal and fluid-container probes ([2dd](patches.en.md#2dd); size and per-frame 
 share that collect rain, and the share of idle animals no connection receives, for two throttling options the server owner has to decide on).
 They write rate-limited heartbeat lines to the console and are how most of the issues above were found.
 
+There is also a server profiler test variant that is not part of the production package ([2ei](patches.en.md#2ei)): built separately, the server owner types `mdcprofile start <seconds>` on the console or over RCON to record the server's Lua cost, and the capture, which tells you which mod and which file, stays on the server. The same command typed in game gets vanilla's unknown-command reply. It is meant for isolated test servers only and is not included in the class and patch-site counts above.
+
 ## Client patches (release package)
 
 | Patch | What goes wrong in vanilla | What the patch does | TIS |
