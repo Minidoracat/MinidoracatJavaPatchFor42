@@ -4,6 +4,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
+# 預設驗正式包；build-server-profiler.ps1 用 MDC_DIST_DIR 指到 dist-server-profiler
+DIST="${MDC_DIST_DIR:-$ROOT/dist}"
 TMP_BASE="${TMPDIR:-/tmp}"
 TMP_BASE="${TMP_BASE%/}"
 TMP_ROOT="$(mktemp -d "$TMP_BASE/mdc-pz-patch-roundtrip.XXXXXX")"
@@ -34,18 +36,18 @@ trap cleanup EXIT
 
 mkdir -p "$TMP_SERVER/java"
 cp "$ROOT/work/projectzomboid.jar" "$TMP_SERVER/java/projectzomboid.jar"
-agent_sha="$(awk -F'\t' '$1 == "agent" { print $2 }' "$ROOT/dist/agent-manifest.txt")"
+agent_sha="$(awk -F'\t' '$1 == "agent" { print $2 }' "$DIST/agent-manifest.txt")"
 
 for round in 1 2; do
     echo "== round $round install =="
-    PZ_SERVERFILES="$TMP_SERVER" bash "$ROOT/dist/install.sh"
-    cmp "$ROOT/dist/agent-manifest.txt" "$TMP_SERVER/mdc-javapatch/agent-manifest.txt"
+    PZ_SERVERFILES="$TMP_SERVER" bash "$DIST/install.sh"
+    cmp "$DIST/agent-manifest.txt" "$TMP_SERVER/mdc-javapatch/agent-manifest.txt"
     live_sha="$(sha256sum "$TMP_SERVER/mdc-javapatch/mdc-javapatch-agent.jar" | cut -d' ' -f1)"
     [ "$live_sha" = "$agent_sha" ] || { echo "[失敗] install 後 agent jar SHA 不符" >&2; exit 1; }
     [ "$(find "$TMP_SERVER/java" -name '*.class' | wc -l)" = 0 ] || { echo "[失敗] install 在 java/ 放了 loose class" >&2; exit 1; }
 
     echo "== round $round uninstall =="
-    PZ_SERVERFILES="$TMP_SERVER" bash "$ROOT/dist/uninstall.sh"
+    PZ_SERVERFILES="$TMP_SERVER" bash "$DIST/uninstall.sh"
     [ ! -e "$TMP_SERVER/mdc-javapatch" ] || { echo "[失敗] uninstall 後安裝目錄仍在" >&2; exit 1; }
     parked="$(find "$TMP_ROOT" -maxdepth 1 -name 'patch-disabled-*-uninstall*' | wc -l)"
     [ "$parked" = "$round" ] || { echo "[失敗] uninstall 後應有 $round 個搬走的目錄，實得 $parked" >&2; exit 1; }

@@ -2544,6 +2544,24 @@ public final class PatchConfig {
         return List.of(caller);
     }
 
+    /**
+     * 伺服器分析器測試變體（build-server-profiler.ps1，不是正式包）：all() 的全部手術，GameServer 那個 ClassPatch 再加
+     * handleServerCommand 唯一的 findCommandCls 改道（mdcprofile 主控台／RCON 指令），加上 clientProfiler() 的 LuaCaller 15 站。
+     * 同一個 class 只能有一個 ClassPatch，所以掛在 all() 既有的 GameServer 上；不套 clientCore（伺服器不註冊 Lua bridge）。
+     */
+    public static List<Patcher.ClassPatch> serverProfiler() {
+        List<Patcher.ClassPatch> patches = new ArrayList<>(all());
+        Patcher.ClassPatch gameServer = patches.stream().filter(p -> p.internalName.equals("zombie/network/GameServer"))
+                .findFirst().orElseThrow();
+        Patcher.MethodOps command = gameServer.method("handleServerCommand",
+                "(Ljava/lang/String;Lzombie/core/raknet/UdpConnection;)Ljava/lang/String;");
+        command.redirects.add(new Patcher.Site(Opcodes.INVOKESTATIC, "zombie/commands/CommandBase", "findCommandCls",
+                "(Ljava/lang/String;)Ljava/lang/Class;", "zombie/mdc/MdcProfileCommand", "findCommandCls"));
+        command.expectedHits = 1;
+        patches.addAll(clientProfiler());
+        return patches;
+    }
+
     private static void luaBridgeSite(Patcher.ClassPatch caller, String method, String descriptor,
                                       String target, String targetDescriptor) {
         Patcher.MethodOps op = caller.method(method, descriptor);

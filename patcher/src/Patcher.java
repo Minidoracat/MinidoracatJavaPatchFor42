@@ -443,7 +443,7 @@ public final class Patcher {
 
     public static void main(String[] args) throws Exception {
         if (args.length != 3 && args.length != 4) {
-            System.err.println("用法: Patcher <projectzomboid.jar> <輸出目錄> <manifest> [client|client-lowmem|client-compat|client-core|client-profiler]");
+            System.err.println("用法: Patcher <projectzomboid.jar> <輸出目錄> <manifest> [client|client-lowmem|client-compat|client-core|client-profiler|server-profiler]");
             System.exit(2);
         }
         Path jarPath = Path.of(args[0]);
@@ -457,6 +457,7 @@ public final class Patcher {
             case "client-compat" -> PatchConfig.clientCompat();
             case "client-core" -> PatchConfig.clientCore();
             case "client-profiler" -> PatchConfig.clientProfiler();
+            case "server-profiler" -> PatchConfig.serverProfiler();
             default -> throw new IllegalArgumentException("未知 patch 集合: " + args[3]);
         };
         List<String> manifest = new ArrayList<>();
