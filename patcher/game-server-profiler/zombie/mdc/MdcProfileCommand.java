@@ -24,8 +24,8 @@ public final class MdcProfileCommand extends CommandBase {
     private static final String TAG = "[MinidoracatJavaPatch][Profiler] ";
     private static final String USAGE = "mdcprofile start <seconds 1-300> [filter] | stop | status";
     private static final int REJECT_LOG_LIMIT = 20;
-    // 錄製檔每份最多 64 MB；磁碟快滿時不開錄（旗標只給行為測試走拒絕路徑）
-    static final long MIN_FREE_BYTES = Long.getLong("mdc.profileCommand.minFreeBytes", 1L << 30);
+    // 錄製檔每份最多 64 MB；磁碟快滿時不開錄。旗標只能調高門檻（給行為測試走拒絕路徑），不能低於 1 GiB
+    static final long MIN_FREE_BYTES = Math.max(1L << 30, Long.getLong("mdc.profileCommand.minFreeBytes", 0L));
     private static final AtomicInteger REJECTED = new AtomicInteger();
 
     /** handleServerCommand 的改道目標：mdcprofile 開頭回本類，其餘照原版查表。 */
@@ -42,15 +42,21 @@ public final class MdcProfileCommand extends CommandBase {
     @Override
     public String Execute() {
         if (!fromConsoleOrRcon()) return reject();
+        String reply;
         try {
-            String reply = run();
-            DebugLog.log(TAG + reply);
-            return reply;
+            reply = run();
         } catch (Throwable t) {
-            // 主控台路徑只接 Exception；Error 以外的失敗都轉成回覆，VirtualMachineError 照常外拋
+            // 主控台路徑只接 Exception；VirtualMachineError 以外的失敗（含其他 Error）都轉成回覆，VirtualMachineError 照常外拋
             if (t instanceof VirtualMachineError fatal) throw fatal;
-            return "mdcprofile failed: " + clean(t.getClass().getSimpleName() + ": " + t.getMessage(), 200);
+            reply = "mdcprofile failed: " + clean(t.getClass().getSimpleName() + ": " + t.getMessage(), 200);
         }
+        // 開錄或停止已經生效：log 寫不出去也要回實際結果
+        try {
+            DebugLog.log(TAG + reply);
+        } catch (RuntimeException | LinkageError ignored) {
+            // 只是記錄
+        }
+        return reply;
     }
 
     @Override
@@ -94,7 +100,7 @@ public final class MdcProfileCommand extends CommandBase {
                 }
                 long free = new File(ZomboidFileSystem.instance.getCacheDir()).getUsableSpace();
                 if (free < MIN_FREE_BYTES) {
-                    return "mdcprofile ok=false code=low-disk freeBytes=" + free + " minBytes=" + MIN_FREE_BYTES;
+                    return "mdcprofile ok=false code=\"low-disk\" freeBytes=" + free + " minBytes=" + MIN_FREE_BYTES;
                 }
                 long begin = System.nanoTime();
                 Map<String, Object> result = MdcProfiler.start(seconds, argc == 3 ? getCommandArg(2) : "");

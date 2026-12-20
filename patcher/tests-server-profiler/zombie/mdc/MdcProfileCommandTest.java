@@ -1,7 +1,9 @@
 package zombie.mdc;
 
+import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -9,6 +11,9 @@ import zombie.characters.Role;
 import zombie.characters.Roles;
 import zombie.commands.CommandBase;
 import zombie.core.raknet.UdpConnection;
+import zombie.debug.DebugLog;
+import zombie.debug.DebugType;
+import zombie.debug.LogSeverity;
 import zombie.network.CoopSlave;
 import zombie.network.GameServer;
 
@@ -17,7 +22,7 @@ import static zombie.mdc.ProfilerTestSupport.*;
 /**
  * 伺服器分析器測試變體的 mdcprofile 指令：走手術後的真 GameServer.handleServerCommand。
  * variant＝變體 class 在 classpath 前面；vanilla＝只有 jar 原版（負對照：同一句指令是 Unknown command）；
- * lowdisk＝可用空間門檻調到最大，start 被拒、不開錄。
+ * lowdisk＝可用空間門檻調到最大，start 被拒、不開錄；logthrow＝DebugLog 一寫就丟例外，回覆仍是實際結果。
  */
 public final class MdcProfileCommandTest {
     private static Method handle;
@@ -43,10 +48,11 @@ public final class MdcProfileCommandTest {
             switch (mode) {
                 case "lowdisk" -> {
                     String reply = call("mdcprofile start 5", null);
-                    require(reply.contains("ok=false code=low-disk") && !MdcProfiler.isRecording(), "low disk start: " + reply);
+                    require(reply.contains("ok=false code=\"low-disk\"") && !MdcProfiler.isRecording(), "low disk start: " + reply);
                     System.out.println("PASS mdcprofile lowdisk: " + reply);
                 }
                 case "variant" -> variant();
+                case "logthrow" -> logThrow();
                 default -> throw new IllegalArgumentException(mode);
             }
         } finally {
@@ -55,6 +61,10 @@ public final class MdcProfileCommandTest {
     }
 
     private static void variant() throws Exception {
+        // build 以 -Dmdc.profileCommand.minFreeBytes=1 跑 variant：旗標不能把門檻降到 1 GiB 以下
+        require(MdcProfileCommand.MIN_FREE_BYTES == 1L << 30, "free-space floor: " + MdcProfileCommand.MIN_FREE_BYTES);
+        // handleServerCommand 以 getConstructors()[0] 建構
+        require(MdcProfileCommand.class.getConstructors().length == 1, "exactly one public constructor");
         // 改道只認 mdcprofile 整個字；其他指令照原版查表
         require(MdcProfileCommand.findCommandCls("MDCPROFILE status") == MdcProfileCommand.class, "case-insensitive name");
         require(MdcProfileCommand.findCommandCls("mdcprofilex") == null && CommandBase.findCommandCls("mdcprofilex") == null,
@@ -102,23 +112,59 @@ public final class MdcProfileCommandTest {
         reply = call("mdcprofile status", null);
         require(reply.contains("state=\"idle\"") && reply.contains("rejected=4") && !reply.contains("rows"), "idle status: " + reply);
 
+        LuaContext lua = context();
+        var closure = lua.compile("/mods/Probe Mod/42/media/lua/server/leakcheck_probe.lua", "return true");
         reply = call("mdcprofile start 30 \"Probe Mod\"", null);
         require(reply.contains("ok=true code=\"started\"") && reply.contains("filter=\"Probe Mod\"") && reply.contains("startMs=")
                 && MdcProfiler.isRecording(), "start: " + reply);
+        lua.call(closure);
         reply = call("mdcprofile start 30", null);
         require(reply.contains("code=\"already-recording\""), "second start: " + reply);
         reply = call("MDCPROFILE status", null);
-        require(reply.contains("state=\"recording\"") && reply.contains("remainingSeconds="), "recording status: " + reply);
+        // 有樣本時回覆也只有狀態：來源只進本機錄製檔
+        require(reply.contains("state=\"recording\"") && reply.contains("remainingSeconds=") && !reply.contains("leakcheck_probe"),
+                "recording status: " + reply);
         reply = call("mdcprofile stop", null);
-        require(reply.contains("code=\"stopped\"") && reply.contains("outputDir=") && !MdcProfiler.isRecording(), "stop: " + reply);
+        require(reply.contains("code=\"stopped\"") && reply.contains("outputDir=") && !MdcProfiler.isRecording()
+                && !reply.contains("leakcheck_probe"), "stop: " + reply);
         Path output = output();
         await(() -> !"saving".equals(snapshot().get("state")), "capture export");
         var meta = metadata(output);
         require(meta.getString("side").equals("server") && meta.getInt("schemaVersion") == 1 && meta.getBoolean("complete"),
                 "server capture metadata: " + meta);
+        require(Files.readString(output.resolve("summary.csv")).contains("leakcheck_probe"), "capture lost the sampled source");
         reply = call("mdcprofile stop", null);
         require(reply.contains("code=\"already-stopped\""), "idle stop: " + reply);
         System.out.println("PASS mdcprofile variant: 主控台／RCON 開錄、狀態、停止；遊戲內、coop host、非主執行緒、coop 子行程回原版 Unknown command 且不開錄；用法錯誤不開錄");
+    }
+
+    private static void logThrow() throws Exception {
+        DebugType.General.setLogSeverity(LogSeverity.All);
+        DebugLog.getInstance().setStdOut(new OutputStream() {
+            @Override
+            public void write(int b) { throw new IllegalStateException("mdcprofile logthrow"); }
+
+            @Override
+            public void write(byte[] b, int off, int len) { throw new IllegalStateException("mdcprofile logthrow"); }
+        });
+        Throwable self = null;
+        try {
+            DebugLog.log("[MdcProfileCommandTest] self-check");
+        } catch (Throwable t) {
+            self = t;
+        }
+        require(self instanceof IllegalStateException, "logthrow self-check: " + self);
+        String reply = call("mdcprofile start 30", null);
+        require(reply.contains("ok=true code=\"started\"") && MdcProfiler.isRecording(), "start with failing log: " + reply);
+        reply = call("mdcprofile stop", null);
+        require(reply.contains("code=\"stopped\"") && !MdcProfiler.isRecording(), "stop with failing log: " + reply);
+        await(() -> !"saving".equals(snapshot().get("state")), "capture export");
+        UdpConnection player = allocate(UdpConnection.class);
+        player.setUserName("Tester-A");
+        player.isCoopHost = true;   // 原版以預設管理員身分建構指令（allocate 出來的連線沒有 role）
+        reply = call("mdcprofile start 5", player);
+        require(reply.equals("Unknown command mdcprofile start 5") && !MdcProfiler.isRecording(), "reject with failing log: " + reply);
+        System.out.println("PASS mdcprofile logthrow: log 寫不出去時 start／stop 照樣生效並回實際結果，被拒仍回原版那句");
     }
 
     private static String call(String input, UdpConnection connection) throws Exception {

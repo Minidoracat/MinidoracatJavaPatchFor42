@@ -61,6 +61,19 @@ public final class SmokeCheck {
         // 伺服器分析器測試變體：先驗兩處新掛點，再照正式 server 跑全部檢查（其餘手術與正式包相同）
         if (args.length > 2 && args[2].equals("server-profiler")) {
             ClientModuleCheck.verify(distJava, jar, args[2]);
+            // MdcProfileCommand 照抄原版的 Unknown command 回覆，靠參數切分與各來源怎麼帶 connection 判斷來源：原版改了要重看
+            String gs = "zombie/network/GameServer";
+            if (shaLocks(jar, "server-profiler", new String[][]{
+                {gs, "handleServerCommand", "(Ljava/lang/String;Lzombie/core/raknet/UdpConnection;)Ljava/lang/String;", "e5817b14383c177274c5cf34b4d35b939cb66af83d0bbf3fc784a66bac7a6c50"},
+                {gs, "rcon", "(Ljava/lang/String;)Ljava/lang/String;", "245c35a4277469ed1c6dbe98b07d1679483f4b7ad02d459bfe2b9ff86d5fde63"},
+                {gs, "receiveReceiveCommand", "(Lzombie/core/network/ByteBufferReader;Lzombie/core/raknet/UdpConnection;S)V", "44b94ebdbbc7b915c787c6e4572f0f56140dae625ca2ff2baaa8be148585896d"},
+                // Discord 指令頻道在自己的執行緒呼叫 rcon，靠「不在主執行緒」擋下；改成排進主執行緒就擋不住了
+                {"zombie/network/DiscordBot", "receiveMessage", "(Lorg/javacord/api/event/message/MessageCreateEvent;)V", "24c82e9871869f5c28363e12e8ebc88f27cfe616e4c7707d1c84043b573fd09d"},
+                {"zombie/commands/CommandBase", "<init>",
+                        "(Ljava/lang/String;Lzombie/characters/Role;Ljava/lang/String;Lzombie/core/raknet/UdpConnection;)V", "c16afe2b8615f2fe83125f4c025f443771900bd01fa6c3f392036e416db67bcd"},
+            }) > 0) {
+                System.exit(1);
+            }
             System.out.println("server-profiler 掛點驗證通過；接著跑正式 server 的全部檢查");
         }
 

@@ -129,6 +129,9 @@ Copy-Item "$R\deploy\install.sh", "$R\deploy\uninstall.sh" $DIST -Force
 Write-Host "[5/7] 連結（-Xverify:all）、JVMS 資料流、守衛語意（正式 server 全部檢查＋兩處新掛點）..."
 java -Xverify:all -cp $OUT LoadCheck "$DIST\java" $TJ "$DIST\manifest.txt"
 Assert-Ok 'LoadCheck'
+# 再以 client-profiler mode 驗 LuaCaller 改道目標 MdcProfilerHooks 的 9 個 overload 簽名
+java -Xverify:all -cp $OUT LoadCheck "$DIST\java" $TJ "$DIST\manifest.txt" client-profiler
+Assert-Ok 'LoadCheck client-profiler'
 java -cp "$OUT;$ASM_CP" BytecodeVerify "$DIST\java" $TJ "$DIST\manifest.txt"
 Assert-Ok 'BytecodeVerify'
 java "-Dmdc.chunkWriteGuard.dumpDir=$R\work\smoke-dumps" -cp "$OUT;$ASM_CP" SmokeCheck "$DIST\java" $TJ 'server-profiler'
@@ -159,10 +162,12 @@ foreach ($test in @('zombie.mdc.MdcProfilerBehaviorTest', 'zombie.mdc.MdcProfile
     java --enable-native-access=ALL-UNNAMED -Xverify:all -cp $cp $test
     Assert-Ok $test
 }
-java --enable-native-access=ALL-UNNAMED -Xverify:all -cp $cp zombie.mdc.MdcProfileCommandTest variant
+java --enable-native-access=ALL-UNNAMED -Xverify:all '-Dmdc.profileCommand.minFreeBytes=1' -cp $cp zombie.mdc.MdcProfileCommandTest variant
 Assert-Ok 'MdcProfileCommandTest variant'
 java --enable-native-access=ALL-UNNAMED -Xverify:all '-Dmdc.profileCommand.minFreeBytes=9223372036854775807' -cp $cp zombie.mdc.MdcProfileCommandTest lowdisk
 Assert-Ok 'MdcProfileCommandTest lowdisk'
+java --enable-native-access=ALL-UNNAMED -Xverify:all -cp $cp zombie.mdc.MdcProfileCommandTest logthrow
+Assert-Ok 'MdcProfileCommandTest logthrow'
 # 原版負對照：classpath 只有測試 class 與 jar 原版
 java --enable-native-access=ALL-UNNAMED -Xverify:all -cp "$OUT;$TJ" zombie.mdc.MdcProfileCommandTest vanilla
 Assert-Ok 'MdcProfileCommandTest vanilla'

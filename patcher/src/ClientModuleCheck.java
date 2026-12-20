@@ -22,10 +22,14 @@ public final class ClientModuleCheck {
             String owner = "zombie/network/GameServer";
             String desc = "(Ljava/lang/String;Lzombie/core/raknet/UdpConnection;)Ljava/lang/String;";
             String find = "(Ljava/lang/String;)Ljava/lang/Class;";
-            MethodNode before;
+            ClassNode server;
             try (JarFile jar = new JarFile(jarPath.toFile())) {
-                before = method(vanilla(jar, owner), "handleServerCommand", desc);
+                server = vanilla(jar, owner);
             }
+            MethodNode before = method(server, "handleServerCommand", desc);
+            int lookups = 0;
+            for (MethodNode m : server.methods) lookups += calls(m, "zombie/commands/CommandBase", "findCommandCls", find);
+            require(lookups == 1, "vanilla 前提：GameServer 全 class 只有 handleServerCommand 這一個 CommandBase.findCommandCls");
             MethodNode after = method(patched(output, owner), "handleServerCommand", desc);
             require(calls(before, "zombie/commands/CommandBase", "findCommandCls", find) == 1,
                     "vanilla 前提：handleServerCommand 恰一個 CommandBase.findCommandCls");
