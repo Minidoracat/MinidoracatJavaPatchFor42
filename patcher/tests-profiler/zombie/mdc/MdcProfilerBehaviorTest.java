@@ -28,10 +28,31 @@ public final class MdcProfilerBehaviorTest {
             stopDuringCallbackIsIncomplete();
             stopFromItsOwnCallbackIsComplete();
             oldCaptureCannotConsumeNewSamples();
+            failedStartLeavesNoFolder(cache);
             require(!Boolean.TRUE.equals(MdcProfiler.start(Double.NaN, "").get("ok")), "NaN duration accepted");
             require(!Boolean.TRUE.equals(MdcProfiler.start(301, "").get("ok")), "unbounded duration accepted");
             System.out.println("PASS profiler behavior: real Kahlua return/failure/nesting, identity/filter quotas, thread/token ownership, autonomous deadline, incomplete and next-capture isolation");
         } finally { clean(cache); }
+    }
+
+    /** 資料夾建好之後才失敗（期限排不進 worker）：回 start-failed，captures/ 不多出空資料夾。 */
+    private static void failedStartLeavesNoFolder(Path cache) throws Exception {
+        Path captures = cache.resolve("Lua").resolve("MinidoracatDevProfiler").resolve("captures");
+        long before;
+        try (var listing = Files.list(captures)) { before = listing.count(); }
+        java.lang.reflect.Field field = MdcProfiler.class.getDeclaredField("worker");
+        field.setAccessible(true);
+        Object worker = field.get(null);
+        var refusing = new java.util.concurrent.ScheduledThreadPoolExecutor(1);
+        refusing.shutdown();
+        field.set(null, refusing);
+        try {
+            Map<String, Object> reply = MdcProfiler.start(30, "");
+            require("start-failed".equals(reply.get("code")) && !MdcProfiler.isRecording(), "refused deadline did not fail the start: " + reply);
+        } finally { field.set(null, worker); }
+        long after;
+        try (var listing = Files.list(captures)) { after = listing.count(); }
+        require(after == before, "failed start left " + (after - before) + " folder(s) in captures/");
     }
 
     /** 沒有任何 capture 時，Lua 端仍須拿到完整欄位，不能是 nil。 */

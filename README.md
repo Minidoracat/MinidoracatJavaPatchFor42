@@ -118,6 +118,8 @@ only after the agent jar and the game jar match their SHAs, and starts vanilla o
 file stays unchanged. Without that launch gate, add `-javaagent:<serverfiles>/mdc-javapatch/mdc-javapatch-agent.jar`
 to the JVM options yourself (the agent also compares the jar SHA and stays off on a mismatch).
 
+**Profiler build for test servers**: to see which mod and which Lua file is spending the server's main-thread time, run `.\build-server-profiler.ps1` after `build.ps1`; it produces `dist-server-profiler/`. Copy the whole folder to the server and run `bash manage-server.sh` from it: it is the same menu, and it installs the profiler build, which adds the `mdcprofile` console command. To go back, choose "install or update" again from the production package's folder. Meant for test servers only; the production package does not include it. Usage, cost and limits: [docs/patches.en.md 2ei](docs/patches.en.md#2ei).
+
 **After a game update** the agent sees the new jar and stays off, so the server runs vanilla instead of a new jar
 with old patches. Rebuild against the new jar, check every patch site's context with `javap` (a matching hit count
 does not prove the site means the same thing), then install again. Running `uninstall.sh` as soon as an update is
