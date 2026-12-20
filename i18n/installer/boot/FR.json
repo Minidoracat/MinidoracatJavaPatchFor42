@@ -1,0 +1,14 @@
+{
+  "boot.download-failed": "Échec du téléchargement. Vérifiez votre connexion\net collez de nouveau la commande.",
+  "boot.download-failed-detail": "Échec du téléchargement. Vérifiez votre connexion\net collez de nouveau la commande. ({detail})",
+  "boot.downloading": "Téléchargement de {file}",
+  "boot.error": "[X] {detail}",
+  "boot.extract-failed": "Impossible d'extraire le paquet.",
+  "boot.ise": "Utilisez une fenêtre Windows PowerShell normale (pas l'ISE)\net collez de nouveau la commande.",
+  "boot.linux-is-mac": "Vous êtes sur macOS. Utilisez la commande macOS (install-mac.sh) :\n{command}",
+  "boot.linux-no-downloader": "Ni curl ni wget ne sont installés ; impossible de télécharger\nle paquet. Utilisez le tar.gz de la page des versions.",
+  "boot.linux-no-sha": "Ni sha256sum ni shasum ne sont installés ; impossible de\nvérifier le fichier. Utilisez le tar.gz de la page des versions.",
+  "boot.mac-no-sha": "shasum est absent ; impossible de vérifier le téléchargement.\nUtilisez le zip de la page des versions.",
+  "boot.sha-mismatch": "Le téléchargement est incomplet ou ne correspond pas\nà cette version. Réessayez dans quelques minutes.\nSHA-256 : {got}\nAttendu : {want}",
+  "boot.tmpdir-failed": "Impossible de créer un dossier temporaire."
+}

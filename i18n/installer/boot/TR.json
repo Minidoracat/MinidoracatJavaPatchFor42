@@ -1,0 +1,14 @@
+{
+  "boot.download-failed": "İndirme başarısız. Bağlantınızı kontrol edin\nve komutu tekrar yapıştırın.",
+  "boot.download-failed-detail": "İndirme başarısız. Bağlantınızı kontrol edin\nve komutu tekrar yapıştırın. ({detail})",
+  "boot.downloading": "İndiriliyor: {file}",
+  "boot.error": "[X] {detail}",
+  "boot.extract-failed": "Paket açılamıyor.",
+  "boot.ise": "Normal bir Windows PowerShell penceresi (ISE değil) kullanın\nve komutu tekrar yapıştırın.",
+  "boot.linux-is-mac": "Bu sistem macOS. macOS komutunu (install-mac.sh) kullanın:\n{command}",
+  "boot.linux-no-downloader": "Ne curl ne de wget kurulu, bu yüzden paket indirilemiyor.\nBunun yerine sürüm sayfasındaki tar.gz dosyasını kullanın.",
+  "boot.linux-no-sha": "Ne sha256sum ne de shasum kurulu, indirme kontrol edilemiyor.\nBunun yerine sürüm sayfasındaki tar.gz dosyasını kullanın.",
+  "boot.mac-no-sha": "shasum eksik, bu yüzden indirme kontrol edilemiyor.\nBunun yerine sürüm sayfasındaki zip dosyasını kullanın.",
+  "boot.sha-mismatch": "İndirme eksik veya bu sürüme ait değil.\nBirkaç dakika sonra tekrar deneyin.\nSHA-256: {got}\nBeklenen: {want}",
+  "boot.tmpdir-failed": "Geçici klasör oluşturulamıyor."
+}

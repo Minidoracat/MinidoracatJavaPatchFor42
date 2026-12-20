@@ -1,0 +1,14 @@
+{
+  "boot.download-failed": "Download failed. Check your connection and paste the command again.",
+  "boot.download-failed-detail": "Download failed. Check your connection and paste the command again. ({detail})",
+  "boot.downloading": "Downloading {file}",
+  "boot.error": "[X] {detail}",
+  "boot.extract-failed": "Cannot extract the package.",
+  "boot.ise": "Use a regular Windows PowerShell window (not the ISE)\nand paste the command again.",
+  "boot.linux-is-mac": "This is macOS. Use the macOS command (install-mac.sh) instead:\n{command}",
+  "boot.linux-no-downloader": "Neither curl nor wget is installed, so the package cannot be\ndownloaded. Use the tar.gz from the release page instead.",
+  "boot.linux-no-sha": "Neither sha256sum nor shasum is installed, so the download\ncannot be checked. Use the tar.gz from the release page instead.",
+  "boot.mac-no-sha": "shasum is missing, so the download cannot be checked.\nUse the zip from the release page instead.",
+  "boot.sha-mismatch": "The download is incomplete or does not belong to this release.\nTry again in a few minutes.\nSHA-256: {got}\nExpected: {want}",
+  "boot.tmpdir-failed": "Cannot create a temporary folder."
+}

@@ -1,0 +1,14 @@
+{
+  "boot.download-failed": "다운로드에 실패했습니다.\n연결을 확인한 뒤 명령어를 다시 붙여 넣으십시오.",
+  "boot.download-failed-detail": "다운로드에 실패했습니다.\n연결을 확인한 뒤 명령어를 다시 붙여 넣으십시오. ({detail})",
+  "boot.downloading": "다운로드 중: {file}",
+  "boot.error": "[X] {detail}",
+  "boot.extract-failed": "패키지 압축을 풀 수 없습니다.",
+  "boot.ise": "일반 Windows PowerShell 창(ISE 제외)을 열고\n명령어를 다시 붙여 넣으십시오.",
+  "boot.linux-is-mac": "현재 시스템은 macOS입니다. 대신 macOS용 명령어(install-mac.sh)를\n사용하십시오:\n{command}",
+  "boot.linux-no-downloader": "curl과 wget이 모두 없어 패키지를 다운로드할 수 없습니다.\n대신 릴리스 페이지의 tar.gz 파일을 사용하십시오.",
+  "boot.linux-no-sha": "sha256sum과 shasum이 모두 없어 다운로드를 확인할 수 없습니다.\n대신 릴리스 페이지의 tar.gz 파일을 사용하십시오.",
+  "boot.mac-no-sha": "shasum이 없어 다운로드를 확인할 수 없습니다.\n대신 릴리스 페이지의 zip 파일을 사용하십시오.",
+  "boot.sha-mismatch": "다운로드가 불완전하거나 이 릴리스와 일치하지 않습니다.\n몇 분 뒤에 다시 시도하십시오.\nSHA-256: {got}\n예상 값: {want}",
+  "boot.tmpdir-failed": "임시 폴더를 만들 수 없습니다."
+}

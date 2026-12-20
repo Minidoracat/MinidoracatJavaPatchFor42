@@ -1,0 +1,14 @@
+{
+  "boot.download-failed": "ダウンロードに失敗しました。\n接続を確認して、コマンドをもう一度貼り付けてください。",
+  "boot.download-failed-detail": "ダウンロードに失敗しました。\n接続を確認してコマンドを再度貼り付けてください。（{detail}）",
+  "boot.downloading": "ダウンロード中: {file}",
+  "boot.error": "[X] {detail}",
+  "boot.extract-failed": "パッケージを展開できません。",
+  "boot.ise": "通常の Windows PowerShell ウィンドウ（ISE 以外）を使い、\nコマンドをもう一度貼り付けてください。",
+  "boot.linux-is-mac": "この環境は macOS です。macOS 用のコマンド（install-mac.sh）を\n使ってください:\n{command}",
+  "boot.linux-no-downloader": "curl も wget もインストールされていないため、\nダウンロードできません。\nリリースページの tar.gz を使用してください。",
+  "boot.linux-no-sha": "sha256sum も shasum もインストールされていないため、\nダウンロードを検証できません。\nリリースページの tar.gz を使用してください。",
+  "boot.mac-no-sha": "shasum がないためダウンロードを検証できません。\nリリースページの zip を使用してください。",
+  "boot.sha-mismatch": "ダウンロードが不完全か、このリリースと一致しません。\n数分後にもう一度お試しください。\nSHA-256: {got}\n期待値: {want}",
+  "boot.tmpdir-failed": "一時フォルダを作成できません。"
+}

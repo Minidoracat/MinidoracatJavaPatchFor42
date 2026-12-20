@@ -1,28 +1,43 @@
 #!/bin/bash
 # Minidoracat client patches for macOS: finds Project Zomboid.app and runs the installer with the game's own Java.
-# Usage (Terminal): bash <drag this file here> [menu|status|install|quick|uninstall] [--memory-mb N] [--lang en] ...
+# Usage (Terminal): bash <drag this file here> [menu|status|install|quick|uninstall] [--memory-mb N] [--lang EN] ...
 # bash 3.2 (macOS default): no associative arrays, mapfile or ${x,,}.
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 INSTALLER="$DIR/mdc-installer.jar"
 STEAM="$HOME/Library/Application Support/Steam"
 
+if [ ! -f "$DIR/mdc-i18n.sh" ] || [ ! -f "$DIR/mdc-lang.sh" ]; then
+    echo "[X] mdc-i18n.sh or mdc-lang.sh is missing next to this file. Extract the whole zip again and keep the files together."
+    exit 6
+fi
+. "$DIR/mdc-i18n.sh"
+. "$DIR/mdc-lang.sh"
+REQ=
+PREV=
+for A in "$@"; do
+    if [ "$PREV" = --lang ]; then REQ="$A"; fi
+    PREV="$A"
+done
+MDC_LANG="$(mdc_resolve_lang "$REQ")"
+
 fail() {
-    # $1 exit code, $2 Chinese, $3 English
+    # $1 exit code, then a message key and its name/value pairs
+    local code="$1"
+    shift
     echo
-    echo "[錯誤] $2"
-    echo "[Error] $3"
+    # 目錄文字用 \n 預先斷行；續行對齊 "[X] " 之後的文字
+    mdc_t 'boot.error' detail "$(mdc_t "$@" | sed '2,$s/^/    /')"
     if [ -t 0 ] && [ -z "$HAS_ARGS" ]; then
-        read -r -p "按 Return 關閉 / Press Return to close " _
+        read -r -p "$(mdc_t 'nix.sh.press-close' key Return) " _
     fi
-    exit "$1"
+    exit "$code"
 }
 
 [ $# -gt 0 ] && HAS_ARGS=1
 
 if [ ! -f "$INSTALLER" ]; then
-    fail 6 "這個檔案旁邊找不到 mdc-installer.jar。請把整個 zip 重新解壓，檔案放在一起。" \
-        "mdc-installer.jar is missing next to this file. Extract the whole zip again and keep the files together."
+    fail 6 'nix.sh.jar-missing' archive zip
 fi
 
 is_app() {
@@ -65,9 +80,8 @@ fi
 
 while [ -z "$APP" ]; do
     echo
-    echo "找不到遊戲。請把 Project Zomboid.app（或放著它的資料夾）拖進這個視窗，再按 Return；直接按 Return 離開。"
-    echo "The game was not found. Drag Project Zomboid.app (or the folder that has it) into this window and press Return; press Return alone to quit."
-    echo "（也可以用 PZ_APP 環境變數指定 / or set PZ_APP to its path）"
+    mdc_t 'nix.sh.mac-not-found'
+    mdc_t 'nix.sh.env-hint' var PZ_APP
     # stdin 讀到底（非互動執行）時 read 失敗 → 結束代碼 3
     read -r INPUT || exit 3
     [ -z "$INPUT" ] && exit 3
@@ -75,7 +89,7 @@ while [ -z "$APP" ]; do
     INPUT="$(printf '%s' "$INPUT" | sed -e 's/[[:space:]]*$//' -e "s/^'\(.*\)'\$/\1/" -e 's/^"\(.*\)"$/\1/' -e 's/\\\(.\)/\1/g')"
     try_app "$INPUT"
     try_app "$INPUT/Project Zomboid.app"
-    [ -z "$APP" ] && echo "這裡不是 Project Zomboid.app / Not Project Zomboid.app: $INPUT"
+    [ -z "$APP" ] && mdc_t 'nix.sh.mac-not-app' path "$INPUT"
 done
 
 JAVA=""
@@ -86,12 +100,12 @@ for ARCH in aarch64 x86_64; do
     fi
 done
 if [ -z "$JAVA" ]; then
-    fail 3 "遊戲裡找不到能執行的 Java（Contents/PlugIns/jre-*）。請用 Steam 驗證遊戲檔案的完整性後再試。" \
-        "No working Java was found in the game (Contents/PlugIns/jre-*). Verify the game files with Steam and try again."
+    fail 3 'nix.sh.mac-no-java'
 fi
 
 RAM_GB=0
 MEM="$(sysctl -n hw.memsize 2>/dev/null)"
 [ -n "$MEM" ] && RAM_GB=$((MEM / 1073741824))
 
-exec "$JAVA" -jar "$INSTALLER" --app "$APP" --package-dir "$DIR" --ram-gb "$RAM_GB" "$@"
+exec "$JAVA" -jar "$INSTALLER" --app "$APP" --package-dir "$DIR" --ram-gb "$RAM_GB" \
+    --sys-lang "$(mdc_system_lang)" --lang-file "$(mdc_lang_file)" "$@"

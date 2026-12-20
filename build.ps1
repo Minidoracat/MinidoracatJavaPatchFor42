@@ -1242,5 +1242,12 @@ Write-Host "[10/10] entity removal 尺度 benchmark（時間只報告，不設�
 java -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.FastIdentityArrayRemovalBenchmark
 Assert-Ok "FastIdentityArrayRemovalBenchmark"
 
-Copy-Item "$R\deploy\install.sh", "$R\deploy\uninstall.sh" "$R\dist\" -Force
-Write-Host "完成：dist\mdc-javapatch-agent.jar ＋ agent-manifest.txt ＋ manifest.txt（逐 class）＋ install/uninstall.sh（dist\java 是測試用的中間產物）"
+Copy-Item "$R\deploy\install.sh", "$R\deploy\uninstall.sh", "$R\deploy\manage-server.sh" "$R\dist\" -Force
+# 伺服器選單的字串表：server.* 加上它沿用的 lang.*、common.*（check 有錯就拒絕匯出）
+& "$R\scripts\i18n.ps1" export-tsv -Strict -Prefix 'server.', 'lang.', 'common.' -Out "$R\dist\mdc-i18n-server.tsv"
+Assert-Ok 'i18n export-tsv（mdc-i18n-server.tsv）'
+$bash = 'C:\Program Files\Git\bin\bash.exe'
+if (-not (Test-Path -LiteralPath $bash)) { throw "找不到 Git Bash（$bash）：manage-server-test.sh 要用 bash 跑" }
+& $bash "$R\deploy\manage-server-test.sh"
+Assert-Ok 'manage-server-test.sh'
+Write-Host "完成：dist\mdc-javapatch-agent.jar ＋ agent-manifest.txt ＋ manifest.txt（逐 class）＋ install/uninstall.sh ＋ manage-server.sh ＋ mdc-i18n-server.tsv（dist\java 是測試用的中間產物）"

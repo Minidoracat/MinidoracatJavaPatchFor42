@@ -22,6 +22,15 @@ FAILS=0
 
 fail() { echo "FAIL: $*"; FAILS=$((FAILS + 1)); }
 
+# 假 uname（Darwin）與 defaults：只回答 read -g AppleLanguages；FAKE_LANGS 以空白分隔、照偏好順序（空白＝讀不到）
+FB="$W/fakebin"
+mkdir -p "$FB"
+printf '%s\n' '#!/bin/bash' 'echo Darwin' > "$FB/uname"
+printf '%s\n' '#!/bin/bash' '[ "$*" = "read -g AppleLanguages" ] && [ -n "$FAKE_LANGS" ] || exit 1' \
+    'echo "("; for l in $FAKE_LANGS; do echo "    \"$l\","; done; echo ")"' > "$FB/defaults"
+chmod +x "$FB/uname" "$FB/defaults"
+export FAKE_LANGS=
+
 make_app() { # $1 .app 路徑、$2 aarch64 能不能跑
     mkdir -p "$1/Contents/Java" "$1/Contents/PlugIns/jre-aarch64/Contents/Home/bin" "$1/Contents/PlugIns/jre-x86_64/Contents/Home/bin"
     : > "$1/Contents/Java/projectzomboid.jar"
@@ -41,7 +50,7 @@ run() { # $1 期望的結束代碼，其餘是 HOME 與參數；stdin 由呼叫�
     local want="$1" home="$2"
     shift 2
     rm -f "$ARGS_OUT"
-    HOME="$home" bash "$P/Install-Patches.command" "$@" > "$W/out.txt" 2>&1
+    HOME="$home" PATH="$FB:$PATH" bash "$P/Install-Patches.command" "$@" > "$W/out.txt" 2>&1
     local got=$?
     [ "$got" = "$want" ] || { fail "exit $got != $want for $*"; cat "$W/out.txt"; }
 }
@@ -49,7 +58,12 @@ run() { # $1 期望的結束代碼，其餘是 HOME 與參數；stdin 由呼叫�
 expect_args() { # 期望交給 java 的參數（逐行）
     [ -f "$ARGS_OUT" ] || { fail "java not called"; return; }
     printf '%s\n' "$@" > "$W/want.txt"
-    tail -n +2 "$ARGS_OUT" > "$W/got.txt"
+    # --ram-gb 後面固定接 --sys-lang <代碼> --lang-file <路徑>：拿出來給 expect_sys，其餘照原樣比
+    tail -n +2 "$ARGS_OUT" > "$W/got.raw"
+    SYS_GOT="$(sed -n '10p' "$W/got.raw")"
+    LANG_FILE_GOT="$(sed -n '12p' "$W/got.raw")"
+    [ "$(sed -n '9p;11p' "$W/got.raw" | tr '\n' ' ')" = "--sys-lang --lang-file " ] || fail "--sys-lang/--lang-file missing after --ram-gb"
+    sed '9,12d' "$W/got.raw" > "$W/got.txt"
     cmp -s "$W/got.txt" "$W/want.txt" || { fail "java args differ"; diff "$W/got.txt" "$W/want.txt"; }
 }
 
@@ -66,6 +80,11 @@ RAM="$(sed -n '9p' "$ARGS_OUT")"
 expect_args -jar "$P/mdc-installer.jar" --app "$APP" --package-dir "$P" --ram-gb "$RAM" status --lang en
 case "$RAM" in '' | *[!0-9]*) fail "ram-gb not a number: $RAM" ;; esac
 grep -q 'jre-x86_64' "$ARGS_OUT" || fail "x86_64 java not chosen"
+[ "$SYS_GOT" = EN ] || fail "no preferred language should pass --sys-lang EN, got $SYS_GOT"
+[ "$LANG_FILE_GOT" = "$H/Library/Application Support/MinidoracatPatches/lang" ] || fail "lang file path: $LANG_FILE_GOT"
+FAKE_LANGS='it-IT ja-JP en-US' run 0 "$H" status < /dev/null
+expect_args -jar "$P/mdc-installer.jar" --app "$APP" --package-dir "$P" --ram-gb "$RAM" status
+[ "$SYS_GOT" = JP ] || fail "first matching preferred language should pass --sys-lang JP, got $SYS_GOT"
 
 # 2) PZ_APP（遊戲資料夾）優先於 Steam；aarch64 可用時先用它
 OTHER="$W/other place/ProjectZomboid"
@@ -91,6 +110,15 @@ BROKEN="$W/broken/Project Zomboid.app"
 make_app "$BROKEN" no
 printf '#!/bin/bash\nexit 1\n' > "$BROKEN/Contents/PlugIns/jre-x86_64/Contents/Home/bin/java"
 PZ_APP="$BROKEN" run 3 "$H" status < /dev/null
+grep -q 'No working Java' "$W/out.txt" || fail "no-java message should follow the English system"
+# 記住的語言（[L] 寫的檔）決定啟動腳本自己的訊息；--lang 又比它優先
+mkdir -p "$H/Library/Application Support/MinidoracatPatches"
+echo CH > "$H/Library/Application Support/MinidoracatPatches/lang"
+PZ_APP="$BROKEN" run 3 "$H" status < /dev/null
+grep -q '遊戲裡找不到能執行的 Java' "$W/out.txt" || fail "remembered CH should switch the launcher's messages"
+PZ_APP="$BROKEN" run 3 "$H" status --lang en < /dev/null
+grep -q 'No working Java' "$W/out.txt" && ! grep -q '遊戲裡' "$W/out.txt" || fail "--lang en should win over the remembered language"
+rm "$H/Library/Application Support/MinidoracatPatches/lang"
 
 # 5) 安裝器 jar 不在旁邊 → 6
 rm "$P/mdc-installer.jar"
@@ -98,8 +126,6 @@ run 6 "$H" status < /dev/null
 
 # 6) 一行指令（install-mac.sh）：假 curl 交出建置出來的 zip
 if [ -n "$BOOT" ]; then
-    FB="$W/fakebin"
-    mkdir -p "$FB"
     CURL_OUT="$W/curl-args.txt"
     export CURL_OUT FAKE_ZIP="$ZIPF"
     printf '%s\n' '#!/bin/bash' 'printf "%s\n" "$@" > "$CURL_OUT"' 'o=""; prev=""' \
@@ -109,10 +135,6 @@ if [ -n "$BOOT" ]; then
         '  trunc) head -c 1000 "$FAKE_ZIP" > "$o" ;;' \
         '  *) cp "$FAKE_ZIP" "$o" ;;' 'esac' > "$FB/curl"
     chmod +x "$FB/curl"
-    # 假 defaults：只回答 read -g AppleLanguages；FAKE_LANGS 以空白分隔、照偏好順序（空白＝讀不到）
-    printf '%s\n' '#!/bin/bash' '[ "$*" = "read -g AppleLanguages" ] && [ -n "$FAKE_LANGS" ] || exit 1' \
-        'echo "("; for l in $FAKE_LANGS; do echo "    \"$l\","; done; echo ")"' > "$FB/defaults"
-    chmod +x "$FB/defaults"
     ZIPNAME="$(basename "$ZIPF")"
     VER="$(printf '%s' "$ZIPNAME" | sed -n 's/^MinidoracatClientPatches-[^-]*-\(.*\)-macOS\.zip$/\1/p')"
     URL="https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/download/client-v$VER/$ZIPNAME"
@@ -124,7 +146,7 @@ if [ -n "$BOOT" ]; then
         local got=$?
         [ "$want" = any ] || [ "$got" = "$want" ] || { fail "bootstrap exit $got != $want for $*"; cat "$W/out.txt"; }
     }
-    last_args() { tail -n +10 "$ARGS_OUT" | tr '\n' ' '; }
+    last_args() { tail -n +14 "$ARGS_OUT" | tr '\n' ' '; } # 跳過 --sys-lang／--lang-file 兩對
     boot 0 -c "$(cat "$BOOT")"
     grep -qx -- "$URL" "$CURL_OUT" || fail "bootstrap URL is not $URL"
     [ "$(last_args)" = "menu " ] || fail "no args should open the menu, got: $(last_args)"

@@ -37,6 +37,12 @@ function TempLeft { @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Fil
 $mp0 = $env:PSModulePath
 $enc0 = [Console]::OutputEncoding.WebName
 $temp0 = TempLeft
+# Language comes from the Windows display-language list (registry), then the UI culture, then the regional format; the
+# installer menu's remembered language (%LOCALAPPDATA%\MinidoracatPatches\lang) goes first. Empty list and a private
+# LOCALAPPDATA so this machine's settings do not decide the result.
+$env:MDC_PATCHES_TEST_LANGS = '-'
+$lad0 = $env:LOCALAPPDATA
+$env:LOCALAPPDATA = Join-Path ([IO.Path]::GetTempPath()) ('mdc-boot-lad-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 Write-Host "bootstrap-test: PowerShell $($PSVersionTable.PSVersion), $zipName"
 
 Write-Host '1) irm | iex, no arguments (Chinese UI)'
@@ -52,7 +58,8 @@ Check ([string]$env:PSModulePath -eq [string]$mp0 -and [Console]::OutputEncoding
 Check ($LASTEXITCODE -eq 0) "LASTEXITCODE $LASTEXITCODE"
 Check ($out.Contains([regex]::Unescape('\u4e0b\u8f09\u4e2d\uff1a') + $zipName)) 'Chinese text decoded'
 Check (-not ($out -match '\\u[0-9a-fA-F]{4}')) 'no \uXXXX escapes reach the screen'
-Check (-not (Get-Command L -ErrorAction SilentlyContinue) -and -not (Test-Path variable:sha) -and -not (Test-Path variable:releases) -and $ErrorActionPreference -eq 'Stop' -and $ProgressPreference -ne 'SilentlyContinue') 'nothing left in the caller''s session'
+$leftFns = @('T', 'Resolve-MdcLang', 'ConvertTo-MdcLangCode', 'Select-MdcLang', 'Test-MdcLangCode', 'Get-MdcSystemLang', 'Get-MdcLangFile', 'Read-MdcSavedLang') | Where-Object { Get-Command $_ -CommandType Function -ErrorAction SilentlyContinue }
+Check (-not $leftFns -and -not (Test-Path variable:sha) -and -not (Test-Path variable:releases) -and -not (Test-Path variable:mdcMsg) -and -not (Test-Path variable:lang) -and $ErrorActionPreference -eq 'Stop' -and $ProgressPreference -ne 'SilentlyContinue') "nothing left in the caller's session $leftFns"
 
 Write-Host '2) scriptblock form with one action (English UI and region)'
 Reset
@@ -62,10 +69,17 @@ $out = Run { & ([scriptblock]::Create($text)) status }
 Check ($script:PsArgs.Count -eq 6 -and $script:PsArgs[-1] -eq 'status') "arguments end with status ($($script:PsArgs -join ' '))"
 Check ($out.Contains("Downloading $zipName") -and -not ($out -match '[^\x00-\x7F]') -and -not ($out -match '\\u[0-9a-fA-F]{4}')) 'English only'
 Reset
-[Threading.Thread]::CurrentThread.CurrentCulture = 'zh-TW'
+$env:MDC_PATCHES_TEST_LANGS = 'zh-Hant-TW,en-US'
 $out = Run { $text | iex }
-Check ($out.Contains([regex]::Unescape('\u4e0b\u8f09\u4e2d\uff1a') + $zipName)) 'Chinese when only the regional format is Chinese'
-[Threading.Thread]::CurrentThread.CurrentCulture = 'en-US'
+Check ($out.Contains([regex]::Unescape('\u4e0b\u8f09\u4e2d\uff1a') + $zipName)) 'Chinese when the Windows display-language list starts with Chinese (5.1 on a UTF-8 console reports en-US)'
+$langFile = Join-Path $env:LOCALAPPDATA 'MinidoracatPatches\lang'
+New-Item -ItemType Directory -Path (Split-Path $langFile) -Force | Out-Null
+[IO.File]::WriteAllText($langFile, "EN`n")
+Reset
+$out = Run { $text | iex }
+Check ($out.Contains("Downloading $zipName") -and -not ($out -match '[^\x00-\x7F]')) 'the language picked in the installer menu wins over Windows'
+Remove-Item -LiteralPath $env:LOCALAPPDATA -Recurse -Force
+$env:MDC_PATCHES_TEST_LANGS = '-'
 
 Write-Host '3) arguments pass through unchanged; -Lang en also switches the bootstrap''s own lines (Chinese UI)'
 Reset
@@ -85,7 +99,7 @@ Write-Host '5) truncated download'
 Reset
 $script:Mode = 'trunc'
 $out = Run { $text | iex }
-Check ($LASTEXITCODE -eq 6 -and $null -eq $script:PsArgs -and $out.Contains('SHA-256') -and $out.Contains('[Error]')) "LASTEXITCODE $LASTEXITCODE, installer not run"
+Check ($LASTEXITCODE -eq 6 -and $null -eq $script:PsArgs -and $out.Contains('SHA-256') -and $out.Contains('[X] ')) "LASTEXITCODE $LASTEXITCODE, installer not run"
 Check ((TempLeft) -eq $temp0) 'no temporary folder left'
 
 Write-Host '6) download fails'
@@ -134,6 +148,8 @@ try {
 } finally { $env:Path = $path0 }
 Check ($LASTEXITCODE -eq 0 -and $out.Contains("This package offers: $version")) "status exit $LASTEXITCODE without that folder on PATH"
 Remove-Item -LiteralPath $Work -Recurse -Force
+Remove-Item Env:MDC_PATCHES_TEST_LANGS
+$env:LOCALAPPDATA = $lad0
 
 if ($script:Fails -gt 0) { Write-Host "bootstrap-test: $script:Fails failed" -ForegroundColor Red; exit 1 }
 Write-Host 'bootstrap-test: all passed'

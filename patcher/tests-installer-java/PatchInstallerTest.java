@@ -1,6 +1,7 @@
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.PrintStream;
 import java.net.Proxy;
 import java.net.ProxySelector;
@@ -237,6 +238,8 @@ public final class PatchInstallerTest {
         runGroup("linuxGate", () -> linuxGate(linux));
         runGroup("linuxElsewhere", () -> linuxElsewhere(linux));
         runGroup("manualInstallTakeover", () -> manualInstallTakeover(linux));
+        runGroup("menuScreens(mac)", () -> menuScreens(mac));
+        runGroup("menuScreens(linux)", () -> menuScreens(linux));
         System.out.println("PatchInstallerTest OK (" + checks + " checks)");
     }
 
@@ -317,7 +320,7 @@ public final class PatchInstallerTest {
         has("not from this package");
         // 互動選單：有衝突時預設推薦相容版
         expect(0, "uninstall", "--non-interactive", "--all");
-        expectIn(0, "1\n1\n\nN\nY\n\n0\n", "menu", "--ram-gb", "32");
+        expectIn(0, "1\nM\nY\n\n0\n", "menu", "--ram-gb", "32");
         eq(List.of("core", COMPAT), PatchInstaller.moduleIds(state()), "menu recommends compat on conflict");
         expect(0, "uninstall", "--non-interactive", "--all");
         // zombie/mdc 底下的外來 class 連相容版都擋
@@ -343,7 +346,7 @@ public final class PatchInstallerTest {
         eq(List.of("core", COMPAT), PatchInstaller.moduleIds(state()), "pzopt: quick falls back to compat");
         fresh();
         pzopt("zombie/iso/IsoChunk");
-        expectIn(0, "1\n1\n\nN\nY\n\n0\n", "menu", "--ram-gb", "32");
+        expectIn(0, "1\nM\nY\n\n0\n", "menu", "--ram-gb", "32");
         eq(List.of("core", COMPAT), PatchInstaller.moduleIds(state()), "pzopt: menu recommends compat");
         // 只有 overrides、沒有 agent jar（卸載殘留）不算衝突
         fresh();
@@ -399,10 +402,10 @@ public final class PatchInstallerTest {
         has("cannot be used together");
         eq(out.contains("Install plan"), false, "chad: quick stops before the plan");
         expectIn(7, "1\n\nY\n", "install");
-        eq(out.contains("What do you want to install?"), false, "chad: interactive install stops before asking");
+        eq(out.contains("Install plan"), false, "chad: interactive install stops before the plan card");
         expectIn(0, "1\n\n0\n", "menu");
         has("(code 7)");
-        eq(out.contains("What do you want to install?"), false, "chad: menu [1] stops before asking");
+        eq(out.contains("Install plan"), false, "chad: menu [1] stops before the plan card");
         expect(7, "install", "--non-interactive", "--modules", STD, "--lang", "zh");
         has("不能一起用");
         eq(Files.readString(config), chadConfig, "chad: config untouched");
@@ -447,16 +450,16 @@ public final class PatchInstallerTest {
 
         // 互動選單：記憶體推薦、[L] 切換語言
         fresh();
-        expectIn(0, "1\n1\n\nN\nY\n\n0\n", "menu", "--ram-gb", "32", "--lang", "en");
+        expectIn(0, "1\nM\nY\n\n0\n", "menu", "--ram-gb", "32", "--lang", "en");
         eq(List.of("core", STD), PatchInstaller.moduleIds(state()), "32 GB -> standard");
-        expectIn(0, "1\n1\n\nN\nY\n\n0\n", "menu", "--ram-gb", "16", "--lang", "en");
+        expectIn(0, "1\nV\n2\nM\nY\n\n0\n", "menu", "--ram-gb", "16", "--lang", "en");
         eq(List.of("core", LOW), PatchInstaller.moduleIds(state()), "16 GB -> lowmem");
-        expectIn(0, "L\n4\n\n0\n", "menu", "--lang", "en");
+        expectIn(0, "L\n1\n4\n\n0\n", "menu", "--lang", "en");
         has("安裝狀態");
         expectIn(0, "3\nY\n\n0\n", "menu", "--lang", "zh");
         has("已全部移除");
         vanilla();
-        expectIn(0, "1\n0\n0\n", "menu", "--lang", "en");
+        expectIn(0, "1\nN\n0\n", "menu", "--lang", "en");
         vanilla();
 
         // quick：沒裝 → core＋建議變體；記憶體題按 Enter/Return＝調高；全部移除只留下調過的記憶體
@@ -572,11 +575,12 @@ public final class PatchInstallerTest {
         // 主選單 [5] 調整記憶體上限：選單吞掉動作的錯誤、行程仍 0，錯誤看輸出的 (code N)
         fresh();
         expectIn(0, "0\n", "menu", "--ram-gb", "32");
-        has("[5] Change the game memory limit (now 3072 MB, recommended 8192 MB)");
+        has("[5] Memory limit: 3072 MB (suggested 8192)");
         expectIn(0, "0\n", "menu", "--ram-gb", "8");
-        has("(now 3072 MB)");
+        has("[5] Memory limit: 3072 MB");
+        eq(out.contains("(suggested"), false, "no suggestion with 8 GB");
         expectIn(0, "0\n", "menu", "--ram-gb", "32", "--lang", "zh");
-        has("[5] 調整遊戲記憶體上限（目前 3072 MB，建議 8192 MB）");
+        has("[5] 記憶體上限：3072 MB（建議 8192）");
         // 沒裝修補選 [1]：只改 -Xmx、不建 .mdc-patches；[3] 恢復後逐位元組回原版
         expectIn(0, "5\n1\nY\n\n0\n", "menu", "--ram-gb", "32");
         has("3072 → 8192 MB");
@@ -633,7 +637,7 @@ public final class PatchInstallerTest {
         fresh();
         Files.writeString(config, l.unreadable());
         expectIn(0, "5\n\n0\n", "menu", "--ram-gb", "32");
-        has("now: unknown");
+        has("[5] Memory limit: unknown");
         has("(code 7)");
         Files.writeString(config, l.vanilla().replace("-Xmx3072m", "-Xmx3145728k"));
         expectIn(0, "5\n\n0\n", "menu", "--ram-gb", "32");
@@ -910,11 +914,426 @@ public final class PatchInstallerTest {
         }
     }
 
+    /** 下一次 run() 改用的輸入流與顏色（用完即清）。 */
+    static InputStream nextIn;
+    static boolean nextColor;
+
     static int run(String[] args, String input) {
         ByteArrayOutputStream b = new ByteArrayOutputStream();
-        int code = PatchInstaller.run(args, new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)), new PrintStream(b, true, StandardCharsets.UTF_8));
+        InputStream in = nextIn != null ? nextIn : new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8));
+        boolean color = nextColor;
+        nextIn = null;
+        nextColor = false;
+        int code = PatchInstaller.run(args, in, new PrintStream(b, true, StandardCharsets.UTF_8), color);
         out = b.toString(StandardCharsets.UTF_8);
         return code;
+    }
+
+    /** 一次只給 1 byte、available()=0（像終端機）；讀到第 at 個 byte 前先執行 r 一次。 */
+    static InputStream trigger(String input, int at, Runnable r) {
+        byte[] bytes = input.getBytes(StandardCharsets.UTF_8);
+        return new InputStream() {
+            int pos;
+            Runnable pending = r;
+
+            @Override public int read() {
+                if (pos == at && pending != null) {
+                    pending.run();
+                    pending = null;
+                }
+                return pos < bytes.length ? bytes[pos++] & 0xff : -1;
+            }
+
+            @Override public int read(byte[] buf, int off, int len) {
+                if (len == 0) return 0;
+                int c = read();
+                if (c < 0) return -1;
+                buf[off] = (byte) c;
+                return 1;
+            }
+
+            @Override public int available() { return 0; }
+        };
+    }
+
+    static int count(String text) {
+        int n = 0;
+        for (int k = out.indexOf(text); k >= 0; k = out.indexOf(text, k + 1)) n++;
+        return n;
+    }
+
+    static void setVersion(String v) throws IOException {
+        Path s = root.resolve(PatchInstaller.STATE_REL);
+        Files.writeString(s, Files.readString(s).replaceAll("\"packageVersion\"\\s*:\\s*\"[^\"]*\"", "\"packageVersion\": \"" + v + "\""));
+    }
+
+    static void setManifestJar(String sha) throws IOException {
+        Path m = pkg.resolve("manifest.json");
+        Files.writeString(m, Files.readString(m).replaceAll("\"jarSha256\": \"[0-9a-f]{64}\"", "\"jarSha256\": \"" + sha + "\""));
+    }
+
+    /** 主選單摘要、計畫卡、[L] 語言、代碼 4 的 [R]、全部移除畫面、顏色（契約 §3 §4 §6）。 */
+    static void menuScreens(Layout l) throws Exception {
+        layout = l;
+        eq(PatchInstaller.compareVersions("0.3.15", "0.3.9"), 1, "0.3.15 > 0.3.9");
+        eq(PatchInstaller.compareVersions("v1.2", "1.2.0"), 0, "v prefix and missing parts");
+        eq(PatchInstaller.compareVersions("1.2", "1.10"), -1, "numeric, not text");
+        eq(PatchInstaller.compareVersions("0.3.15", "dev") == null, true, "unparseable -> no order");
+
+        // 摘要：光是開選單不建 .mdc-patches、不留鎖檔
+        fresh();
+        expectIn(0, "0\n", "menu");
+        has("Status: [i] Not installed");
+        has("Next: Press 1 to install the patches");
+        eq(Files.exists(root.resolve(".mdc-patches")), false, "summary creates no .mdc-patches");
+        eq(Files.exists(root.resolve(".mdc-patches.lock")), false, "summary takes no lock");
+        expect(0, "install", "--non-interactive", "--modules", STD);
+        expectIn(0, "0\n", "menu");
+        has("Status: [OK] Active (Standard 9.9.9)");
+        has("Next: Start the game from Steam");
+        setVersion("9.9.8");
+        expectIn(0, "0\n", "menu");
+        has("Status: [!] New version 9.9.9 available (installed: 9.9.8)");
+        has("Next: Press 1 to update");
+        setVersion("10.0.0");
+        expectIn(0, "0\n", "menu");
+        has("Status: [i] Installed 10.0.0 is newer than this installer (9.9.9)");
+        has("Next: Get the latest installer with the one-line command");
+        // 跑舊的離線包：計畫卡提醒會降版（只提醒，流程不變）
+        expectIn(0, "N\n", "install", "--ram-gb", "32");
+        has("[!] This replaces the installed 10.0.0 with the older 9.9.9");
+        has("Cancelled.");
+        setVersion("dev");
+        expectIn(0, "N\n", "install", "--ram-gb", "32");
+        eq(out.contains("with the older"), false, "unparseable installed version: no downgrade line");
+        expectIn(0, "0\n", "menu");
+        has("Status: [OK] Active (Standard dev)");
+        setVersion("9.9.9");
+        String agentSha = PatchInstaller.sha256(pkg.resolve(PatchInstaller.AGENT_NAME));
+        setManifestJar("0".repeat(64));
+        expectIn(0, "0\n", "menu");
+        has("Status: [OK] Active (Standard 9.9.9)");
+        has("Note: Patches 9.9.9 are for game 42.22.2;");
+        has("  paste the command again once the game is on that version");
+        // 給別的遊戲版本、而且比已裝的舊：請玩家取得最新的安裝器
+        setVersion("10.0.0");
+        expectIn(0, "0\n", "menu");
+        has("Status: [OK] Active (Standard 10.0.0)");
+        has("Note: This installer (9.9.9) is older than the installed patches;");
+        has("  get the latest one with the one-line command to update");
+        eq(out.contains("are for game"), false, "older installer: not the other-game note");
+        setVersion("9.9.9");
+        writeJar(root.resolve("projectzomboid.jar"), "zombie/core/Core.class");
+        expectIn(0, "0\n", "menu");
+        has("Status: [!] The game version differs from the install; the patches are paused");
+        has("Note: The game runs unpatched and can be played as usual");
+        has("Next: This package is for game 42.22.2: update the game if it is older, or wait for new patches if it is newer");
+        eq(out.contains("{game}"), false, "next-wait fills in the game version");
+        setManifestJar(PatchInstaller.sha256(root.resolve("projectzomboid.jar")));
+        expectIn(0, "0\n", "menu");
+        has("Next: Press 1 to install the patches for this game version");
+        fresh();
+        expect(0, "install", "--non-interactive", "--modules", STD);
+        Files.writeString(config, l.vanilla());
+        expectIn(0, "0\n", "menu");
+        has("Status: [!] Installed, but not active");
+        has("Next: Press 1 to apply it again");
+        expect(0, "install", "--non-interactive", "--modules", STD);
+        Files.write(root.resolve(PatchInstaller.AGENT_REL), new byte[] {7});
+        expectIn(0, "0\n", "menu");
+        has("Status: [X] Patch files are missing or modified");
+        has("Note: The game may not start");
+        has("Next: Press 1 to reinstall, or 3 to remove everything");
+        Files.write(root.resolve(PatchInstaller.AGENT_REL), "fake agent jar".getBytes(StandardCharsets.UTF_8));
+        eq(PatchInstaller.sha256(root.resolve(PatchInstaller.AGENT_REL)), agentSha, "agent restored");
+        Files.delete(root.resolve(PatchInstaller.STATE_REL));
+        expectIn(0, "0\n", "menu");
+        has("Status: [X] Patch files are missing or modified");
+        Files.writeString(config, l.unreadable());
+        expectIn(0, "0\n", "menu");
+        has("Status: [!] Cannot read the install record or launch settings");
+        has("Next: Press 4 for details");
+
+        // 計畫卡：預選調高記憶體，[Y] 不再多問；三步進度與完成畫面
+        fresh();
+        expectIn(0, "1\nY\n\n0\n", "menu", "--ram-gb", "32");
+        has("Game 42.22.2, patches 9.9.9: versions match");
+        has("Version: Standard");
+        has("  This computer has 32 GB of memory");
+        has("Memory limit: 3072 -> 8192 MB");
+        has("[M] Keep the memory limit at 3072 MB");
+        has("[1/3] [OK] Check files and game version");
+        has("[2/3] [OK] Write patches and launch settings");
+        has("[3/3] [OK] Save the install record");
+        has("[OK] Installed: Client fixes (Standard)");
+        has("[OK] Memory limit: 8192 MB");
+        has("Next: start the game from Steam.");
+        has("  paste the command again and press 1 to resume.");
+        eq(xmx(), "-Xmx8192m", "plan card raises memory by default");
+        eq(out.contains("Install now?"), false, "plan card does not ask again");
+        // 全部移除的新畫面：[N] 不動，[Y] 才移除；記憶體照舊
+        expectIn(0, "3\nN\n\n0\n", "menu");
+        has("Will remove:");
+        has(".mdc-patches (patch files and install record)");
+        has("This package's option in " + l.configFileName());
+        has("Memory limit (stays at 8192 MB)");
+        eq(Files.exists(root.resolve(PatchInstaller.STATE_REL)), true, "[N] keeps everything");
+        expectIn(0, "3\nY\n\n0\n", "menu");
+        eq(Files.exists(root.resolve(".mdc-patches")), false, "[Y] removes everything");
+        eq(xmx(), "-Xmx8192m", "remove-all keeps the memory limit");
+        // [D] 加 DevProfiler；8 GB 沒有建議值就不出 [M]
+        fresh();
+        expectIn(0, "1\nD\nY\n\n0\n", "menu", "--ram-gb", "8");
+        has("[D] Advanced: leave out DevProfiler");
+        has("Also installs: DevProfiler");
+        eq(out.contains("[M]"), false, "no [M] without a suggestion");
+        List<String> ids = PatchInstaller.moduleIds(state());
+        eq(ids.contains("profiler") && ids.contains(LOW), true, "[D] adds DevProfiler next to lowmem: " + ids);
+        // 查不到記憶體、不認得的鍵、[N] 不動檔案
+        fresh();
+        expectIn(0, "1\nQ\nN\n0\n", "menu");
+        has("Memory size unknown");
+        has("Not a choice on the list: Q");
+        has("Cancelled.");
+        eq(Files.exists(root.resolve(".mdc-patches")), false, "[N] writes nothing");
+        vanilla();
+
+        // 單獨的 install 動作（沒帶 --modules、互動）：同一張計畫卡
+        fresh();
+        expectIn(0, "N\n", "install", "--ram-gb", "32");
+        has("== Install plan");
+        has("Cancelled.");
+        eq(Files.exists(root.resolve(".mdc-patches")), false, "install action [N] writes nothing");
+        expectIn(0, "Y\n", "install", "--ram-gb", "32");
+        has("[3/3] [OK] Save the install record");
+        has("[OK] Installed: Client fixes (Standard)");
+        eq(PatchInstaller.moduleIds(state()), List.of("core", STD), "install action [Y] installs the preselected version");
+        eq(xmx(), "-Xmx8192m", "install action raises memory by default");
+        // 模組名稱來自目錄（module.name.<id>），不是安裝包的 name
+        expect(0, "status");
+        has("Client fixes - standard (32 GB RAM or more)");
+        expect(0, "status", "--lang", "zh");
+        has("客戶端修復・標準版（記憶體 32GB 以上）");
+        // 互動 install＋--memory-mb：卡片顯示的就是要寫的目標（調低也是），沒有 [M]
+        fresh();
+        expectIn(0, "Y\n", "install", "--ram-gb", "32", "--memory-mb", "6144");
+        has("Memory limit: 3072 -> 6144 MB");
+        eq(out.contains("[M]"), false, "--memory-mb: no [M] on the card");
+        eq(out.contains("Game memory limit:"), false, "--memory-mb: no old plan line in the card flow");
+        eq(xmx(), "-Xmx6144m", "--memory-mb written, not the recommendation");
+        fresh();
+        Files.writeString(config, l.vanilla().replace("-Xmx3072m", "-Xmx8192m"));
+        expectIn(0, "Y\n", "install", "--ram-gb", "32", "--memory-mb", "4096");
+        has("Memory limit: 8192 -> 4096 MB");
+        eq(xmx(), "-Xmx4096m", "--memory-mb lowers too");
+        // 讀到 -Xmx0m 也是辨識出的現值：卡片照樣顯示實際變更
+        fresh();
+        Files.writeString(config, l.vanilla().replace("-Xmx3072m", "-Xmx0m"));
+        expectIn(0, "Y\n", "install", "--ram-gb", "32", "--memory-mb", "6144");
+        has("Memory limit: 0 -> 6144 MB");
+        eq(xmx(), "-Xmx6144m", "-Xmx0m replaced by --memory-mb");
+        fresh();
+        expectIn(0, "Y\n", "install", "--ram-gb", "32", "--memory-mb", "3072");
+        has("Memory limit: 3072 MB (unchanged)");
+        eq(xmx(), "-Xmx3072m", "--memory-mb equal to the current value");
+        // 沒有 -Xmx、或低於 -Xms：代碼 7、不寫
+        fresh();
+        String noXmx = l.vanilla().replace(l.line("-Xmx3072m"), "");
+        Files.writeString(config, noXmx);
+        expectIn(7, "Y\n", "install", "--ram-gb", "32", "--memory-mb", "8192");
+        eq(Files.readString(config), noXmx, "--memory-mb without -Xmx: untouched");
+        eq(Files.exists(root.resolve(PatchInstaller.STATE_REL)), false, "--memory-mb without -Xmx: no install record");
+        fresh();
+        String xms = l.vanilla().replace(l.line("-Xmx3072m"), l.line("-Xms4096m") + l.line("-Xmx8192m"));
+        Files.writeString(config, xms);
+        expectIn(7, "Y\n", "install", "--ram-gb", "32", "--memory-mb", "3072");
+        eq(Files.readString(config), xms, "--memory-mb below -Xms: untouched");
+        // 卡片確認的「調高」值不大於寫入前的現值（卡片到 [Y] 之間被改高）：不調低
+        fresh();
+        String raised = l.vanilla().replace("-Xmx3072m", "-Xmx10240m");
+        String in2 = "Y\n";
+        nextIn = trigger(in2, 0, () -> {
+            try {
+                Files.writeString(config, raised);
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        });
+        expectIn(0, in2, "install", "--ram-gb", "32");
+        has("Memory limit: 3072 -> 8192 MB");
+        eq(xmx(), "-Xmx10240m", "card's raise not applied over a larger value");
+        eq(PatchInstaller.moduleIds(state()), List.of("core", STD), "still installed");
+        // 不出計畫卡（主選單摘要記下的遊戲版本已過時）：走舊流程印計畫、問確認，不可沒按 Y 就安裝
+        fresh();
+        expect(0, "install", "--non-interactive", "--modules", STD);
+        byte[] gameJar = Files.readAllBytes(root.resolve("projectzomboid.jar"));
+        writeJar(root.resolve("projectzomboid.jar"), "zombie/Updated.class");
+        String in3 = "1\nN\n\n0\n";
+        nextIn = trigger(in3, 0, () -> {
+            try {
+                Files.write(root.resolve("projectzomboid.jar"), gameJar);
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        });
+        expectIn(0, in3, "menu", "--ram-gb", "32");
+        eq(out.contains("[Y] Start installing"), false, "stale game version: no plan card");
+        has("Raise it?");
+        eq(xmx(), "-Xmx3072m", "no card: nothing applied without an answer");
+        // 遊戲版本不符：沒有計畫卡，仍是代碼 5、不寫任何東西
+        fresh();
+        writeJar(root.resolve("projectzomboid.jar"), "zombie/Updated.class");
+        expectIn(5, "Y\nY\n", "install", "--ram-gb", "32");
+        eq(out.contains("[Y] Start installing"), false, "jar mismatch: no plan card");
+        vanilla();
+        // 包裡只有 core＋profiler、profiler 已裝：[Y] 是「已是最新」，不是代碼 2
+        fresh();
+        Path man = pkg.resolve("manifest.json");
+        String mt = Files.readString(man);
+        int cut = mt.indexOf(",\n  {\"id\": \"client-fixes-standard\"");
+        Files.writeString(man, mt.substring(0, cut) + mt.substring(mt.indexOf("\n ]}")));
+        expect(0, "install", "--non-interactive", "--modules", "profiler");
+        expectIn(0, "Y\n", "install", "--ram-gb", "8");
+        has("Already up to date; nothing to change.");
+        eq(PatchInstaller.moduleIds(state()), List.of("core", "profiler"), "profiler-only package kept");
+        // 舊畫面的錯誤與警告也用 [X] / [!] 標記
+        expect(2, "install", "--bogus");
+        has("[X] ");
+        eq(out.contains("[Error]"), false, "no old [Error] tag");
+        fresh();
+
+        // 代碼 4：另一個安裝器拿著鎖；[R] 仍被擋就再出一次，放掉後 [R] 回計畫卡再 [Y]
+        Path lockFile = root.resolve(".mdc-patches.lock");
+        FileChannel ch = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+        FileLock held = ch.lock();
+        try {
+            expectIn(0, "1\nY\nR\n0\n0\n", "menu");
+            eq(count("[X] Not installed: Another installer is using the game folder"), 2, "[R] checks again while locked");
+            has("    No files were changed.");
+            has("Wait for it to finish, then press R.");
+            has("[R] Check again      [0] Back to menu");
+            has("Code 4 (include it when reporting a problem)");
+            eq(Files.exists(root.resolve(".mdc-patches")), false, "locked: nothing written");
+            String in = "1\nY\nR\nY\n\n0\n";
+            nextIn = trigger(in, in.indexOf('R'), () -> {
+                try {
+                    held.release();
+                    ch.close();
+                } catch (IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            });
+            expectIn(0, in, "menu");
+        } finally {
+            if (ch.isOpen()) ch.close();
+        }
+        eq(count("Another installer is using the game folder"), 1, "released before [R]");
+        eq(PatchInstaller.moduleIds(state()).contains(LOW), true, "installed after [R]");
+        // 單獨的 install 動作沒有主選單可回：不出代碼 4 畫面（沒有「[0] 回主選單」），和 Windows 一樣直接以代碼 4 結束
+        expect(0, "uninstall", "--non-interactive", "--all");
+        FileChannel ch2 = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+        FileLock held2 = ch2.lock();
+        try {
+            expectIn(4, "Y\n", "install");
+            has("Another copy of this manager is working on this game.");
+            eq(out.contains("[R] Check again"), false, "install action: no code 4 screen");
+            eq(out.contains("Back to menu"), false, "install action: no 'back to menu'");
+            eq(Files.exists(root.resolve(PatchInstaller.STATE_REL)), false, "install action locked: nothing written");
+        } finally {
+            held2.release();
+            ch2.close();
+        }
+
+        // [L]：記住手動選的語言；--lang 蓋過；[A] 刪掉回到跟隨系統；內容無效當沒記
+        fresh();
+        String lf = work.resolve("cfg dir/lang").toString();
+        expectIn(0, "L\n0\n0\n", "menu", "--lang", "auto", "--sys-lang", "CH", "--lang-file", lf);
+        has("目前：繁體中文（跟隨系統）");
+        eq(Files.exists(Path.of(lf)), false, "nothing remembered until a pick");
+        expectIn(0, "L\nxx\nen\n0\n", "menu", "--lang", "auto", "--sys-lang", "CH", "--lang-file", lf);
+        has("[X] 清單裡沒有這個選項：xx");
+        has("[L] Language: English");
+        eq(Files.readString(Path.of(lf)), "EN\n", "[L] remembers the pick");
+        expectIn(0, "0\n", "menu", "--lang", "auto", "--sys-lang", "CH", "--lang-file", lf);
+        has("Enter a choice and press Enter:");
+        expectIn(0, "L\n0\n0\n", "menu", "--lang", "auto", "--sys-lang", "CH", "--lang-file", lf);
+        has("Current: English");
+        expectIn(0, "0\n", "menu", "--lang", "zh", "--sys-lang", "EN", "--lang-file", lf);
+        has("輸入選項後按 Enter：");
+        expectIn(0, "L\nA\n0\n", "menu", "--lang", "auto", "--sys-lang", "CH", "--lang-file", lf);
+        eq(Files.exists(Path.of(lf)), false, "[A] forgets the language");
+        has("輸入選項後按 Enter：");
+        Files.writeString(Path.of(lf), "klingon\n");
+        expectIn(0, "0\n", "menu", "--lang", "auto", "--sys-lang", "CH", "--lang-file", lf);
+        has("輸入選項後按 Enter：");
+        expectIn(0, "L\n3\n0\n", "menu", "--lang", "auto", "--sys-lang", "CH", "--lang-file", lf);
+        eq(Files.readString(Path.of(lf)), "EN\n", "number 3 is EN");
+        expectIn(0, "0\n", "menu", "--lang", "auto", "--sys-lang", "xx");
+        has("Enter a choice and press Enter:");
+        // 記不住（上層是檔案）也照樣在這次切換
+        Path blocker = work.resolve("blocker");
+        Files.writeString(blocker, "x");
+        expectIn(0, "L\n1\n0\n", "menu", "--lang", "auto", "--lang-file", blocker.resolve("lang").toString());
+        has("輸入選項後按 Enter：");
+        // [A] 刪不掉記住檔（唯讀）：同一輪再進 [L] 仍是「跟隨系統」，不把記住的語言讀回來
+        Path stuck = work.resolve("stuck dir/lang");
+        Files.createDirectories(stuck.getParent());
+        Files.writeString(stuck, "EN\n");
+        boolean dos = Files.getFileAttributeView(stuck, java.nio.file.attribute.DosFileAttributeView.class) != null
+                && !stuck.getFileSystem().supportedFileAttributeViews().contains("posix");
+        if (dos) Files.setAttribute(stuck, "dos:readonly", true);
+        else Files.setPosixFilePermissions(stuck.getParent(), java.nio.file.attribute.PosixFilePermissions.fromString("r-xr-xr-x"));
+        // 探測唯讀擋不擋得住（root 不受權限限制）：擋不住就跳過這條，不算失敗也不算通過
+        boolean enforced;
+        Path probe = stuck.resolveSibling("probe");
+        if (dos) {
+            Files.writeString(probe, "x");
+            Files.setAttribute(probe, "dos:readonly", true);
+            try {
+                Files.delete(probe);
+                enforced = false;
+            } catch (IOException e) {
+                enforced = true;
+                Files.setAttribute(probe, "dos:readonly", false);
+                Files.delete(probe);
+            }
+        } else {
+            try {
+                Files.delete(Files.createFile(probe));
+                enforced = false;
+            } catch (IOException e) {
+                enforced = true;
+            }
+        }
+        try {
+            if (!enforced) {
+                System.out.println("SKIP [A] with an undeletable language file (" + l.name() + "): read-only does not stop deleting here (running as root?)");
+            } else {
+                expectIn(0, "L\nA\nL\n0\n0\n", "menu", "--lang", "auto", "--sys-lang", "CH", "--lang-file", stuck.toString());
+                eq(Files.exists(stuck), true, "fixture: the remembered file could not be deleted");
+                has("Current: English");
+                eq(out.substring(out.lastIndexOf("目前：")).startsWith("目前：繁體中文（跟隨系統）"), true, "[A] forgotten language not read back");
+            }
+        } finally {
+            if (dos) Files.setAttribute(stuck, "dos:readonly", false);
+            else Files.setPosixFilePermissions(stuck.getParent(), java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
+        expect(2, "status", "--lang", "xx");
+        expect(0, "status", "--lang", "ptbr");
+
+        // 顏色只加在標記上：拿掉跳脫碼後和無色逐字相同
+        fresh();
+        expectIn(0, "1\nY\n\n0\n", "menu", "--ram-gb", "32");
+        String plain = out;
+        expect(0, "uninstall", "--non-interactive", "--all");
+        Files.writeString(config, l.vanilla());
+        nextColor = true;
+        expectIn(0, "1\nY\n\n0\n", "menu", "--ram-gb", "32");
+        eq(out.contains("\u001b[32m[OK]\u001b[0m"), true, "[OK] is green");
+        eq(out.replaceAll("\u001b\\[[0-9;]*m", ""), plain, "color changes nothing but escapes");
+        nextColor = true;
+        expect(0, "status");
+        eq(out.contains("\u001b["), false, "old screens stay uncolored");
     }
 
     static void expectIn(int code, String input, String... args) {
@@ -941,8 +1360,36 @@ public final class PatchInstallerTest {
     }
 
     static void has(String text) {
-        if (!out.contains(text)) throw new AssertionError("output lacks \"" + text + "\":\n" + out);
+        if (!out.contains(text) && !flat(out).contains(flat(text))) throw new AssertionError("output lacks \"" + text + "\":\n" + out);
         checks++;
+    }
+
+    /** 目錄文字用 \n 斷行後的攤平：換行兩側有寬字元就直接接上（中文），否則換成一個空白；再去掉寬字元旁的空白。 */
+    static String flat(String s) {
+        String[] parts = s.split(" *\r?\n *", -1);
+        StringBuilder j = new StringBuilder(parts[0]);
+        for (int k = 1; k < parts.length; k++) {
+            boolean w = j.length() > 0 && wide(j.charAt(j.length() - 1)) || !parts[k].isEmpty() && wide(parts[k].charAt(0));
+            j.append(w ? "" : " ").append(parts[k]);
+        }
+        StringBuilder b = new StringBuilder();
+        for (int k = 0; k < j.length(); k++) {
+            char c = j.charAt(k);
+            if (c == ' ') {
+                int n = k;
+                while (n < j.length() && j.charAt(n) == ' ') n++;
+                if (b.length() > 0 && wide(b.charAt(b.length() - 1)) || n < j.length() && wide(j.charAt(n))) continue;
+            }
+            b.append(c);
+        }
+        return b.toString();
+    }
+
+    /** 和 scripts/i18n.ps1 的 Get-Width 同一組寬字元範圍。 */
+    static boolean wide(char c) {
+        return c >= 0x1100 && c <= 0x115F || c >= 0x2E80 && c <= 0x303E || c >= 0x3041 && c <= 0x33FF || c >= 0x3400 && c <= 0x4DBF
+                || c >= 0x4E00 && c <= 0x9FFF || c >= 0xA000 && c <= 0xA4CF || c >= 0xAC00 && c <= 0xD7A3 || c >= 0xF900 && c <= 0xFAFF
+                || c >= 0xFE30 && c <= 0xFE4F || c >= 0xFF00 && c <= 0xFF60 || c >= 0xFFE0 && c <= 0xFFE6;
     }
 
     static void eq(Object a, Object b, String what) {
@@ -1246,7 +1693,7 @@ public final class PatchInstallerTest {
             Files.move(realJar, jarLink);
             Path rootLink = work.resolve("steam-link");
             Files.createSymbolicLink(rootLink, root);
-            LinuxPlatform viaLink = LinuxPlatform.resolve(rootLink.toString(), false);
+            LinuxPlatform viaLink = LinuxPlatform.resolve(rootLink.toString(), new Msg("EN"));
             eq(linuxRule(root.toRealPath().resolve("jre64/bin/java").toString(), "java -jar other.jar", viaLink.gameRoot(), viaLink.realRoot, null), true, "process under the real path of a linked game folder");
             Files.delete(rootLink);
         } catch (UnsupportedOperationException | IOException e) {
@@ -1294,7 +1741,7 @@ public final class PatchInstallerTest {
         eq(xmx(), "-Xmx3072m", "top-level -Xmx kept");
         expect(7, "install", "--non-interactive", "--modules", STD, "--memory-mb", "8192");
         expectIn(0, "5\n\n0\n", "menu", "--ram-gb", "32");
-        has("now: unknown");
+        has("[5] Memory limit: unknown");
         has("(code 7)");
         has("Another section of ProjectZomboid64.json");
         expectIn(0, "5\n\n0\n", "menu", "--ram-gb", "32", "--lang", "zh");
@@ -1345,9 +1792,20 @@ public final class PatchInstallerTest {
         expect(7, "install", "--non-interactive", "--modules", STD);
         expect(0, "status");
         has("another section");
+        expectIn(0, "0\n", "menu");
+        has("[X] The launch settings have this package's option in the wrong place");
+        has("Press 4 for details");
         fresh();
         Files.writeString(config, NESTED_JSON.replace("\"-XX:+UseZGC\"", "\"" + PatchInstaller.agentArg(List.of("core", STD)) + "\""));
         expect(7, "install", "--non-interactive", "--modules", STD);
+        // 沒有安裝紀錄、巢狀區段有自家參數：主選單摘要說參數放錯位置、建議看細節，不建議按 1
+        expectIn(0, "0\n", "menu");
+        has("[X] The launch settings have this package's option in the wrong place");
+        has("Press 4 for details");
+        eq(out.contains("Press 1"), false, "elsewhere: summary does not suggest [1]");
+        expectIn(0, "0\n", "menu", "--lang", "zh");
+        has("啟動設定裡本包的參數放錯了位置");
+        has("按 4 看細節");
 
         // 不可編輯的 json 把 key 與 jar 名寫成 \\u 跳脫：原文找不到 jar 名，解碼後仍是自家參數 → 全部移除 7、jar 保留
         fresh();

@@ -37,7 +37,8 @@ param(
     [string[]]$Modules,
     [switch]$All,
     [switch]$NonInteractive,
-    [ValidateSet('auto', 'zh', 'en')]
+    # auto＝記住的語言 > 系統語言；12 語代碼不分大小寫；zh＝CH、en＝EN 是舊值
+    [ValidateSet('auto', 'zh', 'CH', 'CN', 'EN', 'JP', 'KO', 'RU', 'ES', 'PTBR', 'TR', 'FR', 'PL', 'DE')]
     [string]$Lang = 'auto',
     [string]$MemoryMb
 )
@@ -45,16 +46,149 @@ param(
 $ErrorActionPreference = 'Stop'
 
 # ---------------------------------------------------------------- 語言
-# auto：Windows 顯示語言或地區格式是中文就用中文，其它一律英文。選單可用 [L] 切換。
-# 主控台字碼頁不是該語言自己的那個（例如 chcp 65001）時，5.1 會把 CurrentUICulture 降成 en-US，所以也看 CurrentCulture。
-if ($Lang -eq 'auto') {
-    $script:Lang = if (@([System.Globalization.CultureInfo]::CurrentUICulture.Name, [System.Globalization.CultureInfo]::CurrentCulture.Name) -like 'zh*') { 'zh' } else { 'en' }
+# 字串在 i18n\common、i18n\win 的 <代碼>.json（安裝包），找不到再看 repo 的 ..\i18n\installer（測試用）。
+# 先載 EN 再疊所選語言：缺鍵退 EN，EN 也沒有就顯示 [鍵名]。讀檔一律 ReadAllText（5.1 的 Get-Content 會把無 BOM 的 UTF-8 當 ANSI）。
+function Get-MdcCatalogFile([string]$part, [string]$code) {
+    foreach ($base in @((Join-Path $PSScriptRoot 'i18n'), (Join-Path $PSScriptRoot '..\i18n\installer'))) {
+        $p = Join-Path $base "$part\$code.json"
+        if (Test-Path -LiteralPath $p -PathType Leaf) { return $p }
+    }
+    return $null
 }
 
-function L([string]$zh, [string]$en) {
-    if ($script:Lang -eq 'en') { return $en }
-    return $zh
+function Read-MdcCatalog([string]$code, [hashtable]$into) {
+    $found = 0
+    foreach ($part in 'common', 'win') {
+        $p = Get-MdcCatalogFile $part $code
+        if (-not $p) { continue }
+        try { $obj = [IO.File]::ReadAllText($p) | ConvertFrom-Json } catch { continue }
+        foreach ($prop in $obj.PSObject.Properties) { $into[$prop.Name] = [string]$prop.Value }
+        $found++
+    }
+    return $found
 }
+
+function Set-MdcLang([string]$code) {
+    $msg = @{}
+    if ((Read-MdcCatalog 'EN' $msg) -lt 2) {
+        Write-Host 'Cannot read the installer text files (i18n\common\EN.json, i18n\win\EN.json). Extract the whole package again.'
+        exit 6
+    }
+    if ($code -ne 'EN') { [void](Read-MdcCatalog $code $msg) }
+    $script:Msg = $msg
+    $script:UiLang = $code
+}
+
+function T([string]$key, [hashtable]$vars) {
+    $s = $script:Msg[$key]
+    if ($null -eq $s) { return "[$key]" }
+    if (-not $vars) { return $s }
+    # 一次掃完：代入的值裡就算有 {x} 也不會再被替換
+    $sb = New-Object System.Text.StringBuilder
+    $pos = 0
+    foreach ($m in [regex]::Matches($s, '\{([a-z][a-z0-9]*)\}')) {
+        [void]$sb.Append($s, $pos, $m.Index - $pos)
+        $name = $m.Groups[1].Value
+        if ($vars.ContainsKey($name)) { [void]$sb.Append([string]$vars[$name]) } else { [void]$sb.Append($m.Value) }
+        $pos = $m.Index + $m.Length
+    }
+    [void]$sb.Append($s, $pos, $s.Length - $pos)
+    return $sb.ToString()
+}
+
+# 語言偵測：build-client.ps1 把這個 region 原樣塞進一行指令（install-online.ps1 的 @LANG_DETECT@），
+# 所以只能用 ASCII、只定義函式、不呼叫 region 外的東西。對照表在 i18n/installer/detect-cases.tsv。
+#region mdc-lang-detect
+# Tag -> one of the 12 codes, 'ZH' (Chinese, script unknown) or $null.
+function ConvertTo-MdcLangCode([string]$Tag) {
+    $t = ($Tag -split '[.@]')[0].Replace('_', '-').ToLowerInvariant()
+    if ($t -match '^zh-(hant|tw|hk|mo)(-|$)') { return 'CH' }
+    if ($t -match '^zh-(hans|cn|sg)(-|$)') { return 'CN' }
+    $map = @{ zh = 'ZH'; en = 'EN'; ja = 'JP'; ko = 'KO'; ru = 'RU'; es = 'ES'; pt = 'PTBR'; tr = 'TR'; fr = 'FR'; pl = 'PL'; de = 'DE' }
+    return $map[($t -split '-')[0]]
+}
+
+# First tag that maps wins; 'ZH' alone asks PZ's options.ini (language=CN -> CN, anything else -> CH); none -> EN.
+function Select-MdcLang([string[]]$Tags, [string]$OptionsIni) {
+    foreach ($tag in $Tags) {
+        if (-not $tag) { continue }
+        $c = ConvertTo-MdcLangCode $tag
+        if ($c -eq 'ZH') {
+            try {
+                if ($OptionsIni -and [IO.File]::Exists($OptionsIni)) {
+                    foreach ($line in [IO.File]::ReadAllLines($OptionsIni)) {
+                        if ($line -match '^\s*language\s*=\s*CN\s*$') { return 'CN' }
+                    }
+                }
+            } catch { }
+            return 'CH'
+        }
+        if ($c) { return $c }
+    }
+    return 'EN'
+}
+
+function Test-MdcLangCode([string]$Code) {
+    return @('CH', 'CN', 'EN', 'JP', 'KO', 'RU', 'ES', 'PTBR', 'TR', 'FR', 'PL', 'DE') -ccontains $Code
+}
+
+# Windows display languages in order (registry), then the UI culture, then the regional format.
+# PowerShell 5.1 on a UTF-8 console reports en-US as CurrentUICulture, so the registry goes first.
+# MDC_PATCHES_TEST_LANGS (comma list, '-' = empty) replaces the registry list in tests.
+function Get-MdcSystemLang {
+    $tags = @()
+    if ($env:MDC_PATCHES_TEST_LANGS) {
+        if ($env:MDC_PATCHES_TEST_LANGS -ne '-') { $tags += $env:MDC_PATCHES_TEST_LANGS -split ',' }
+    } else {
+        try {
+            $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Control Panel\International\User Profile')
+            if ($key) { $tags += @($key.GetValue('Languages')); $key.Close() }
+        } catch { }
+    }
+    $tags += [Globalization.CultureInfo]::CurrentUICulture.Name, [Globalization.CultureInfo]::CurrentCulture.Name
+    return (Select-MdcLang $tags ([IO.Path]::Combine([string]$env:USERPROFILE, 'Zomboid', 'options.ini')))
+}
+
+function Get-MdcLangFile {
+    if (-not $env:LOCALAPPDATA) { return $null }
+    return [IO.Path]::Combine($env:LOCALAPPDATA, 'MinidoracatPatches', 'lang')
+}
+
+# The language picked with [L] in the menu; a missing or unknown code counts as none.
+function Read-MdcSavedLang {
+    $f = Get-MdcLangFile
+    try {
+        if ($f -and [IO.File]::Exists($f)) {
+            $c = ([IO.File]::ReadAllText($f)).Trim().ToUpperInvariant()
+            if (Test-MdcLangCode $c) { return $c }
+        }
+    } catch { }
+    return $null
+}
+
+# -Lang value ('' or auto = not given; zh/en = CH/EN) > saved language > system language > EN.
+function Resolve-MdcLang([string]$Requested) {
+    $r = ([string]$Requested).Trim().ToUpperInvariant()
+    if ($r -eq 'ZH') { $r = 'CH' }
+    if (Test-MdcLangCode $r) { return $r }
+    $saved = Read-MdcSavedLang
+    if ($saved) { return $saved }
+    return (Get-MdcSystemLang)
+}
+#endregion mdc-lang-detect
+
+# 選單 [L] 選了就記住；寫不進去就只在這次有效
+function Save-MdcLang([string]$code) {
+    $f = Get-MdcLangFile
+    if (-not $f) { return }
+    try {
+        [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($f))
+        [System.IO.File]::WriteAllText($f, "$code`n")
+    } catch { }
+}
+
+$script:LangExplicit = $Lang -ne 'auto'
+Set-MdcLang (Resolve-MdcLang $(if ($script:LangExplicit) { $Lang } else { '' }))
 
 # ---------------------------------------------------------------- 結束代碼
 # 每個失敗都有專屬非 0 代碼，批次檔／自動化可以據此分辨原因。
@@ -88,11 +222,38 @@ $VANILLA_MEMORY_MB = 3072
 $HEAP_ARG = '^-Xm[xs](\d{1,7}[mM]|\d{1,5}[gG])$'
 
 # ---------------------------------------------------------------- 輸出
-function Write-Head([string]$m) { Write-Host ''; Write-Host $m -ForegroundColor Cyan }
-function Write-Info([string]$m) { Write-Host $m }
-function Write-Good([string]$m) { Write-Host $m -ForegroundColor Green }
-function Write-Warn2([string]$m) { Write-Host "$(L '[警告]' '[Warning]') $m" -ForegroundColor Yellow }
-function Write-Bad([string]$m) { Write-Host "$(L '[錯誤]' '[Error]') $m" -ForegroundColor Red }
+# 設了 NO_COLOR 就不上色（https://no-color.org）；顏色只是輔助，標記本身就看得懂
+# 翻譯文字用 \n 預先斷行（目錄每行 ≤ 72 欄）；續行補空白，對齊第一行文字開頭（標記與開頭縮排之後）。
+# 只算前綴寬度：前綴只有 ASCII 標記與縮排，U+1100 以上算 2 欄是保險。
+function Format-Wrapped([string]$m, [string]$prefix = '') {
+    if (-not $m.Contains("`n")) { return $m }
+    $w = $m.Length - $m.TrimStart(' ').Length
+    foreach ($ch in $prefix.ToCharArray()) { $w += $(if ([int]$ch -ge 0x1100) { 2 } else { 1 }) }
+    return ($m -replace "`r?`n", ("`n" + (' ' * $w)))
+}
+function Write-Color([string]$m, [string]$color) {
+    if ($env:NO_COLOR) { Write-Host $m } else { Write-Host $m -ForegroundColor $color }
+}
+function Write-Head([string]$m) { Write-Host ''; Write-Color (Format-Wrapped $m) Cyan }
+function Write-Info([string]$m) { Write-Host (Format-Wrapped $m) }
+function Write-Good([string]$m) { Write-Color (Format-Wrapped $m) Green }
+# 警告與錯誤用和新畫面同一套標記（程式常數，不翻）
+function Write-Warn2([string]$m) { Write-Color "[!] $(Format-Wrapped $m '[!] ')" Yellow }
+function Write-Bad([string]$m) { Write-Color "[X] $(Format-Wrapped $m '[X] ')" Red }
+# 新畫面的四種標記（程式常數，不翻）：[OK] 完成、[!] 注意、[X] 沒做到、[i] 說明
+$MARK_COLOR = @{ '[OK]' = 'Green'; '[!]' = 'Yellow'; '[X]' = 'Red'; '[i]' = 'Cyan' }
+function Write-Mark([string]$mark, [string]$m, [string]$prefix = '') {
+    $m = Format-Wrapped $m "$prefix$mark "
+    if ($env:NO_COLOR) { Write-Host "$prefix$mark $m"; return }
+    Write-Host $prefix -NoNewline
+    Write-Host $mark -ForegroundColor $MARK_COLOR[$mark] -NoNewline
+    Write-Host " $m"
+}
+# 多行文字的續行補縮排（翻譯文字裡的 \n）
+function Write-Indented([string]$m, [string]$first = '', [string]$rest = '  ') {
+    $i = 0
+    foreach ($line in ($m -split "`n")) { Write-Host "$(if ($i++ -eq 0) { $first } else { $rest })$line" }
+}
 
 function Fail([int]$code, [string]$message) {
     $script:FailCode = $code
@@ -123,7 +284,7 @@ function Get-Sha256([string]$path) {
         return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
     } catch {
         # 讀不到就無法判斷該不該碰它——當成「目錄狀態不允許動作」處理，不要往下猜
-        Fail $EXIT_CONFLICT (L "無法讀取檔案（可能被其它程式佔用或權限不足）：$path`n  $($_.Exception.Message)" "Cannot read file (it may be in use by another program, or access is denied): $path`n  $($_.Exception.Message)")
+        Fail $EXIT_CONFLICT (T 'win.sha256.cannot-read-file-it-may' @{ path = $path; message = $($_.Exception.Message) })
     }
 }
 
@@ -139,7 +300,7 @@ function Get-BytesSha256([byte[]]$bytes) {
 
 # 發布完整影像，不原地覆寫 leaf；hardlink 的其他名稱仍保留原內容。
 function Publish-File([string]$path, [byte[]]$bytes, [string]$SourcePath, [string]$ExpectedSha) {
-    if (Test-Path -LiteralPath $path -PathType Container) { throw (L "目標不是檔案：$path" "Target is not a file: $path") }
+    if (Test-Path -LiteralPath $path -PathType Container) { throw (T 'win.file.target-is-not-file' @{ path = $path }) }
     $dir = Split-Path -Parent $path
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     $tmp = Join-Path $dir ([Guid]::NewGuid().ToString('N') + '.tmp')
@@ -157,7 +318,7 @@ function Publish-File([string]$path, [byte[]]$bytes, [string]$SourcePath, [strin
             }
             $stream.Flush($true)
         } finally { $stream.Dispose() }
-        if ($ExpectedSha -and (Get-Sha256 $tmp) -ne $ExpectedSha) { throw (L "發布前指紋不符：$path" "Checksum mismatch before writing: $path") }
+        if ($ExpectedSha -and (Get-Sha256 $tmp) -ne $ExpectedSha) { throw (T 'win.file.checksum-mismatch-before-writing' @{ path = $path }) }
         if (Test-Path -LiteralPath $path -PathType Leaf) {
             # 防毒或索引服務會短暫開著剛寫過的檔（實測 ProjectZomboid64.json 偶發 "Unable to remove the file to be replaced"）；
             # 有限次重試，仍失敗就照常拋出，由交易回復
@@ -175,7 +336,7 @@ function Publish-File([string]$path, [byte[]]$bytes, [string]$SourcePath, [strin
     } finally {
         if ($created -and [System.IO.File]::Exists($tmp)) {
             try { [System.IO.File]::Delete($tmp) }
-            catch { Write-Warn2 (L "暫存檔未能清除（$tmp）：$($_.Exception.Message)" "Could not remove temporary file ($tmp): $($_.Exception.Message)") }
+            catch { Write-Warn2 (T 'win.file.could-not-remove-temporary-file' @{ tmp = $tmp; message = $($_.Exception.Message) }) }
         }
     }
 }
@@ -193,31 +354,31 @@ function Read-JsonFile([string]$path) {
 # manifest／state／journal 內的 path 一律是「遊戲根相對、正斜線」；檔案再多一條 .class 限制。
 function Assert-SafeRelBase([string]$rel, [string]$origin) {
     if ([string]::IsNullOrWhiteSpace($rel)) {
-        Fail $EXIT_CONFLICT (L "$origin 有空白路徑。" "$origin contains an empty path.")
+        Fail $EXIT_CONFLICT (T 'win.safe-rel-base.contains-empty-path' @{ origin = $origin })
     }
     if ($rel -match '[\\]') {
-        Fail $EXIT_CONFLICT (L "$origin 的路徑必須用正斜線：$rel" "$origin path must use forward slashes: $rel")
+        Fail $EXIT_CONFLICT (T 'win.safe-rel-base.path-must-use-forward-slashes' @{ origin = $origin; rel = $rel })
     }
     if ($rel -match '^[/]' -or $rel -match '^[A-Za-z]:') {
-        Fail $EXIT_CONFLICT (L "$origin 的路徑不可為絕對路徑：$rel" "$origin path must not be absolute: $rel")
+        Fail $EXIT_CONFLICT (T 'win.safe-rel-base.path-must-not-be-absolute' @{ origin = $origin; rel = $rel })
     }
     if ($rel -match '(^|/)\.\.(/|$)' -or $rel -match '(^|/)\.(/|$)') {
-        Fail $EXIT_CONFLICT (L "$origin 的路徑含相對跳脫，拒絕處理：$rel" "$origin path escapes its folder; refused: $rel")
+        Fail $EXIT_CONFLICT (T 'win.safe-rel-base.path-escapes-its-folder-refused' @{ origin = $origin; rel = $rel })
     }
     if ($rel -match '//' -or $rel.EndsWith('/')) {
-        Fail $EXIT_CONFLICT (L "$origin 的路徑含空白區段：$rel" "$origin path has an empty segment: $rel")
+        Fail $EXIT_CONFLICT (T 'win.safe-rel-base.path-has-empty-segment' @{ origin = $origin; rel = $rel })
     }
     # 區段結尾的點與空白會被 Windows 吃掉（a./b 等於 a/b），等於同一個檔案的另一種寫法；
     # 所有權比對是逐字串比的，接受別名就等於放行沒被登記過的檔案。
     if ($rel -match '[ .](/|$)') {
-        Fail $EXIT_CONFLICT (L "$origin 的路徑區段結尾不可為空白或點：$rel" "$origin path segments must not end with a space or dot: $rel")
+        Fail $EXIT_CONFLICT (T 'win.safe-rel-base.path-segments-must-not-end' @{ origin = $origin; rel = $rel })
     }
     if ($rel -match '[\x00-\x1f:*?"<>|]') {
-        Fail $EXIT_CONFLICT (L "$origin 的路徑含非法字元：$rel" "$origin path contains invalid characters: $rel")
+        Fail $EXIT_CONFLICT (T 'win.safe-rel-base.path-contains-invalid-characters' @{ origin = $origin; rel = $rel })
     }
     foreach ($segment in ($rel -split '/')) {
         if ($segment -match '^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])(\.|$)') {
-            Fail $EXIT_CONFLICT (L "$origin 的路徑含 Windows 保留裝置名稱：$rel" "$origin path contains a reserved Windows device name: $rel")
+            Fail $EXIT_CONFLICT (T 'win.safe-rel-base.path-contains-reserved-windows-device' @{ origin = $origin; rel = $rel })
         }
     }
 }
@@ -226,7 +387,7 @@ function Assert-SafeRelBase([string]$rel, [string]$origin) {
 function Assert-SafeRelPath([string]$rel, [string]$origin) {
     Assert-SafeRelBase $rel $origin
     if ($rel -notmatch '\.class$') {
-        Fail $EXIT_CONFLICT (L "$origin 只允許 .class 檔，拒絕處理：$rel" "$origin only allows .class files; refused: $rel")
+        Fail $EXIT_CONFLICT (T 'win.safe-rel-path.only-allows-class-files-refused' @{ origin = $origin; rel = $rel })
     }
 }
 
@@ -241,7 +402,7 @@ function Get-FullTargetPath([string]$gameRoot, [string]$rel) {
     $rootFull = [System.IO.Path]::GetFullPath($gameRoot)
     if (-not $rootFull.EndsWith('\')) { $rootFull += '\' }
     if (-not $full.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
-        Fail $EXIT_CONFLICT (L "路徑解析後跑出遊戲目錄，拒絕處理：$rel" "Path resolves outside the game folder; refused: $rel")
+        Fail $EXIT_CONFLICT (T 'win.full-target-path.path-resolves-outside-game-folder' @{ rel = $rel })
     }
     return $full
 }
@@ -254,7 +415,7 @@ function Assert-NoReparsePoint([string]$gameRoot, [string]$rel) {
         if (Test-Path -LiteralPath $cur) {
             $item = Get-Item -LiteralPath $cur -Force
             if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
-                Fail $EXIT_CONFLICT (L "路徑上有符號連結／接點（$cur），拒絕處理：$rel" "Path contains a symbolic link or junction ($cur); refused: $rel")
+                Fail $EXIT_CONFLICT (T 'win.no-reparse-point.path-contains-symbolic-link-or' @{ cur = $cur; rel = $rel })
             }
         }
     }
@@ -307,7 +468,7 @@ function Test-GameDir([string]$dir) {
 function Resolve-GameDir([string]$explicit, [string]$scriptDir, [bool]$interactive) {
     if ($explicit) {
         if (Test-GameDir $explicit) { return (Get-Item -LiteralPath $explicit).FullName }
-        Fail $EXIT_GAMEDIR (L "指定的 -GameDir 不是 Project Zomboid 遊戲目錄（找不到 ProjectZomboid64.exe）：$explicit" "The -GameDir folder is not a Project Zomboid game folder (ProjectZomboid64.exe not found): $explicit")
+        Fail $EXIT_GAMEDIR (T 'win.game-dir.gamedir-folder-is-not-project' @{ explicit = $explicit })
     }
     $candidates = @()
     if ($env:PZ_GAMEDIR) { $candidates += $env:PZ_GAMEDIR }
@@ -315,21 +476,21 @@ function Resolve-GameDir([string]$explicit, [string]$scriptDir, [bool]$interacti
     foreach ($c in $candidates) {
         if (Test-GameDir $c) { return (Get-Item -LiteralPath $c).FullName }
     }
-    Write-Info (L '正在透過 Steam 尋找 Project Zomboid...' 'Looking for Project Zomboid through Steam...')
+    Write-Info (T 'win.game-dir.looking-for-project-zomboid-through')
     $steamDir = Find-SteamGameDir
     if ($steamDir) { return $steamDir }
     if (-not $interactive) {
-        Fail $EXIT_GAMEDIR (L '找不到 Project Zomboid 遊戲目錄。請用 -GameDir 指定，或設定環境變數 PZ_GAMEDIR。' 'Project Zomboid game folder not found. Pass it with -GameDir, or set the PZ_GAMEDIR environment variable.')
+        Fail $EXIT_GAMEDIR (T 'win.game-dir.project-zomboid-game-folder-not')
     }
-    Write-Warn2 (L '自動偵測失敗。遊戲目錄可從 Steam → Project Zomboid → 管理 → 瀏覽本機檔案 取得。' 'Could not find the game automatically. In Steam, right-click Project Zomboid > Manage > Browse local files to find the game folder.')
+    Write-Warn2 (T 'win.game-dir.could-not-find-game-automatically')
     while ($true) {
-        $ans = Read-Host (L '請貼上遊戲目錄完整路徑（直接按 Enter 取消）' 'Paste the full path of the game folder (press Enter to cancel)')
+        $ans = Read-Answer (T 'win.game-dir.paste-full-path-of-game')
         if ([string]::IsNullOrWhiteSpace($ans)) {
-            Fail $EXIT_GAMEDIR (L '使用者取消：沒有提供遊戲目錄。' 'Cancelled: no game folder was given.')
+            Fail $EXIT_GAMEDIR (T 'win.game-dir.cancelled-no-game-folder-was')
         }
         $ans = $ans.Trim('"').Trim()
         if (Test-GameDir $ans) { return (Get-Item -LiteralPath $ans).FullName }
-        Write-Bad (L "「$ans」裡沒有 ProjectZomboid64.exe，請再試一次。" "ProjectZomboid64.exe was not found in `"$ans`". Please try again.")
+        Write-Bad (T 'win.game-dir.projectzomboid64-exe-was-not-found' @{ ans = $ans })
     }
 }
 
@@ -341,7 +502,8 @@ function Assert-GameNotRunning([string]$gameRoot) {
         $procs = @(Get-Process -ErrorAction Stop)
     } catch {
         # 列舉失敗就 fail-closed：寧可不裝，也不要在遊戲跑的時候動 class 檔
-        Fail $EXIT_RUNNING (L "無法列舉系統行程，無法確認遊戲已關閉（fail-closed）：$($_.Exception.Message)" "Cannot list running processes, so cannot confirm the game is closed (fail-closed): $($_.Exception.Message)")
+        $script:RunningReason = 'unknown'
+        Fail $EXIT_RUNNING (T 'win.game-not-running.cannot-list-running-processes-so' @{ message = $($_.Exception.Message) })
     }
     $blockNames = @('ProjectZomboid64', 'ProjectZomboid32', 'ProjectZomboid', 'PZLauncher')
     $hits = @()
@@ -361,7 +523,8 @@ function Assert-GameNotRunning([string]$gameRoot) {
                 $info[[int]$w.ProcessId] = @{ Cmd = [string]$w.CommandLine; Exe = [string]$w.ExecutablePath }
             }
         } catch {
-            Fail $EXIT_RUNNING ((L "有 java／javaw 行程在跑，但無法查詢它們的命令列以判斷是不是 Project Zomboid（fail-closed）：" "A java/javaw process is running, but its command line cannot be read to tell whether it is Project Zomboid (fail-closed): ") +
+            $script:RunningReason = 'unknown'
+            Fail $EXIT_RUNNING ((T 'win.game-not-running.java-javaw-process-is-running') +
                 $_.Exception.Message)
         }
         foreach ($p in $javaProcs) {
@@ -376,9 +539,8 @@ function Assert-GameNotRunning([string]$gameRoot) {
             }
             if ($meta -is [string]) { continue }
             if ($null -eq $meta -or ([string]::IsNullOrWhiteSpace($meta.Cmd) -and [string]::IsNullOrWhiteSpace($meta.Exe))) {
-                Fail $EXIT_RUNNING (L ("讀不到 $($p.ProcessName) (PID $($p.Id)) 的執行檔／命令列，無法確認它不是 Project Zomboid" +
-                    "（fail-closed）。請關閉所有 java 行程，或用系統管理員身分再執行一次。") ("Cannot read the program path or command line of $($p.ProcessName) (PID $($p.Id)), so cannot confirm it is not Project Zomboid" +
-                    " (fail-closed). Close all java processes, or run this again as administrator."))
+                $script:RunningReason = 'unknown'
+                Fail $EXIT_RUNNING (T 'win.game-not-running.cannot-read-program-path-or' @{ processname = $($p.ProcessName); id = $($p.Id) })
             }
             $isPz = $false
             if ($meta.Exe -and $meta.Exe.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { $isPz = $true }
@@ -392,7 +554,8 @@ function Assert-GameNotRunning([string]$gameRoot) {
         }
     }
     if ($hits.Count -gt 0) {
-        Fail $EXIT_RUNNING ((L "Project Zomboid 或它的 JVM 還在執行，請先完全關閉遊戲：" "Project Zomboid or its Java process is still running. Close the game completely first: ") + ($hits -join ', '))
+        $script:RunningReason = 'game'
+        Fail $EXIT_RUNNING ((T 'win.game-not-running.project-zomboid-or-its-java') + ($hits -join ', '))
     }
 }
 
@@ -404,7 +567,9 @@ function Enter-GameRootLock([string]$gameRoot) {
         return [System.IO.File]::Open((Join-Path $gameRoot 'ProjectZomboid64.exe'),
             [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::None)
     } catch {
-        Fail $EXIT_RUNNING (L "遊戲程式或另一個管理器正在使用此目錄，或無法取得獨占鎖：$gameRoot`n$($_.Exception.Message)" "The game or another copy of this manager is using this folder, or an exclusive lock could not be taken: $gameRoot`n$($_.Exception.Message)")
+        # 鎖不到＝遊戲 exe 開著（遊戲在跑）或另一個安裝器持鎖；互動畫面再用行程檢查分辨（Get-RunningBlocker）
+        $script:RunningReason = 'locked'
+        Fail $EXIT_RUNNING (T 'win.game-root-lock.game-or-another-copy-of' @{ gameroot = $gameRoot; message = $($_.Exception.Message) })
     }
 }
 
@@ -515,17 +680,18 @@ function Get-RamGb {
 function Get-MemoryBlocker($launcher, [int]$mb) {
     foreach ($o in $launcher.HeapFloor) {
         if (-not ($o -cmatch $HEAP_ARG -and $o.StartsWith('-Xms') -and (Get-HeapMb $o) -le $mb)) {
-            return (L "ProjectZomboid64.json 的 $o 大於 $mb MB 或認不得，改成這個上限遊戲會開不起來。" "ProjectZomboid64.json has $o, which is larger than $mb MB or not understood; the game would not start with that limit.")
+            return (T 'win.memory-blocker.projectzomboid64-json-has-which-is' @{ o = $o; mb = $mb })
         }
     }
     return $null
 }
 
-# 要把 -Xmx 改成多少 MB；0＝不動。-MemoryMb 照做（會讓 JVM 起不來時 code 7）；互動時目前值低於建議值才問，Enter 或 Y＝調高
-function Get-MemoryChoice($launcher, [bool]$interactive) {
+# 要把 -Xmx 改成多少 MB；0＝不動。-MemoryMb 照做（會讓 JVM 起不來時 code 7）；計畫卡已選好（$planMb -ge 0）就照它；
+# 其餘互動時目前值低於建議值才問，Enter 或 Y＝調高
+function Get-MemoryChoice($launcher, [bool]$interactive, [int]$planMb = -1) {
     if ($script:MemoryTarget) {
         if (-not $launcher.Xmx) {
-            Fail $EXIT_CONFLICT (L 'ProjectZomboid64.json 找不到可以調整的記憶體上限（頂層 vmArgs 要剛好一條 -Xmx，格式像 -Xmx3072m，windows 區段沒有別的 -Xmx），沒辦法用 -MemoryMb。' 'ProjectZomboid64.json has no memory limit this installer can change (exactly one -Xmx in the top-level vmArgs, like -Xmx3072m, and none in the windows section), so -MemoryMb cannot be used.')
+            Fail $EXIT_CONFLICT (T 'win.memory-choice.projectzomboid64-json-has-no-memory')
         }
         $why = Get-MemoryBlocker $launcher $script:MemoryTarget
         if ($why) { Fail $EXIT_CONFLICT $why }
@@ -533,14 +699,20 @@ function Get-MemoryChoice($launcher, [bool]$interactive) {
         return $script:MemoryTarget
     }
     if (-not $interactive -or -not $launcher.Xmx) { return 0 }
+    if ($planMb -ge 0) {
+        # 計畫卡只會提議調高；卡片到寫入之間檔案被改高、或初始堆積擋著時就不動，不可調低或寫出開不起來的設定
+        if ($planMb -gt (Get-HeapMb $launcher.Xmx) -and -not (Get-MemoryBlocker $launcher $planMb)) { return $planMb }
+        return 0
+    }
     $cur = Get-HeapMb $launcher.Xmx
     $ramGb = Get-RamGb
     $rec = Get-RecommendedMb $ramGb
-    if ($rec -le $cur) { return 0 }
-    Write-Head (L '遊戲記憶體上限' 'Game memory limit')
-    Write-Info (L "  遊戲目前最多只用 $cur MB 記憶體（ProjectZomboid64.json 的 $($launcher.Xmx)）。MOD 多的伺服器可能不夠用：不夠時遊戲會變卡，嚴重時閃退（console 出現 OutOfMemoryError）。" "  The game can use at most $cur MB of memory now ($($launcher.Xmx) in ProjectZomboid64.json). On a server with many mods that may not be enough: the game gets laggy, and in bad cases closes (OutOfMemoryError in the console).")
-    Write-Info (L "  這台電腦約有 $ramGb GB 記憶體，建議調到 $rec MB。這是遊戲本身的設定：移除修補時不會改回；Steam 更新或驗證遊戲檔案後會回到 $VANILLA_MEMORY_MB MB，到時再執行一次安裝會再問。" "  This PC has about $ramGb GB RAM; $rec MB is recommended. It is the game's own setting: removing the patches does not change it back; a Steam update or file verification resets it to $VANILLA_MEMORY_MB MB, and installing again asks again.")
-    $a = Read-Choice (L '要調高嗎？直接按 Enter 或輸入 Y＝調高，輸入 N＝不調' 'Raise it? Press Enter or type Y to raise it, N to keep it') @('Y', 'N') 'Y'
+    # 初始堆積（-Xms、-XX:InitialHeapSize）擋著時不問、不改，和計畫卡一致
+    if ($rec -le $cur -or (Get-MemoryBlocker $launcher $rec)) { return 0 }
+    Write-Head (T 'win.memory-choice.game-memory-limit')
+    Write-Info (T 'win.memory-choice.game-can-use-at-most' @{ cur = $cur; xmx = $($launcher.Xmx) })
+    Write-Info (T 'win.memory-choice.this-pc-has-about-gb' @{ ramgb = $ramGb; rec = $rec; vanillamemorymb = $VANILLA_MEMORY_MB })
+    $a = Read-Choice (T 'win.memory-choice.raise-it-press-enter-or') @('Y', 'N') 'Y'
     if ($a -eq 'Y') { return $rec }
     return 0
 }
@@ -549,7 +721,7 @@ function Write-MemoryKeptNote($launcher) {
     if (-not $launcher -or -not $launcher.Xmx) { return }
     $mb = Get-HeapMb $launcher.Xmx
     if ($mb -eq $VANILLA_MEMORY_MB) { return }
-    Write-Info (L "  遊戲記憶體上限維持 $mb MB：這是遊戲本身的設定，移除修補不會改它。要回到原本的 $VANILLA_MEMORY_MB MB，用 Steam 驗證遊戲檔案的完整性。" "  The game memory limit stays at $mb MB: it is the game's own setting, and removing the patches does not change it. To go back to $VANILLA_MEMORY_MB MB, verify the game files with Steam.")
+    Write-Info (T 'win.memory-kept-note.game-memory-limit-stays-at' @{ mb = $mb; vanillamemorymb = $VANILLA_MEMORY_MB })
 }
 
 # 回傳 @{ Problem; Missing; Editable; Pzopt; Text; Bom; Span; VmArgs; Ours; OursElsewhere; OtherAgents; Xmx; HeapFloor }
@@ -576,17 +748,17 @@ function Get-NestedVmArgs($node) {
 function Assert-NoOursElsewhere($launcher) {
     if ($null -eq $launcher -or @($launcher.OursElsewhere).Count -eq 0) { return }
     $list = @($launcher.OursElsewhere) -join ' '
-    Fail $EXIT_CONFLICT (L "ProjectZomboid64.json 的其他區段也有本包的啟動參數（$list），這個安裝器只改頂層的 vmArgs，不會動那裡。請手動刪掉那一條後再執行一次。" "ProjectZomboid64.json has this package's launch option in another section too ($list); this installer only edits the top-level vmArgs and will not touch it there. Delete that entry by hand, then run this again.")
+    Fail $EXIT_CONFLICT (T 'win.no-ours-elsewhere.projectzomboid64-json-has-this-package' @{ list = $list })
 }
 
 function Read-Launcher([string]$gameRoot) {
     $r = @{ Problem = $null; Missing = $false; Editable = $false; Pzopt = $false; Text = $null; Bom = $false; Span = $null; VmArgs = @(); Ours = @(); OursElsewhere = @(); OtherAgents = @(); Xmx = $null; HeapFloor = @() }
     Assert-NoReparsePoint $gameRoot $LAUNCHER_REL
     $path = Get-FullTargetPath $gameRoot $LAUNCHER_REL
-    $restore = L '請用 Steam 還原它（Project Zomboid → 內容 → 已安裝的檔案 → 驗證遊戲檔案的完整性）後再執行一次。' 'Restore it with Steam (Project Zomboid > Properties > Installed Files > Verify integrity of game files), then run this again.'
+    $restore = T 'win.launcher.restore-it-with-steam-project'
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         $r.Missing = $true
-        $r.Problem = (L '遊戲資料夾裡沒有 ProjectZomboid64.json（遊戲的啟動設定），無法加上修補的啟動參數。' 'ProjectZomboid64.json (the game''s launch settings) is missing from the game folder, so the patch launch option cannot be added. ') + $restore
+        $r.Problem = (T 'win.launcher.projectzomboid64-json-game-launch-settings') + $restore
         return $r
     }
     try {
@@ -596,7 +768,7 @@ function Read-Launcher([string]$gameRoot) {
         $r.Text = (New-Object System.Text.UTF8Encoding($false, $true)).GetString($bytes, $skip, $bytes.Length - $skip)
         $json = $r.Text | ConvertFrom-Json
     } catch {
-        $r.Problem = (L "ProjectZomboid64.json 無法解析：$($_.Exception.Message)。" "ProjectZomboid64.json cannot be read: $($_.Exception.Message). ") + $restore
+        $r.Problem = (T 'win.launcher.projectzomboid64-json-cannot-be-read' @{ message = $($_.Exception.Message) }) + $restore
         return $r
     }
     $cp = $null; $vm = $null
@@ -607,7 +779,7 @@ function Read-Launcher([string]$gameRoot) {
         $r.Span = Find-TopLevelArray $r.Text 'vmArgs'
     }
     if ($null -eq $cp -or $null -eq $vm -or $null -eq $r.Span) {
-        $r.Problem = (L 'ProjectZomboid64.json 的格式和原版不同（找不到 classpath 與 vmArgs 字串陣列），不知道怎麼安全地加上啟動參數。' 'ProjectZomboid64.json does not look like the game''s own file (no classpath and vmArgs string arrays), so the launch option cannot be added safely. ') + $restore
+        $r.Problem = (T 'win.launcher.projectzomboid64-json-does-not-look') + $restore
         return $r
     }
     $r.Editable = $true
@@ -632,10 +804,10 @@ function Read-Launcher([string]$gameRoot) {
     if ($jarAt -lt 0 -or $before.Count -gt 0) {
         if (@($cp -match 'pzopt').Count -gt 0) {
             $r.Pzopt = $true
-            $r.Problem = L 'PZ_Optimization 的 AOT 快取（Warm-start cache）開著：遊戲先從 pzopt/aot/pzopt.jar 載入 class，本包要換的 class 若在裡面就換不到。請開遊戲，在選項的 PZ Optimization 分頁關掉「Warm-start cache (Java AOT)」後關閉遊戲；再開一次遊戲，等到主選單後關閉（這個選項下次啟動才把啟動設定改回來），然後再執行本安裝器。也可以在遊戲資料夾的 pzopt.properties 加一行 aotCache=false，開遊戲到主選單後關閉，再執行本安裝器。' 'PZ_Optimization''s AOT cache (warm-start cache) is on: the game loads classes from pzopt/aot/pzopt.jar first, so classes this package patches cannot be replaced if they are in there. Start the game, turn off "Warm-start cache (Java AOT)" in the PZ Optimization options and close the game. Then start the game once more, wait for the main menu and close it (the option changes the launch settings at the next start), then run this installer again. Or add the line aotCache=false to pzopt.properties in the game folder, start the game to the main menu, close it, and run this installer again.'
+            $r.Problem = T 'win.launcher.pz-optimization-aot-cache-warm'
         } else {
             $now = ConvertTo-Json -InputObject @($cp) -Compress
-            $r.Problem = (L "ProjectZomboid64.json 的 classpath 不是遊戲原本的形狀（目前：$now；原版是 [`".`",`"projectzomboid.jar`"]），修補無法確認遊戲版本。" "The classpath in ProjectZomboid64.json is not the game's own (now: $now; the game's is [`".`",`"projectzomboid.jar`"]), so the patches cannot check the game version. ") + $restore
+            $r.Problem = (T 'win.launcher.classpath-in-projectzomboid64-json-is' @{ now = $now }) + $restore
         }
     }
     return $r
@@ -679,7 +851,7 @@ function New-LauncherBytes($launcher, [string]$newArg, [int]$xmxMb = 0, [switch]
             (ConvertTo-Json -InputObject $after -Depth 32 -Compress) -ceq (ConvertTo-Json -InputObject $before -Depth 32 -Compress)
     } catch { $ok = $false }
     if (-not $ok) {
-        Fail $EXIT_CONFLICT (L 'ProjectZomboid64.json 改寫後的驗證不通過（只該變動本包那一條啟動參數與記憶體上限），沒有寫入。請用 Steam 驗證遊戲檔案的完整性還原它後再試。' 'The rewritten ProjectZomboid64.json did not pass the check (only this package''s launch option and the memory limit may change), so nothing was written. Restore it with Steam (Verify integrity of game files) and try again.')
+        Fail $EXIT_CONFLICT (T 'win.launcher-bytes.rewritten-projectzomboid64-json-did-not')
     }
     $body = (New-Object System.Text.UTF8Encoding($false)).GetBytes($newText)
     if (-not $launcher.Bom) { return ,$body }
@@ -702,10 +874,10 @@ function Get-JarPackages([string]$jarPath) {
             }
         } finally { $zip.Dispose() }
     } catch {
-        Fail $EXIT_JAR (L "讀不出 projectzomboid.jar 的內容（$($_.Exception.Message)），無法檢查遊戲資料夾裡的 class 檔會不會衝突。請用 Steam 驗證遊戲檔案的完整性後再試。" "Cannot read the contents of projectzomboid.jar ($($_.Exception.Message)), so class files in the game folder cannot be checked for conflicts. Verify the game files with Steam and try again.")
+        Fail $EXIT_JAR (T 'win.jar-packages.cannot-read-contents-of-projectzomboid' @{ message = $($_.Exception.Message) })
     }
     if ($set.Count -eq 0) {
-        Fail $EXIT_JAR (L 'projectzomboid.jar 裡沒有任何 class，無法檢查衝突。請用 Steam 驗證遊戲檔案的完整性後再試。' 'projectzomboid.jar has no classes in it, so conflicts cannot be checked. Verify the game files with Steam and try again.')
+        Fail $EXIT_JAR (T 'win.jar-packages.projectzomboid-jar-has-no-classes')
     }
     return $set
 }
@@ -755,10 +927,10 @@ function Get-ChadState([string]$gameRoot, $launcher) {
 }
 function Get-ChadText($chad, [switch]$Install) {
     if ($chad.Level -eq 'files') {
-        return L '遊戲資料夾裡還有 Chad Optimizer 的檔案（chadboot/ChadBoot.jar），但啟動設定裡沒有它的啟動參數，所以它現在不會載入（常見原因：Steam 更新或驗證遊戲檔案把啟動設定換回原版，或它移除後檔案沒清乾淨）。它和本包不能一起用，相容版也一樣：之後若重新啟用它（重跑它的安裝，或經 ZombieBuddy 裝回去），本包多數修補就不會生效。只打算用其中一個再繼續。' 'The game folder still has Chad Optimizer''s files (chadboot/ChadBoot.jar), but the launch settings do not have its launch option, so it does not load now (usually because a Steam update or file verification put the original launch settings back, or its files were left after it was removed). It and this package cannot be used together, not even the compatible version: if you turn it on again (by running its installer again, or through ZombieBuddy), most of this package''s fixes stop taking effect. Continue only if you plan to use just one of them.'
+        return T 'win.chad-text.game-folder-still-has-chad'
     }
-    $t = L "偵測到 Chad Optimizer（啟動設定裡有 $($chad.Arg)）。它和本包不能一起用，相容版也一樣：它會先改掉本包要修補的遊戲 class，本包看到 class 已被改過就不套用，誰排前面都一樣。結果是多數修補不生效（例如開車瞬移、車掉到地板下、搬屍體），主選單也不會出現本包的狀態框，看不出來沒生效（console 會有 [mdc-agent] NOT APPLIED）。請二選一：要用本包，先用 Chad Optimizer 自己的方式移除它（遊戲內 Chad Optimizer 選單裡的移除（UNINSTALL），或取消訂閱後開一次遊戲到主選單再關閉），再執行本安裝器；要用 Chad Optimizer 就不要裝本包，已經裝了的話，$(Get-RemoveAllHint)。不要手動刪 chadboot 資料夾：啟動設定還指著它時，遊戲會開不起來；已經開不起來時，用 Steam 的「驗證遊戲檔案的完整性」把啟動設定換回原版，再執行本安裝器。" "Chad Optimizer was found (the launch settings have $($chad.Arg)). It and this package cannot be used together, not even the compatible version: it changes the game classes this package patches first, and this package skips a class that was already changed, whichever loads first. Most fixes then do not take effect (for example vehicle teleports, vehicles under the floor, carrying corpses), and the main menu does not show this package's status box, so you cannot tell (the console shows [mdc-agent] NOT APPLIED). Pick one: to use this package, first remove Chad Optimizer its own way (Uninstall in the in-game Chad Optimizer menu, or unsubscribe and start the game once to the main menu, then close it), then run this installer again; to use Chad Optimizer, do not install this package, and if it is already installed, $(Get-RemoveAllHint). Do not delete the chadboot folder by hand: while the launch settings still point to it, the game does not start; if it already does not start, use Steam's Verify integrity of game files to put the original launch settings back, then run this installer again."
-    if ($Install) { $t += L '這次沒有安裝，也沒有變更任何檔案。' ' This time nothing was installed and no file was changed.' }
+    $t = T 'win.chad-text.chad-optimizer-was-found-launch' @{ arg = $($chad.Arg); removeallhint = $(Get-RemoveAllHint) }
+    if ($Install) { $t += T 'win.chad-text.this-time-nothing-was-installed' }
     return $t
 }
 
@@ -777,46 +949,46 @@ function Resolve-PackageDir([string]$explicit, [string]$scriptDir) {
         }
     }
     if ($explicit) {
-        Fail $EXIT_PACKAGE (L "指定的 -PackageDir 裡沒有 manifest.json：$explicit" "No manifest.json in the -PackageDir folder: $explicit")
+        Fail $EXIT_PACKAGE (T 'win.package-dir.no-manifest-json-in-packagedir' @{ explicit = $explicit })
     }
     return $null
 }
 
 function Read-Manifest([string]$packageDir) {
     $path = Join-Path $packageDir 'manifest.json'
-    try { $m = Read-JsonFile $path } catch { Fail $EXIT_PACKAGE (L "manifest.json 無法解析：$($_.Exception.Message)" "manifest.json cannot be read: $($_.Exception.Message)") }
+    try { $m = Read-JsonFile $path } catch { Fail $EXIT_PACKAGE (T 'win.manifest.manifest-json-cannot-be-read' @{ message = $($_.Exception.Message) }) }
     if ([int](Get-Prop $m 'schemaVersion' 0) -ne 2) {
-        Fail $EXIT_PACKAGE (L "manifest.json 的 schemaVersion 不是 2（實際：$(Get-Prop $m 'schemaVersion' '(缺)')）——請換用對應版本的安裝器。" "manifest.json schemaVersion is not 2 (found: $(Get-Prop $m 'schemaVersion' '(missing)')). Use the matching installer version.")
+        Fail $EXIT_PACKAGE (T 'win.manifest.manifest-json-schemaversion-is-not' @{ schemaversion = $(Get-Prop $m 'schemaVersion' (T 'win.manifest.missing')) })
     }
-    if (-not (Get-Prop $m 'jarSha256')) { Fail $EXIT_PACKAGE (L 'manifest.json 缺 jarSha256。' 'manifest.json is missing jarSha256.') }
+    if (-not (Get-Prop $m 'jarSha256')) { Fail $EXIT_PACKAGE (T 'win.manifest.manifest-json-is-missing-jarsha256') }
     foreach ($key in $PACKAGE_FILES.Keys) {
         $file = Get-Prop $m $key
         $source = [string](Get-Prop $file 'source')
         if (-not $source -or [string](Get-Prop $file 'sha256') -notmatch '^[0-9a-fA-F]{64}$') {
-            Fail $EXIT_PACKAGE (L "manifest.json 的 $key 缺 source 或 sha256。" "manifest.json $key is missing source or sha256.")
+            Fail $EXIT_PACKAGE (T 'win.manifest.manifest-json-is-missing-source' @{ key = $key })
         }
         # source 是複製的來源路徑，不准跳出安裝包資料夾
-        Assert-SafeRelBase $source (L "manifest.json 的 $key source" "manifest.json $key source")
+        Assert-SafeRelBase $source (T 'win.manifest.manifest-json-source' @{ key = $key })
     }
     $mods = ConvertTo-Array (Get-Prop $m 'modules')
-    if ($mods.Count -eq 0) { Fail $EXIT_PACKAGE (L 'manifest.json 沒有任何 module。' 'manifest.json has no modules.') }
+    if ($mods.Count -eq 0) { Fail $EXIT_PACKAGE (T 'win.manifest.manifest-json-has-no-modules') }
     $seenId = @{}
     foreach ($mod in $mods) {
         $id = [string](Get-Prop $mod 'id')
         # id 會寫進啟動參數（-agentpath:…=modules=<id>,…），只准小寫英數與連字號
-        if ($id -cnotmatch '^[a-z0-9-]+$') { Fail $EXIT_PACKAGE (L "manifest.json 有 module 的 id 缺漏或含不允許的字元：$id" "manifest.json has a module with a missing or invalid id: $id") }
-        if ($seenId.ContainsKey($id)) { Fail $EXIT_PACKAGE (L "manifest.json 有重複的 module id：$id" "manifest.json has a duplicate module id: $id") }
+        if ($id -cnotmatch '^[a-z0-9-]+$') { Fail $EXIT_PACKAGE (T 'win.manifest.manifest-json-has-module-with' @{ id = $id }) }
+        if ($seenId.ContainsKey($id)) { Fail $EXIT_PACKAGE (T 'win.manifest.manifest-json-has-duplicate-module' @{ id = $id }) }
         $seenId[$id] = $true
         foreach ($c in (ConvertTo-Array (Get-Prop $mod 'patchedClasses'))) {
             if ([string]$c -notmatch '^[A-Za-z0-9_$]+(/[A-Za-z0-9_$]+)+$') {
-                Fail $EXIT_PACKAGE (L "manifest.json 的 module「$id」有不合法的 class 名稱：$c" "manifest.json module '$id' has an invalid class name: $c")
+                Fail $EXIT_PACKAGE (T 'win.manifest.manifest-json-module-has-invalid' @{ id = $id; c = $c })
             }
         }
     }
     foreach ($mod in $mods) {
         foreach ($req in (ConvertTo-Array (Get-Prop $mod 'requires'))) {
             if (-not $seenId.ContainsKey($req)) {
-                Fail $EXIT_PACKAGE (L "manifest.json 的 module「$(Get-Prop $mod 'id')」依賴不存在的 $req。" "manifest.json module '$(Get-Prop $mod 'id')' requires missing module $req.")
+                Fail $EXIT_PACKAGE (T 'win.manifest.manifest-json-module-requires-missing' @{ id = $(Get-Prop $mod 'id'); req = $req })
             }
         }
     }
@@ -830,21 +1002,16 @@ function Get-Module($manifest, [string]$id) {
     return $null
 }
 
-# 英文模式的模組顯示名：nameEn 優先（state.json 不存 nameEn，可由 $manifest 補），其次是已知 id 的內建英文名，最後退回 name。
-$script:ModuleNamesEn = @{
-    'core'                  = 'Core components'
-    'profiler'              = 'DevProfiler (for mod developers)'
-    'client-fixes-standard' = 'Client fixes - standard (32 GB RAM or more)'
-    'client-fixes-lowmem'   = 'Client fixes - low memory (less than 32 GB RAM)'
-    'client-fixes-compat'   = 'Client fixes - compatible (vehicle, map marker and corpse-carrying fixes only)'
-}
+# 已知模組用目錄裡的譯名（每種語言都有）；不認得的 id 才用 manifest：CH 用 name，其他語言 nameEn 優先
+# （state.json 不存 nameEn，可由 $manifest 補）。
+$KNOWN_MODULES = @('core', 'profiler', 'client-fixes-standard', 'client-fixes-lowmem', 'client-fixes-compat')
 
 function Get-ModuleName($mod, [string]$id, $manifest = $null) {
-    if ($script:Lang -eq 'en') {
+    if ($KNOWN_MODULES -contains $id) { return (T "module.name.$id") }
+    if ($script:UiLang -ne 'CH') {
         $en = Get-Prop $mod 'nameEn'
         if (-not $en) { $en = Get-Prop (Get-Module $manifest $id) 'nameEn' }
         if ($en) { return $en }
-        if ($script:ModuleNamesEn.ContainsKey($id)) { return $script:ModuleNamesEn[$id] }
     }
     return (Get-Prop $mod 'name' $id)
 }
@@ -865,10 +1032,10 @@ function Assert-PayloadIntact($manifest, [string]$packageDir) {
         Assert-NoReparsePoint $packageDir $sourceRel
         $src = Get-FullTargetPath $packageDir $sourceRel
         if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
-            Fail $EXIT_PACKAGE (L "安裝包缺檔：$sourceRel——請重新完整解壓縮 zip。" "Package file missing: $sourceRel. Extract the whole zip again.")
+            Fail $EXIT_PACKAGE (T 'win.payload-intact.package-file-missing-extract-whole' @{ sourcerel = $sourceRel })
         }
         if ((Get-Sha256 $src) -ne (Get-Prop $file 'sha256').ToLowerInvariant()) {
-            Fail $EXIT_PACKAGE (L "安裝包檔案損毀：$sourceRel——請重新完整解壓縮 zip。" "Package file is damaged: $sourceRel. Extract the whole zip again.")
+            Fail $EXIT_PACKAGE (T 'win.payload-intact.package-file-is-damaged-extract' @{ sourcerel = $sourceRel })
         }
     }
 }
@@ -880,16 +1047,16 @@ function Read-State([string]$gameRoot) {
     $path = Get-FullTargetPath $gameRoot $STATE_REL
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
     try { $s = Read-JsonFile $path } catch {
-        Fail $EXIT_INTERNAL (L "$STATE_REL 無法解析（$($_.Exception.Message)）——請手動檢查 $path。" "$STATE_REL cannot be read ($($_.Exception.Message)). Please check $path manually.")
+        Fail $EXIT_INTERNAL (T 'win.state.cannot-be-read-please-check' @{ staterel = $STATE_REL; message = $($_.Exception.Message); path = $path })
     }
     $schema = [int](Get-Prop $s 'schemaVersion' 0)
     if ($schema -ne 1 -and $schema -ne 2) {
-        Fail $EXIT_INTERNAL (L "$STATE_REL 的 schemaVersion 是 $schema，這個安裝器不認得，請用對應版本處理。" "$STATE_REL schemaVersion is $schema, which this installer does not understand. Use the matching installer version.")
+        Fail $EXIT_INTERNAL (T 'win.state.schemaversion-is-which-this-installer' @{ staterel = $STATE_REL; schema = $schema })
     }
     if ($schema -eq 2) {
         foreach ($key in $PACKAGE_FILES.Keys) {
             if ([string](Get-Prop (Get-Prop $s $key) 'path') -cne $PACKAGE_FILES[$key]) {
-                Fail $EXIT_CONFLICT (L "$STATE_REL 記錄的 $key 路徑不是 $($PACKAGE_FILES[$key])，拒絕依它動檔案。" "$STATE_REL records a path for $key other than $($PACKAGE_FILES[$key]); no files will be changed based on it.")
+                Fail $EXIT_CONFLICT (T 'win.state.records-path-for-other-than' @{ staterel = $STATE_REL; key = $key; packagefiles = $($PACKAGE_FILES[$key]) })
             }
         }
     }
@@ -954,7 +1121,7 @@ function Find-LegacyPackages($manifest, [string]$gameRoot) {
         $anyPresent = $false
         foreach ($f in $files) {
             $p = Get-Prop $f 'path'
-            Assert-SafeRelPath $p (L "manifest.json 的 legacyPackage「$(Get-Prop $lp 'id')」" "manifest.json legacyPackage '$(Get-Prop $lp 'id')'")
+            Assert-SafeRelPath $p (T 'win.legacy-packages.manifest-json-legacypackage' @{ id = $(Get-Prop $lp 'id') })
             $known[$p] = $true
             $full = Get-FullTargetPath $gameRoot $p
             if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { $allMatch = $false; continue }
@@ -989,38 +1156,38 @@ function Get-JournalPath([string]$gameRoot) { return (Get-FullTargetPath $gameRo
 # 路徑仍限 loose class／固定 state；無法辨認的現況保留，不依路徑名稱猜所有權。
 function Assert-JournalSafe([string]$gameRoot, $journal) {
     if ([int](Get-Prop $journal 'schemaVersion' 0) -ne 1) {
-        Fail $EXIT_CONFLICT (L "$JOURNAL_REL 的 schemaVersion 不是 1，這個安裝器不認得，請手動檢查後再試。" "$JOURNAL_REL schemaVersion is not 1, which this installer does not understand. Check it manually, then try again.")
+        Fail $EXIT_CONFLICT (T 'win.journal-safe.schemaversion-is-not-1-which' @{ journalrel = $JOURNAL_REL })
     }
     $txId = [string](Get-Prop $journal 'txId' '')
     if ($txId -notmatch '^[0-9a-f]{12}$') {
-        Fail $EXIT_CONFLICT (L "$JOURNAL_REL 的 txId 格式不合法（必須是 12 位小寫十六進位），拒絕依它動檔案。" "$JOURNAL_REL has an invalid txId (must be 12 lowercase hex digits); no files will be changed based on it.")
+        Fail $EXIT_CONFLICT (T 'win.journal-safe.has-invalid-txid-must-be' @{ journalrel = $JOURNAL_REL })
     }
     Assert-NoReparsePoint $gameRoot "$BACKUP_REL/$txId"
     $entries = @(ConvertTo-Array (Get-Prop $journal 'entries'))
     if ($entries.Count -eq 0) {
-        Fail $EXIT_CONFLICT (L "$JOURNAL_REL 沒有任何 entries，無法判斷該復原什麼，拒絕動檔案。" "$JOURNAL_REL has no entries, so there is no way to tell what to restore; no files will be changed.")
+        Fail $EXIT_CONFLICT (T 'win.journal-safe.has-no-entries-so-there' @{ journalrel = $JOURNAL_REL })
     }
     $committed = Get-Prop $journal 'committed'
     if ($committed -isnot [bool]) {
-        Fail $EXIT_CONFLICT (L "$JOURNAL_REL 的 committed 必須是布林值，拒絕猜測交易狀態。" "$JOURNAL_REL committed must be true or false; refusing to guess the transaction state.")
+        Fail $EXIT_CONFLICT (T 'win.journal-safe.committed-must-be-true-or' @{ journalrel = $JOURNAL_REL })
     }
     $entryDirs = @{}
     $seen = @{}
     foreach ($e in $entries) {
         $rel = [string](Get-Prop $e 'path' '')
         # 只准碰舊版 loose class 與固定的 state／agent jar／agent 載入器／啟動設定
-        Assert-TransactionPath $rel (L "$JOURNAL_REL 的 entries" "$JOURNAL_REL entries")
+        Assert-TransactionPath $rel (T 'win.journal-safe.entries' @{ journalrel = $JOURNAL_REL })
         Assert-NoReparsePoint $gameRoot $rel
-        if ($seen.ContainsKey($rel)) { Fail $EXIT_CONFLICT (L "$JOURNAL_REL 的目標重複：$rel" "$JOURNAL_REL lists the same target twice: $rel") }
+        if ($seen.ContainsKey($rel)) { Fail $EXIT_CONFLICT (T 'win.journal-safe.lists-same-target-twice' @{ journalrel = $JOURNAL_REL; rel = $rel }) }
         $seen[$rel] = $true
         foreach ($field in @('backupSha256', 'sha256')) {
             $present = if ($e -is [System.Collections.IDictionary]) { $e.Contains($field) } else { $null -ne $e.PSObject.Properties[$field] }
             if (-not $present) {
-                Fail $EXIT_CONFLICT (L "$JOURNAL_REL 缺少 $field，無法辨識交易影像：$rel" "$JOURNAL_REL is missing $field, so the transaction files cannot be identified: $rel")
+                Fail $EXIT_CONFLICT (T 'win.journal-safe.is-missing-so-transaction-files' @{ journalrel = $JOURNAL_REL; field = $field; rel = $rel })
             }
             $sha = Get-Prop $e $field
             if ($null -ne $sha -and [string]$sha -cnotmatch '^[0-9a-f]{64}$') {
-                Fail $EXIT_CONFLICT (L "$JOURNAL_REL 的 $field 不合法：$rel" "$JOURNAL_REL has an invalid $field`: $rel")
+                Fail $EXIT_CONFLICT (T 'win.journal-safe.has-invalid' @{ journalrel = $JOURNAL_REL; field = $field; rel = $rel })
             }
         }
         $parent = $rel
@@ -1030,22 +1197,22 @@ function Assert-JournalSafe([string]$gameRoot, $journal) {
         }
         $backup = Get-Prop $e 'backup'
         if (($null -eq $backup) -ne ($null -eq (Get-Prop $e 'backupSha256'))) {
-            Fail $EXIT_CONFLICT (L "$JOURNAL_REL 的備份與指紋不一致：$rel" "$JOURNAL_REL backup and checksum do not match: $rel")
+            Fail $EXIT_CONFLICT (T 'win.journal-safe.backup-and-checksum-do-not' @{ journalrel = $JOURNAL_REL; rel = $rel })
         }
         if ($null -ne $backup) {
             # 備份一律存成 backup/<txId>/<原路徑>；不一致就是被改過的 journal
             if ([string]$backup -ne $rel) {
-                Fail $EXIT_CONFLICT (L "$JOURNAL_REL 的備份路徑與目標路徑不符（$backup 對 $rel），拒絕依它動檔案。" "$JOURNAL_REL backup path does not match its target ($backup vs $rel); no files will be changed based on it.")
+                Fail $EXIT_CONFLICT (T 'win.journal-safe.backup-path-does-not-match' @{ journalrel = $JOURNAL_REL; backup = $backup; rel = $rel })
             }
             Assert-NoReparsePoint $gameRoot "$BACKUP_REL/$txId/$rel"
         }
         if (-not $committed) { $null = Get-EntryImage $gameRoot $e }
     }
     foreach ($d in (ConvertTo-Array (Get-Prop $journal 'createdDirs'))) {
-        Assert-SafeRelBase ([string]$d) (L "$JOURNAL_REL 的 createdDirs" "$JOURNAL_REL createdDirs")
+        Assert-SafeRelBase ([string]$d) (T 'win.journal-safe.createddirs' @{ journalrel = $JOURNAL_REL })
         Assert-NoReparsePoint $gameRoot ([string]$d)
         if (-not $entryDirs.ContainsKey([string]$d)) {
-            Fail $EXIT_CONFLICT (L "$JOURNAL_REL 的 createdDirs 包含與交易檔案無關的目錄 $d，拒絕刪除。" "$JOURNAL_REL createdDirs lists folder $d, which is unrelated to the transaction files; it will not be deleted.")
+            Fail $EXIT_CONFLICT (T 'win.journal-safe.createddirs-lists-folder-which-is' @{ journalrel = $JOURNAL_REL; d = $d })
         }
     }
 }
@@ -1055,13 +1222,13 @@ function Get-EntryImage([string]$gameRoot, $entry) {
     Assert-NoReparsePoint $gameRoot $rel
     $target = Get-FullTargetPath $gameRoot $rel
     if (Test-Path -LiteralPath $target -PathType Container) {
-        Fail $EXIT_CONFLICT (L "復原目標變成目錄，已保留交易與備份：$rel" "The file to restore is now a folder; transaction record and backup were kept: $rel")
+        Fail $EXIT_CONFLICT (T 'win.entry-image.file-to-restore-is-now' @{ rel = $rel })
     }
     if (-not (Test-Path -LiteralPath $target -PathType Leaf)) { return 'absent' }
     $sha = Get-Sha256 $target
     if ($sha -eq (Get-Prop $entry 'backupSha256')) { return 'pre' }
     if ($sha -eq (Get-Prop $entry 'sha256')) { return 'post' }
-    Fail $EXIT_CONFLICT (L "檔案既非交易前影像也非交易後影像，不會覆寫或刪除：$rel。請保留 journal 與備份，人工確認。" "File matches neither the before nor the after version, so it will not be overwritten or deleted: $rel. Keep the journal and backup and check it manually.")
+    Fail $EXIT_CONFLICT (T 'win.entry-image.file-matches-neither-before-nor' @{ rel = $rel })
 }
 
 function Restore-Transaction([string]$gameRoot, $journal) {
@@ -1078,7 +1245,7 @@ function Restore-Transaction([string]$gameRoot, $journal) {
                 $backup = Get-FullTargetPath $backupRoot $rel
                 if (-not (Test-Path -LiteralPath $backup -PathType Leaf) -or
                         (Get-Sha256 $backup) -ne (Get-Prop $entry 'backupSha256')) {
-                    throw (L "備份檔遺失或指紋不符：$rel" "Backup file is missing or its checksum does not match: $rel")
+                    throw (T 'win.transaction.backup-file-is-missing-or' @{ rel = $rel })
                 }
             }
         } catch { $problems += $_.Exception.Message }
@@ -1094,11 +1261,11 @@ function Restore-Transaction([string]$gameRoot, $journal) {
             if (Get-Prop $entry 'backup') {
                 Publish-File -path $target -SourcePath (Get-FullTargetPath $backupRoot $rel) `
                     -ExpectedSha (Get-Prop $entry 'backupSha256')
-                if ((Get-Sha256 $target) -ne (Get-Prop $entry 'backupSha256')) { throw (L "復原後指紋不符：$rel" "Checksum mismatch after restore: $rel") }
+                if ((Get-Sha256 $target) -ne (Get-Prop $entry 'backupSha256')) { throw (T 'win.transaction.checksum-mismatch-after-restore' @{ rel = $rel }) }
             } elseif ($image -eq 'post') {
                 Remove-Item -LiteralPath $target -Force
             }
-        } catch { $problems += (L "還原 $rel 失敗：$($_.Exception.Message)" "Failed to restore $rel`: $($_.Exception.Message)") }
+        } catch { $problems += (T 'win.transaction.failed-to-restore' @{ rel = $rel; message = $($_.Exception.Message) }) }
     }
     $dirs = @(ConvertTo-Array (Get-Prop $journal 'createdDirs'))
     for ($i = $dirs.Count - 1; $i -ge 0; $i--) {
@@ -1106,13 +1273,13 @@ function Restore-Transaction([string]$gameRoot, $journal) {
             $d = Get-FullTargetPath $gameRoot ([string]$dirs[$i])
             if (-not (Test-Path -LiteralPath $d)) { continue }
             if (@(Get-ChildItem -LiteralPath $d -Force).Count -eq 0) { Remove-Item -LiteralPath $d -Force }
-        } catch { $problems += (L "移除交易新建的目錄失敗：$($_.Exception.Message)" "Failed to remove a folder created by the transaction: $($_.Exception.Message)") }
+        } catch { $problems += (T 'win.transaction.failed-to-remove-folder-created' @{ message = $($_.Exception.Message) }) }
     }
     if ($problems.Count -eq 0) {
         try {
             $journal.committed = $true
             Write-JsonFile (Get-JournalPath $gameRoot) $journal
-        } catch { $problems += (L "無法發布已復原終態：$($_.Exception.Message)" "Could not record that the restore finished: $($_.Exception.Message)") }
+        } catch { $problems += (T 'win.transaction.could-not-record-that-restore' @{ message = $($_.Exception.Message) }) }
         if ($problems.Count -eq 0) { $problems += Clear-TransactionArtifacts $gameRoot $journal }
     }
     return @($problems)
@@ -1127,7 +1294,7 @@ function Clear-TransactionArtifacts([string]$gameRoot, $journal) {
         try {
             Remove-Item -LiteralPath $backupRoot -Recurse -Force -ErrorAction Stop
         } catch {
-            $problems += (L "無法刪除交易備份目錄（$backupRoot）：$($_.Exception.Message)" "Could not delete the transaction backup folder ($backupRoot): $($_.Exception.Message)")
+            $problems += (T 'win.transaction-artifacts.could-not-delete-transaction-backup' @{ backuproot = $backupRoot; message = $($_.Exception.Message) })
         }
     }
     if ($problems.Count -gt 0) { return @($problems) }
@@ -1139,7 +1306,7 @@ function Clear-TransactionArtifacts([string]$gameRoot, $journal) {
         try {
             Remove-Item -LiteralPath $jp -Force -ErrorAction Stop
         } catch {
-            $problems += (L "無法刪除交易紀錄（$jp）：$($_.Exception.Message)" "Could not delete the transaction record ($jp): $($_.Exception.Message)")
+            $problems += (T 'win.transaction-artifacts.could-not-delete-transaction-record' @{ jp = $jp; message = $($_.Exception.Message) })
         }
     }
     return @($problems)
@@ -1161,32 +1328,30 @@ function Resume-PendingTransaction([string]$gameRoot) {
         # 缺少 journal 不能證明備份已無用途；保留未知交易資料，不為清理殘留而冒誤刪風險。
         $orphan = Get-FullTargetPath $gameRoot $BACKUP_REL
         if (Test-Path -LiteralPath $orphan) {
-            Write-Warn2 (L "發現沒有 journal 的備份，已保留供人工確認：$orphan" "Found a backup without a journal; kept for manual review: $orphan")
+            Write-Warn2 (T 'win.pending-transaction.found-backup-without-journal-kept' @{ orphan = $orphan })
         }
         return
     }
     try { $journal = Read-JsonFile $jp } catch {
-        Fail $EXIT_ROLLBACKFAILED (L "偵測到未完成的交易紀錄但無法解析（$jp）。請手動檢查 $gameRoot\$STATE_DIRNAME 後再試。" "Found an unfinished transaction record that cannot be read ($jp). Check $gameRoot\$STATE_DIRNAME manually, then try again.")
+        Fail $EXIT_ROLLBACKFAILED (T 'win.pending-transaction.found-unfinished-transaction-record-that' @{ jp = $jp; gameroot = $gameRoot; statedirname = $STATE_DIRNAME })
     }
     Assert-JournalSafe $gameRoot $journal
     if ([bool](Get-Prop $journal 'committed' $false)) {
         $problems = Clear-TransactionArtifacts $gameRoot $journal
         if ($problems.Count -gt 0) {
             Write-Bad ($problems -join [Environment]::NewLine)
-            Fail $EXIT_ROLLBACKFAILED (L "上一次的交易已完成，但清不掉它的暫存檔，請依上述訊息手動處理後再試。" "The previous operation finished, but its temporary files could not be removed. Fix the problem above, then try again.")
+            Fail $EXIT_ROLLBACKFAILED (T 'win.pending-transaction.previous-operation-finished-but-its')
         }
-        Write-Info (L '已清除上一次已完成交易的暫存備份。' 'Removed the temporary backup of the previous finished operation.')
+        Write-Info (T 'win.pending-transaction.removed-temporary-backup-of-previous')
         return
     }
-    Write-Warn2 (L '偵測到上一次未完成的安裝／卸載（可能被中斷或當機），正在復原...' 'The previous install/uninstall did not finish (it may have been interrupted or crashed). Restoring...')
+    Write-Warn2 (T 'win.pending-transaction.previous-install-uninstall-did-not')
     $problems = Restore-Transaction $gameRoot $journal
     if ($problems.Count -gt 0) {
-        Write-Bad ((L '復原失敗：' 'Restore failed:') + [Environment]::NewLine + ($problems -join [Environment]::NewLine))
-        Fail $EXIT_ROLLBACKFAILED (L ("無法完成上一次交易的復原或清理。尚需的紀錄與備份保留在" +
-            " $gameRoot\$STATE_DIRNAME；依上述訊息排除問題後再執行。") ("Could not finish restoring or cleaning up the previous operation. The records and backups are kept in" +
-            " $gameRoot\$STATE_DIRNAME. Fix the problems above, then run this again."))
+        Write-Bad ((T 'win.pending-transaction.restore-failed') + [Environment]::NewLine + ($problems -join [Environment]::NewLine))
+        Fail $EXIT_ROLLBACKFAILED (T 'win.pending-transaction.could-not-finish-restoring-or' @{ gameroot = $gameRoot; statedirname = $STATE_DIRNAME })
     }
-    Write-Good (L '已復原到上一次動作前的狀態。' 'Restored to the state before the previous operation.')
+    Write-Good (T 'win.pending-transaction.restored-to-state-before-previous')
 }
 
 # 互動流程得先把已安裝模組列出來給使用者選，所以在列清單之前就得先復原，
@@ -1261,7 +1426,7 @@ function Invoke-PatchTransaction {
         foreach ($rel in $touched) {
             $full = Get-FullTargetPath $GameRoot $rel
             Assert-NoReparsePoint $GameRoot $rel
-            if (Test-Path -LiteralPath $full -PathType Container) { throw (L "目標變成目錄：$rel" "Target is now a folder: $rel") }
+            if (Test-Path -LiteralPath $full -PathType Container) { throw (T 'win.patch-transaction.target-is-now-folder' @{ rel = $rel }) }
             if (Test-Path -LiteralPath $full -PathType Leaf) {
                 $bak = Join-Path $backupRoot ($rel -replace '/', '\')
                 $bakDir = Split-Path -Parent $bak
@@ -1275,7 +1440,7 @@ function Invoke-PatchTransaction {
         }
     } catch {
         Remove-Item -LiteralPath $backupRoot -Recurse -Force -ErrorAction SilentlyContinue
-        Fail $EXIT_INTERNAL (L "建立備份失敗，沒有變更任何檔案：$($_.Exception.Message)" "Could not create a backup; no files were changed: $($_.Exception.Message)")
+        Fail $EXIT_INTERNAL (T 'win.patch-transaction.could-not-create-backup-no' @{ message = $($_.Exception.Message) })
     }
 
     $journal = [ordered]@{
@@ -1315,16 +1480,14 @@ function Invoke-PatchTransaction {
         Write-JsonFile $journalPath $journal
     } catch {
         $why = $_.Exception.Message
-        Write-Bad (L "變更失敗，正在回復到動作前的狀態：$why" "Changes failed; restoring the previous state: $why")
+        Write-Bad (T 'win.patch-transaction.changes-failed-restoring-previous-state' @{ why = $why })
         $problems = Restore-Transaction $GameRoot $journal
         if ($problems.Count -gt 0) {
             Write-Bad ($problems -join [Environment]::NewLine)
-            Fail $EXIT_ROLLBACKFAILED (L ("變更失敗，且復原或清理尚未完成。所需紀錄與備份保留在" +
-                " $GameRoot\$STATE_DIRNAME；依上述訊息排除問題後再執行。原因：$why") ("Changes failed, and restoring or cleanup did not finish. The records and backups are kept in" +
-                " $GameRoot\$STATE_DIRNAME. Fix the problems above, then run this again. Reason: $why"))
+            Fail $EXIT_ROLLBACKFAILED (T 'win.patch-transaction.changes-failed-and-restoring-or' @{ gameroot = $GameRoot; statedirname = $STATE_DIRNAME; why = $why })
         }
-        Write-Good (L '已回復到動作前的狀態，沒有留下半套安裝。' 'Restored the previous state; nothing was left half-installed.')
-        Fail $EXIT_ROLLEDBACK (L "安裝／卸載失敗（已完整回復）：$why" "Install/uninstall failed (fully restored): $why")
+        Write-Good (T 'win.patch-transaction.restored-previous-state-nothing-was')
+        Fail $EXIT_ROLLEDBACK (T 'win.patch-transaction.install-uninstall-failed-fully-restored' @{ why = $why })
     }
 
     foreach ($c in (Clear-TransactionArtifacts $GameRoot $journal)) { Write-Warn2 $c }
@@ -1343,7 +1506,7 @@ function Resolve-InstallModules($manifest, [string[]]$installed, [string[]]$requ
     $all = ConvertTo-Array (Get-Prop $manifest 'modules')
     foreach ($r in $requested) {
         if (-not (Get-Module $manifest $r)) {
-            Fail $EXIT_USAGE ((L "未知的模組 id：$r（可用：" "Unknown module id: $r (available: ") + (($all | ForEach-Object { Get-Prop $_ 'id' }) -join ', ') + (L '）' ')'))
+            Fail $EXIT_USAGE ((T 'win.install-modules.unknown-module-id-available' @{ r = $r }) + (($all | ForEach-Object { Get-Prop $_ 'id' }) -join ', ') + (T 'win.install-modules.msg'))
         }
     }
     $requested = @($requested | ForEach-Object { Get-Prop (Get-Module $manifest $_) 'id' } | Select-Object -Unique)
@@ -1366,7 +1529,7 @@ function Resolve-InstallModules($manifest, [string[]]$installed, [string[]]$requ
         $inGroup = @($groups[$g])
         $req = @($requested | Where-Object { $inGroup -contains $_ })
         if ($req.Count -gt 1) {
-            Fail $EXIT_USAGE (L "互斥組「$g」一次只能選一個變體，但收到：$($req -join ', ')" "Only one variant of group '$g' can be chosen at a time, but got: $($req -join ', ')")
+            Fail $EXIT_USAGE (T 'win.install-modules.only-one-variant-of-group' @{ g = $g; req = $($req -join ', ') })
         }
         if ($req.Count -eq 1) {
             foreach ($other in $inGroup) {
@@ -1419,7 +1582,7 @@ function Get-InstallPlan($manifest, [string]$packageDir, [string]$gameRoot, [str
         Assert-NoReparsePoint $gameRoot $rel
         $full = Get-FullTargetPath $gameRoot $rel
         if (Test-Path -LiteralPath $full -PathType Container) {
-            $conflicts += @{ Path = $rel; Text = (L "$rel 位置上是一個資料夾，無法安裝。" "$rel is a folder, so it cannot be installed.") }
+            $conflicts += @{ Path = $rel; Text = (T 'win.install-plan.is-folder-so-it-cannot' @{ rel = $rel }) }
             continue
         }
         $cur = $null
@@ -1456,7 +1619,7 @@ function Get-InstallPlan($manifest, [string]$packageDir, [string]$gameRoot, [str
         foreach ($p in $legacy.KnownPaths.Keys) {
             if ($legacy.AdoptedPaths.ContainsKey($p) -or $loose.ContainsKey($p)) { continue }
             if (Test-Path -LiteralPath (Get-FullTargetPath $gameRoot $p) -PathType Leaf) {
-                $conflicts += @{ Path = $p; Text = (L "$p 是舊版 patch 的檔案但整組指紋對不上（版本不明），不敢動它。" "$p belongs to an old patch version, but the full set does not match any known version; it will not be touched.") }
+                $conflicts += @{ Path = $p; Text = (T 'win.install-plan.belongs-to-old-patch-version' @{ p = $p }) }
             }
         }
     }
@@ -1471,9 +1634,9 @@ function Get-InstallPlan($manifest, [string]$packageDir, [string]$gameRoot, [str
         $cls = $p -replace '\.class$', ''
         $outer = $cls.Split('$')[0]
         if ($patched.ContainsKey($outer)) {
-            $conflicts += @{ Path = $p; Text = (L "$p 不是本安裝器裝的檔案，它蓋掉本包要修補的 class（$outer）：遊戲會先載入資料夾裡這一份，修補就換不到。" "$p was not installed by this installer and shadows a class this package patches ($outer): the game loads the copy in the folder first, so the patch cannot be applied.") }
+            $conflicts += @{ Path = $p; Text = (T 'win.install-plan.was-not-installed-by-this' @{ p = $p; outer = $outer }) }
         } elseif ($cls.StartsWith('zombie/mdc/', [System.StringComparison]::OrdinalIgnoreCase)) {
-            $conflicts += @{ Path = $p; Text = (L "$p 是舊版 Minidoracat 修補留下的檔案，但不在安裝紀錄裡：留著會蓋掉本包同名的 class，本包看到它就整包不啟用。請用當初那個版本附的 uninstall.bat 移除，或確認後手動刪除遊戲資料夾裡的 zombie\mdc 資料夾，再執行本安裝器。" "$p is a leftover of an older Minidoracat patch that is not in the install record: it would shadow this package's own classes, and this package turns itself off when it finds it. Remove it with the uninstall.bat that came with that version, or check and delete the zombie\mdc folder in the game folder by hand, then run this installer again.") }
+            $conflicts += @{ Path = $p; Text = (T 'win.install-plan.is-leftover-of-older-minidoracat' @{ p = $p }) }
         } else {
             $slash = $cls.LastIndexOf('/')
             if ($slash -gt 0 -and $jarPackages.ContainsKey($cls.Substring(0, $slash))) { $warnings += $p }
@@ -1481,7 +1644,7 @@ function Get-InstallPlan($manifest, [string]$packageDir, [string]$gameRoot, [str
     }
     foreach ($p in @(Get-PzoptOverlaps $gameRoot $patched)) {
         $outer = ($p.Substring('pzopt/overrides/'.Length) -replace '\.class$', '').Split('$')[0]
-        $conflicts += @{ Path = $p; Text = (L "${p}：PZ_Optimization 也換本包要修補的 class（$outer），而且它先換，本包換不上。" "${p}: PZ_Optimization also replaces a class this package patches ($outer), and it does so first, so the patch cannot be applied.") }
+        $conflicts += @{ Path = $p; Text = (T 'win.install-plan.pz-optimization-also-replaces-class' @{ p = ${p}; outer = $outer }) }
     }
 
     return @{
@@ -1496,16 +1659,16 @@ function Get-InstallPlan($manifest, [string]$packageDir, [string]$gameRoot, [str
 
 function Write-ForeignLooseWarning([string[]]$paths) {
     if (@($paths).Count -eq 0) { return }
-    Write-Warn2 ((L "遊戲資料夾裡有 $(@($paths).Count) 個不是本安裝器裝的 class 檔（例如 $(@($paths)[0])）。42.22 起遊戲 jar 有簽章，這類檔案會讓遊戲在載入它們時丟 SecurityException（不管有沒有裝本包）；請用它所屬 MOD 自己的卸載器移除。" "The game folder has $(@($paths).Count) class file(s) this installer did not install (for example $(@($paths)[0])). Since 42.22 the game jar is signed, and such files make the game throw a SecurityException when it loads them (with or without this package); remove them with the uninstaller of the mod they came from."))
+    Write-Warn2 ((T 'win.foreign-loose-warning.game-folder-has-class-file' @{ count = $(@($paths).Count); v = $(@($paths)[0]) }))
 }
 
 function Write-OtherAgentsNote([string[]]$agents) {
     if (@($agents).Count -eq 0) { return }
-    Write-Info ((L '  啟動設定裡另有其他 Java agent（本包不動它們）：' '  The launch settings also load other Java agents (this package leaves them alone): ') + (@($agents) -join ' '))
+    Write-Info ((T 'win.other-agents-note.launch-settings-also-load-other') + (@($agents) -join ' '))
     if (@($agents | Where-Object { $_ -match 'pzopt-agent\.jar' }).Count -gt 0) {
-        Write-Info (L '  PZ_Optimization：相容版可以和它一起用，誰排前面都可以；完整版（標準版、省記憶體版）和它換同一批 class，不能一起用。' '  PZ_Optimization: the compatible version works with it, in either order; the full versions (standard, low memory) replace the same classes as it does and cannot be used with it.')
+        Write-Info (T 'win.other-agents-note.pz-optimization-compatible-version-works')
     }
-    Write-Info (L '  本包不支援和別的 agent 修改同一個 class：console 印 [mdc-agent] NOT APPLIED（遊戲內狀態顯示 CHECK FAILED）＝那個 class 已被別人改過、本包沒換；印 [mdc-agent] DISARMED＝本包啟動時要修補的 class 已經被載入，整包照原版跑；別的 agent 在本包之後才改的，本包偵測不到。' '  Changing the same class as another agent is not supported: [mdc-agent] NOT APPLIED in the console (CHECK FAILED in the in-game status) means another agent changed that class first and this package skipped it; [mdc-agent] DISARMED means a class to patch was already loaded when this package started, so the whole package stays off; changes another agent makes after this package cannot be detected.')
+    Write-Info (T 'win.other-agents-note.changing-same-class-as-another')
 }
 
 function New-StateModuleEntries($manifest, [string[]]$targetIds) {
@@ -1590,14 +1753,14 @@ function Get-QuickTargets($manifest, [string]$packageDir, [string]$gameRoot, [st
     if (-not $variant) { $variant = if ((Get-RamGb) -ge 32) { 'client-fixes-standard' } else { 'client-fixes-lowmem' } }
     if (@(Get-CompatAdvice $manifest $packageDir $gameRoot @($variant)).Count -gt 0) {
         $variant = 'client-fixes-compat'
-        Write-Info (L '遊戲資料夾裡已有其他 MOD 替換的遊戲 class，改裝相容版（只含車輛、地圖標記與搬屍體的修補）。' 'Another mod already replaces game classes; installing the compatible version (vehicle, map marker and corpse-carrying fixes only).')
+        Write-Info (T 'win.quick-targets.another-mod-already-replaces-game')
     }
     return @($variant)
 }
 
 # 叫玩家「全部移除」時的說法：用 zip 裝的有 Uninstall-Patches.bat，用一行指令裝的再貼一次那行指令就會開選單
 function Get-RemoveAllHint {
-    L '請用安裝器的「全部移除」（執行 Uninstall-Patches.bat 輸入 A；用一行指令安裝的，再貼一次那行指令選 [3]）' 'use the installer''s "Remove everything" (run Uninstall-Patches.bat and type A; if you installed with the one-line command, paste it again and choose [3])'
+    T 'win.remove-all-hint.use-installer-remove-everything-run'
 }
 
 # Windows 11 的智慧型應用程式控制（Smart App Control）：0＝關、1＝強制、2＝評估。強制模式會擋下未簽章的 mdc-agent-loader.dll，
@@ -1612,14 +1775,16 @@ function Get-SmartAppControlState {
     } catch { return 0 }
 }
 function Get-AppControlBlockedText {
-    return (L "這台電腦的 Windows「智慧型應用程式控制」在強制模式，會擋下本包的載入器 $LOADER_REL（沒有程式碼簽章），裝了之後遊戲會開不起來。" "Windows Smart App Control is enforcing on this PC. It blocks this package's loader $LOADER_REL (it is not code-signed), so the game would not start after installing.")
+    return (T 'win.app-control-blocked-text.windows-smart-app-control-is' @{ loaderrel = $LOADER_REL })
 }
 
+# $Chosen＝計畫卡已經確認過的選擇（@{ MemoryMb }）：不再問、不再印計畫，改印進度與完成說明
+# （不能叫 $Plan：PowerShell 變數不分大小寫，下面的 $plan 會蓋掉它）
 function Invoke-Install {
-    param($Manifest, [string]$PackageDir, [string]$GameRoot, [string[]]$Requested, [bool]$RequestAll, [bool]$Interactive, [bool]$Quick)
+    param($Manifest, [string]$PackageDir, [string]$GameRoot, [string[]]$Requested, [bool]$RequestAll, [bool]$Interactive, [bool]$Quick, [hashtable]$Chosen)
 
     if (-not $RequestAll -and -not $Quick -and @($Requested).Count -eq 0) {
-        Fail $EXIT_USAGE (L '沒有指定要安裝的模組。請用 -Modules id[,id...] 或 -All。' 'No modules to install were given. Use -Modules id[,id...] or -All.')
+        Fail $EXIT_USAGE (T 'win.install.no-modules-to-install-were')
     }
 
     # 順序本身就是契約：先拿目錄鎖 → 確認遊戲沒在跑 → 復原未完成交易 → 最後才讀 state 規劃。
@@ -1636,22 +1801,22 @@ function Invoke-Install {
 
         $jarPath = Join-Path $GameRoot 'projectzomboid.jar'
         if (-not (Test-Path -LiteralPath $jarPath -PathType Leaf)) {
-            Fail $EXIT_GAMEDIR (L "遊戲目錄裡找不到 projectzomboid.jar：$GameRoot" "projectzomboid.jar was not found in the game folder: $GameRoot")
+            Fail $EXIT_GAMEDIR (T 'win.install.projectzomboid-jar-was-not-found' @{ gameroot = $GameRoot })
         }
         $jarSha = Get-Sha256 $jarPath
         $wantJar = (Get-Prop $Manifest 'jarSha256').ToLowerInvariant()
         if ($jarSha -ne $wantJar) {
-            Fail $EXIT_JAR ((L "遊戲版本不符——本安裝包只適用 $(Get-Prop $Manifest 'gameVersion' '(未標示)')。" "Game version mismatch. This package only works with $(Get-Prop $Manifest 'gameVersion' '(not specified)').") +
-                [Environment]::NewLine + (L "  期望 jar SHA256：$wantJar" "  Expected jar SHA256: $wantJar") +
-                [Environment]::NewLine + (L "  實際 jar SHA256：$jarSha" "  Actual jar SHA256:   $jarSha"))
+            Fail $EXIT_JAR ((T 'win.install.game-version-mismatch-this-package' @{ gameversion = $(Get-Prop $Manifest 'gameVersion' (T 'win.install.not-specified')) }) +
+                [Environment]::NewLine + (T 'win.install.expected-jar-sha256' @{ wantjar = $wantJar }) +
+                [Environment]::NewLine + (T 'win.install.actual-jar-sha256' @{ jarsha = $jarSha }))
         }
 
         $appControl = Get-SmartAppControlState
         if ($appControl -eq 1) {
             Fail $EXIT_APPCONTROL ((Get-AppControlBlockedText) + [Environment]::NewLine +
-                (L "  所以不安裝，沒有變更任何檔案。已經裝過而遊戲開不起來時，$(Get-RemoveAllHint)。" "  Nothing was installed and no file was changed. If the patches are already installed and the game does not start, $(Get-RemoveAllHint)."))
+                (T 'win.install.nothing-was-installed-and-no' @{ removeallhint = $(Get-RemoveAllHint) }))
         } elseif ($appControl -eq 2) {
-            Write-Warn2 (L "這台電腦的 Windows「智慧型應用程式控制」在評估模式。Windows 之後可能自己轉成強制模式，那時會擋下 $LOADER_REL、遊戲開不起來：遇到時$(Get-RemoveAllHint)。" "Windows Smart App Control is in evaluation mode on this PC. Windows may switch it to enforcing later; it would then block $LOADER_REL and the game would not start. If that happens, $(Get-RemoveAllHint).")
+            Write-Warn2 (T 'win.install.windows-smart-app-control-is' @{ loaderrel = $LOADER_REL; removeallhint = $(Get-RemoveAllHint) })
         }
 
         # 復原完才讀，state 與 legacy 都必須是「現在」的磁碟狀態
@@ -1663,12 +1828,12 @@ function Invoke-Install {
         if ($RequestAll) { $Requested = Get-AllInstallTargets $Manifest $installed }
         if ($Quick) { $Requested = Get-QuickTargets $Manifest $PackageDir $GameRoot $installed }
         if (@($Requested).Count -eq 0) {
-            Fail $EXIT_USAGE (L '沒有指定要安裝的模組。請用 -Modules id[,id...] 或 -All。' 'No modules to install were given. Use -Modules id[,id...] or -All.')
+            Fail $EXIT_USAGE (T 'win.install.no-modules-to-install-were')
         }
 
         if ($state -and (Get-Prop $state 'jarSha256')) {
             if ((Get-Prop $state 'jarSha256').ToLowerInvariant() -ne $jarSha) {
-                Write-Warn2 (L '偵測到既有安裝是給不同遊戲版本用的，將整組更新為目前版本。' 'The existing install was made for a different game version; everything will be updated for the current version.')
+                Write-Warn2 (T 'win.install.existing-install-was-made-for')
             }
         }
 
@@ -1679,48 +1844,50 @@ function Invoke-Install {
 
         $plan = Get-InstallPlan $Manifest $PackageDir $GameRoot $targetIds $state $legacy $launcher $jarPackages
 
-        $sep = L '、' ', '
-        Write-Head (L '安裝計畫' 'Install plan')
-        Write-Info (L "  遊戲目錄：$GameRoot" "  Game folder: $GameRoot")
-        Write-Info (L "  安裝包版本：$(Get-Prop $Manifest 'packageVersion' '(未標示)')（遊戲 $(Get-Prop $Manifest 'gameVersion' '?')）" "  Package version: $(Get-Prop $Manifest 'packageVersion' '(not specified)') (game $(Get-Prop $Manifest 'gameVersion' '?'))")
-        Write-Info ((L '  最終模組：' '  Modules after install: ') + (($targetIds | ForEach-Object { Get-ModuleLabel $Manifest $_ }) -join $sep))
-        if ($resolved.Replaced.Count -gt 0) {
-            Write-Info ((L '  取代變體：' '  Replacing: ') + (($resolved.Replaced | ForEach-Object { Get-ModuleLabel $Manifest $_ }) -join $sep))
+        $sep = T 'win.install.msg'
+        if (-not $Chosen) {
+            Write-Head (T 'win.install.install-plan')
+            Write-Info (T 'win.install.game-folder' @{ gameroot = $GameRoot })
+            Write-Info (T 'win.install.package-version-game' @{ packageversion = $(Get-Prop $Manifest 'packageVersion' (T 'win.install.not-specified')); gameversion = $(Get-Prop $Manifest 'gameVersion' '?') })
+            Write-Info ((T 'win.install.modules-after-install') + (($targetIds | ForEach-Object { Get-ModuleLabel $Manifest $_ }) -join $sep))
+            if ($resolved.Replaced.Count -gt 0) {
+                Write-Info ((T 'win.install.replacing') + (($resolved.Replaced | ForEach-Object { Get-ModuleLabel $Manifest $_ }) -join $sep))
+            }
+            if ($legacy.Packages.Count -gt 0) {
+                Write-Info ((T 'win.install.taking-over-old-package') + (($legacy.Packages | ForEach-Object { Get-Prop $_ 'id' }) -join $sep))
+            }
+            if (Test-LegacyState $state) {
+                Write-Info (T 'win.install.removing-loose-class-files-of' @{ packageversion = $(Get-Prop $state 'packageVersion' '0.2.x') })
+            }
+            Write-Info (T 'win.install.patch-files-launch-option' @{ agentrel = $AGENT_REL; loaderrel = $LOADER_REL; agentarg = $(Get-AgentArg $targetIds) })
         }
-        if ($legacy.Packages.Count -gt 0) {
-            Write-Info ((L '  接管舊版包：' '  Taking over old package: ') + (($legacy.Packages | ForEach-Object { Get-Prop $_ 'id' }) -join $sep))
-        }
-        if (Test-LegacyState $state) {
-            Write-Info (L "  移除舊版 $(Get-Prop $state 'packageVersion' '0.2.x') 放在遊戲資料夾的 loose class（42.22 起會讓遊戲丟 SecurityException）" "  Removing the loose class files of old version $(Get-Prop $state 'packageVersion' '0.2.x') from the game folder (since 42.22 they make the game throw a SecurityException)")
-        }
-        Write-Info (L "  修補檔：$AGENT_REL、$LOADER_REL；啟動參數：$(Get-AgentArg $targetIds)" "  Patch files: $AGENT_REL, $LOADER_REL; launch option: $(Get-AgentArg $targetIds)")
-        foreach ($r in $plan.Repairs) { Write-Warn2 (L "自家檔案 $r 內容與紀錄不符，將重新寫入修復。" "Installed file $r does not match the record; it will be rewritten to repair it.") }
+        foreach ($r in $plan.Repairs) { Write-Warn2 (T 'win.install.installed-file-does-not-match' @{ r = $r }) }
         Write-ForeignLooseWarning $plan.Warnings
         Write-OtherAgentsNote $launcher.OtherAgents
         if ($chad) { Write-Warn2 (Get-ChadText $chad) }
 
         if ($plan.Conflicts.Count -gt 0) {
-            Write-Head (L '偵測到衝突，已中止（沒有任何檔案被更動）' 'Conflict found; stopped (no files were changed)')
+            Write-Head (T 'win.install.conflict-found-stopped-no-files')
             foreach ($c in $plan.Conflicts) { Write-Bad $c.Text }
-            $why = L '遊戲資料夾裡有不是本安裝器裝的 class 檔（直接放在遊戲資料夾，或在 PZ_Optimization 的 pzopt/overrides 裡），通常來自另一個替換遊戲 class 的 MOD（例如 PZ_Optimization）。不要只刪除上面列出的檔案：那個 MOD 的其他檔案還需要它們，刪掉後遊戲會在進服時直接關閉。' 'The game folder has class files this installer did not install (directly in the game folder, or in PZ_Optimization''s pzopt/overrides), usually from another mod that replaces game classes (for example PZ_Optimization). Do not delete just the files listed above: that mod''s other files still need them, and the game closes when you join a server. '
+            $why = T 'win.install.game-folder-has-class-files'
             if (Test-CompatFits $Manifest $PackageDir $GameRoot $installed $Requested $state $legacy $jarPackages) {
-                Fail $EXIT_CONFLICT ($why + (L '要和它一起用，請改裝相容版（只含車輛、地圖標記與搬屍體的修補，不換這些 class）：在安裝選單選相容版，或用 -Modules client-fixes-compat。要完整版，請先用那個 MOD 自己的卸載器把它完整移除。若是舊版 Minidoracat patch，請用舊版的 uninstall.bat 移除。' 'To use both, install the compatible version instead (vehicle, map marker and corpse-carrying fixes only; it does not replace these classes): choose it in the install menu, or use -Modules client-fixes-compat. For the full version, first remove that mod completely with its own uninstaller. If they are from an old Minidoracat patch, remove them with that version''s uninstall.bat.'))
+                Fail $EXIT_CONFLICT ($why + (T 'win.install.to-use-both-install-compatible'))
             }
-            Fail $EXIT_CONFLICT ($why + (L '請先用那個 MOD 自己的卸載器把它完整移除後再安裝，或保留它、不裝本包。若是舊版 Minidoracat patch，請用舊版的 uninstall.bat 移除。' 'Remove that mod completely with its own uninstaller, then install again; or keep it and do not install this package. If they are from an old Minidoracat patch, remove them with that version''s uninstall.bat.'))
+            Fail $EXIT_CONFLICT ($why + (T 'win.install.remove-that-mod-completely-with'))
         }
         if ($plan.Tampered.Count -gt 0) {
-            Write-Head (L '自家檔案被變造，已中止（沒有任何檔案被更動）' 'Installed files were modified; stopped (no files were changed)')
-            foreach ($t in $plan.Tampered) { Write-Bad (L "$t 內容與安裝紀錄不符，不敢自動刪除。" "$t does not match the install record, so it will not be deleted automatically.") }
-            Fail $EXIT_TAMPERED (L '請手動確認上述檔案後再重試。' 'Check the files above manually, then try again.')
+            Write-Head (T 'win.install.installed-files-were-modified-stopped')
+            foreach ($t in $plan.Tampered) { Write-Bad (T 'win.install.does-not-match-install-record' @{ t = $t }) }
+            Fail $EXIT_TAMPERED (T 'win.install.check-files-above-manually-then')
         }
 
-        $newMb = Get-MemoryChoice $launcher $Interactive
+        $newMb = Get-MemoryChoice $launcher $Interactive $(if ($Chosen) { [int]$Chosen.MemoryMb } else { -1 })
         if ($newMb) {
             $bytes = New-LauncherBytes $launcher (Get-AgentArg $targetIds) $newMb
             $plan.Writes = @(@($plan.Writes | Where-Object { $_.Path -ne $LAUNCHER_REL }) + @(@{ Path = $LAUNCHER_REL; Bytes = $bytes; Sha = (Get-BytesSha256 $bytes) }))
-            Write-Info (L "  遊戲記憶體上限：$(Get-HeapMb $launcher.Xmx) → $newMb MB" "  Game memory limit: $(Get-HeapMb $launcher.Xmx) -> $newMb MB")
+            if (-not $Chosen) { Write-Info (T 'win.install.game-memory-limit-mb' @{ heapmb = $(Get-HeapMb $launcher.Xmx); newmb = $newMb }) }
         }
-        Write-Info (L "  寫入 $($plan.Writes.Count) 個檔案、移除 $($plan.Deletes.Count) 個檔案" "  Writing $($plan.Writes.Count) file(s), removing $($plan.Deletes.Count) file(s)")
+        if (-not $Chosen) { Write-Info (T 'win.install.writing-file-removing-file' @{ count = $($plan.Writes.Count); count2 = $($plan.Deletes.Count) }) }
 
         # 「不需要變更」必須連 state.json 都已經是最終內容才算數。只比對 class 檔的話，
         # 接管內容剛好相同的舊版包、或紀錄裡的指紋／版本過期，都會被當成完工收工，
@@ -1731,17 +1898,34 @@ function Invoke-Install {
         if (Test-Path -LiteralPath $statePath -PathType Leaf) { $curStateJson = [System.IO.File]::ReadAllText($statePath) }
         if ($plan.Writes.Count -eq 0 -and $plan.Deletes.Count -eq 0 -and
             (ConvertTo-Json -InputObject $newState -Depth 12) -eq $curStateJson) {
-            Write-Good (L '目前狀態已經是目標狀態，不需要任何變更。' 'Already up to date; nothing to change.')
+            Write-Good (T 'win.install.already-up-to-date-nothing')
             return
         }
 
+        if ($Chosen) {
+            Write-Host ''
+            Write-Mark '[OK]' (T 'progress.check') '[1/3] '
+            # 修補檔、啟動設定與安裝紀錄在同一筆交易裡寫入，成功才一起報告
+            Invoke-PatchTransaction -GameRoot $GameRoot -Writes $plan.Writes -Deletes $plan.Deletes -NewState $newState
+            Write-Mark '[OK]' (T 'progress.write') '[2/3] '
+            Write-Mark '[OK]' (T 'progress.record') '[3/3] '
+            Write-Host ''
+            $names = @($targetIds | Where-Object { $_ -ne 'core' } | ForEach-Object {
+                    if ($_ -like 'client-fixes-*') { T 'win.done.fixes' @{ variant = (Get-VariantLabel $_) } } else { Get-VariantLabel $_ } })
+            Write-Mark '[OK]' (T 'done.installed' @{ modules = ($names -join $sep) })
+            if ($newMb) { Write-Mark '[OK]' (T 'done.memory' @{ mb = $newMb }) }
+            Write-Info (T 'done.next-steam')
+            Write-Info ('  ' + (T 'win.done.bat-note'))
+            Write-Indented (T 'done.note-update')
+            return
+        }
         if ($Interactive) {
-            $ans = Read-Host (L '確定要安裝嗎？輸入 Y 按 Enter 開始（輸入 N 取消）' 'Install now? Type Y and press Enter to start (N to cancel)')
-            if ($ans -notmatch '^[Yy]') { Write-Info (L '已取消。' 'Cancelled.'); return }
+            $ans = Read-Answer (T 'win.install.install-now-type-y-and')
+            if ($ans -notmatch '^[Yy]') { Write-Info (T 'win.install.cancelled'); return }
         }
 
         Invoke-PatchTransaction -GameRoot $GameRoot -Writes $plan.Writes -Deletes $plan.Deletes -NewState $newState
-        Write-Good (L "完成：已安裝 $($targetIds.Count) 個模組。直接啟動遊戲即可（從 Steam 或 ProjectZomboid64.exe 啟動；ProjectZomboid64.bat 不讀啟動設定，不會載入修補）。" "Done: $($targetIds.Count) module(s) installed. You can start the game now (from Steam or ProjectZomboid64.exe; ProjectZomboid64.bat does not read the launch settings and does not load the patches).")
+        Write-Good (T 'win.install.done-module-installed-you-can' @{ count = $($targetIds.Count) })
     } finally {
         Exit-GameRootLock $lock
     }
@@ -1770,13 +1954,13 @@ function Assert-NoUnknownLegacy($manifest, [string]$gameRoot) {
         $stray = @(Get-ChildItem -LiteralPath $mdcDir -Filter '*.class' -Force -ErrorAction SilentlyContinue |
             Where-Object { -not $legacy.AdoptedPaths.ContainsKey("zombie/mdc/$($_.Name)") })
         if ($stray.Count -gt 0) {
-            $hits += (L 'zombie/mdc/ 底下還有 .class（自家 namespace，但沒有安裝紀錄）' 'zombie/mdc/ still has .class files (our own namespace, but no install record)')
+            $hits += (T 'win.no-unknown-legacy.zombie-mdc-still-has-class')
         }
     }
     if ($hits.Count -eq 0) { return $legacy }
-    Write-Head (L '偵測到不是這個安裝器裝上去的 Minidoracat 檔案' 'Found Minidoracat files that were not installed by this installer')
+    Write-Head (T 'win.no-unknown-legacy.found-minidoracat-files-that-were')
     foreach ($h in ($hits | Sort-Object -Unique)) { Write-Bad $h }
-    Fail $EXIT_CONFLICT (L '這些檔案沒有 state.json 可對照，也對不上任何已知的舊版包（版本不明或內容被改過），本安裝器不會亂刪。請改用當初那個版本附的 uninstall.bat 移除，或自行確認後手動刪除。' 'These files have no state.json record and do not match any known old package (unknown version or modified content), so this installer will not delete them. Remove them with the uninstall.bat that came with that version, or check and delete them by hand.')
+    Fail $EXIT_CONFLICT (T 'win.no-unknown-legacy.these-files-have-no-state')
 }
 
 function Invoke-Uninstall {
@@ -1823,63 +2007,63 @@ function Invoke-Uninstall {
                 }
             }
             if ($orphanTampered.Count -gt 0) {
-                Write-Head (L '自家檔案被變造，已中止（沒有任何檔案被更動）' 'Installed files were modified; stopped (no files were changed)')
+                Write-Head (T 'win.install.installed-files-were-modified-stopped')
                 foreach ($t in $orphanTampered) {
-                    Write-Bad (L "$t 的內容和安裝紀錄、這個安裝包都不同，不會自動刪除。請手動確認並刪除，之後再執行一次「全部移除」拿掉 ProjectZomboid64.json 的啟動參數。" "$t matches neither the install record nor this package, so it will not be deleted automatically. Check it and delete it by hand, then run \"Remove everything\" again to take the launch option out of ProjectZomboid64.json.")
+                    Write-Bad (T 'win.uninstall.matches-neither-install-record-nor' @{ t = $t })
                 }
-                Fail $EXIT_TAMPERED (L '請手動確認上述檔案後再重試。' 'Check the files above manually, then try again.')
+                Fail $EXIT_TAMPERED (T 'win.install.check-files-above-manually-then')
             }
             $stateDirPath = Join-Path $GameRoot $STATE_DIRNAME
             $hasStateDir = Test-Path -LiteralPath $stateDirPath -PathType Container
             if ($legacy.Packages.Count -eq 0) {
                 if ($orphanWrites.Count -eq 0 -and $orphanDeletes.Count -eq 0 -and $null -eq $state -and -not $hasStateDir) {
-                    Write-Info (L '目前沒有偵測到本安裝器管理的模組，沒有東西需要卸載。' 'No modules managed by this installer were found; nothing to remove.')
+                    Write-Info (T 'win.uninstall.no-modules-managed-by-this')
                     return
                 }
                 # 沒有模組可挑，只能整條拿掉：比照舊版包，非互動要明示 -All（先檢查再印計畫）
                 if (-not $RemoveAll -and -not $Interactive) {
-                    Fail $EXIT_USAGE (L '沒有安裝紀錄，但還留著本包的啟動參數或檔案；只能整個拿掉：請用 -All。' 'There is no install record, but this package''s launch option or files are still present. It can only be removed as a whole. Use -All.')
+                    Fail $EXIT_USAGE (T 'win.uninstall.there-is-no-install-record')
                 }
-                Write-Head (L '卸載計畫' 'Removal plan')
-                Write-Info (L "  遊戲目錄：$GameRoot" "  Game folder: $GameRoot")
+                Write-Head (T 'win.uninstall.removal-plan')
+                Write-Info (T 'win.install.game-folder' @{ gameroot = $GameRoot })
                 if ($orphanWrites.Count -gt 0) {
-                    Write-Info (L '  沒有安裝紀錄，但 ProjectZomboid64.json 還留著本包的啟動參數：拿掉它' '  There is no install record, but ProjectZomboid64.json still has this package''s launch option: removing it')
+                    Write-Info (T 'win.uninstall.there-is-no-install-record-2')
                 }
                 if ($orphanDeletes.Count -gt 0 -or $hasStateDir) {
-                    Write-Info (L "  清除 $STATE_DIRNAME 裡本包的殘留檔案（$($orphanDeletes.Count) 個）" "  Removing remaining package files in $STATE_DIRNAME ($($orphanDeletes.Count) file(s))")
+                    Write-Info (T 'win.uninstall.removing-remaining-package-files-in' @{ statedirname = $STATE_DIRNAME; count = $($orphanDeletes.Count) })
                 }
                 if ($Interactive) {
-                    $ans = Read-Host (L '確定要移除嗎？輸入 Y 按 Enter 開始（輸入 N 取消）' 'Remove now? Type Y and press Enter to start (N to cancel)')
-                    if ($ans -notmatch '^[Yy]') { Write-Info (L '已取消。' 'Cancelled.'); return }
+                    $ans = Read-Answer (T 'win.uninstall.remove-now-type-y-and')
+                    if ($ans -notmatch '^[Yy]') { Write-Info (T 'win.install.cancelled'); return }
                 }
                 Invoke-PatchTransaction -GameRoot $GameRoot -Writes $orphanWrites -Deletes $orphanDeletes -NewState $null
                 if (Test-Path -LiteralPath $stateDirPath -PathType Container) {
-                    Write-Warn2 (L "$STATE_DIRNAME 裡還有不是本包的檔案，資料夾保留：$stateDirPath" "$STATE_DIRNAME still has files that are not from this package; the folder is kept: $stateDirPath")
+                    Write-Warn2 (T 'win.uninstall.still-has-files-that-are' @{ statedirname = $STATE_DIRNAME; statedirpath = $stateDirPath })
                 }
-                Write-Good (L '完成：已全部移除，遊戲回到原版狀態。' 'Done: everything was removed; the game is back to vanilla.')
+                Write-Good (T 'win.uninstall.done-everything-was-removed-game')
                 Write-MemoryKeptNote $launcher
                 return
             }
             # loose class 刪了就生效；啟動設定只在還留著本包那一條時一起拿掉
             # 舊版包沒有模組可挑，只能整組移除
             if (-not $RemoveAll -and -not $Interactive) {
-                Fail $EXIT_USAGE (L '偵測到舊版包，只能整組移除：請用 -All。' 'An old package was found; it can only be removed as a whole. Use -All.')
+                Fail $EXIT_USAGE (T 'win.uninstall.old-package-was-found-it')
             }
             $deletes = @(@($legacy.AdoptedPaths.Keys) + @($orphanDeletes) | Sort-Object -Unique)
             foreach ($p in $deletes) { Assert-NoReparsePoint $GameRoot $p }
-            Write-Head (L '卸載計畫' 'Removal plan')
-            Write-Info (L "  遊戲目錄：$GameRoot" "  Game folder: $GameRoot")
-            Write-Info ((L '  移除舊版包：' '  Removing old package: ') + (($legacy.Packages | ForEach-Object { Get-Prop $_ 'id' }) -join (L '、' ', ')))
-            Write-Info (L "  刪除 $($deletes.Count) 個檔案" "  Deleting $($deletes.Count) file(s)")
+            Write-Head (T 'win.uninstall.removal-plan')
+            Write-Info (T 'win.install.game-folder' @{ gameroot = $GameRoot })
+            Write-Info ((T 'win.uninstall.removing-old-package') + (($legacy.Packages | ForEach-Object { Get-Prop $_ 'id' }) -join (T 'win.install.msg')))
+            Write-Info (T 'win.uninstall.deleting-file' @{ count = $($deletes.Count) })
             if ($Interactive) {
-                $ans = Read-Host (L '確定要移除嗎？輸入 Y 按 Enter 開始（輸入 N 取消）' 'Remove now? Type Y and press Enter to start (N to cancel)')
-                if ($ans -notmatch '^[Yy]') { Write-Info (L '已取消。' 'Cancelled.'); return }
+                $ans = Read-Answer (T 'win.uninstall.remove-now-type-y-and')
+                if ($ans -notmatch '^[Yy]') { Write-Info (T 'win.install.cancelled'); return }
             }
             Invoke-PatchTransaction -GameRoot $GameRoot -Writes $orphanWrites -Deletes $deletes -NewState $null
             if (Test-Path -LiteralPath $stateDirPath -PathType Container) {
-                Write-Warn2 (L "$STATE_DIRNAME 裡還有不是本包的檔案，資料夾保留：$stateDirPath" "$STATE_DIRNAME still has files that are not from this package; the folder is kept: $stateDirPath")
+                Write-Warn2 (T 'win.uninstall.still-has-files-that-are' @{ statedirname = $STATE_DIRNAME; statedirpath = $stateDirPath })
             }
-            Write-Good (L '完成：已移除舊版包，遊戲回到原版狀態。' 'Done: the old package was removed; the game is back to vanilla.')
+            Write-Good (T 'win.uninstall.done-old-package-was-removed')
             Write-MemoryKeptNote $launcher
             return
         }
@@ -1889,21 +2073,21 @@ function Invoke-Uninstall {
         if ($legacyState -and -not $RemoveAll) {
             # 0.2.x 的 loose class 在 42.22 留下任何一部分都會讓遊戲壞掉，只能整組移除
             if (-not $Interactive) {
-                Fail $EXIT_USAGE (L '偵測到舊版（0.2.x）loose class 安裝，只能整組移除：請用 -All。' 'An old (0.2.x) loose-class install was found; it can only be removed as a whole. Use -All.')
+                Fail $EXIT_USAGE (T 'win.uninstall.old-0-2-x-loose')
             }
-            Write-Warn2 (L '偵測到舊版（0.2.x）loose class 安裝，只能整組移除。' 'An old (0.2.x) loose-class install was found; it can only be removed as a whole.')
+            Write-Warn2 (T 'win.uninstall.old-0-2-x-loose-2')
             $RemoveAll = $true
         }
         if ($RemoveAll) {
             $Requested = @($installed)
         } elseif (@($Requested).Count -eq 0) {
-            Fail $EXIT_USAGE (L '沒有指定要卸載的模組。請用 -Modules id[,id...] 或 -All。' 'No modules to remove were given. Use -Modules id[,id...] or -All.')
+            Fail $EXIT_USAGE (T 'win.uninstall.no-modules-to-remove-were')
         } else {
             $unknown = @($Requested | Where-Object { $installed -notcontains $_ })
             if ($unknown.Count -eq @($Requested).Count) {
-                Fail $EXIT_USAGE (L "指定的模組都沒有安裝：$($unknown -join ', ')（已安裝：$($installed -join ', ')）" "None of the given modules are installed: $($unknown -join ', ') (installed: $($installed -join ', '))")
+                Fail $EXIT_USAGE (T 'win.uninstall.none-of-given-modules-are' @{ unknown = $($unknown -join ', '); installed = $($installed -join ', ') })
             }
-            foreach ($u in $unknown) { Write-Warn2 (L "模組 $u 未安裝，略過。" "Module $u is not installed; skipped.") }
+            foreach ($u in $unknown) { Write-Warn2 (T 'win.uninstall.module-is-not-installed-skipped' @{ u = $u }) }
         }
 
         $keep = New-Object System.Collections.Generic.List[string]
@@ -1933,7 +2117,7 @@ function Invoke-Uninstall {
             }
         }
         foreach ($r in ($retained | Sort-Object -Unique)) {
-            Write-Warn2 (L "模組 $r 仍被其它保留的模組需要，因此保留不移除。" "Module $r is still needed by other modules being kept, so it stays installed.")
+            Write-Warn2 (T 'win.uninstall.module-is-still-needed-by' @{ r = $r })
         }
 
         $writes = @()
@@ -1969,23 +2153,38 @@ function Invoke-Uninstall {
             }
         }
 
-        $sep = L '、' ', '
-        Write-Head (L '卸載計畫' 'Removal plan')
-        Write-Info (L "  遊戲目錄：$GameRoot" "  Game folder: $GameRoot")
+        $sep = T 'win.install.msg'
         $removing = @($installed | Where-Object { -not $keep.Contains($_) })
-        Write-Info ((L '  移除模組：' '  Removing modules: ') + (($removing | ForEach-Object { "$($_)" }) -join $sep))
-        if ($keep.Count -gt 0) { Write-Info ((L '  保留模組：' '  Keeping modules: ') + ($keep -join $sep)) }
-        Write-Info (L "  刪除 $($deletes.Count) 個檔案$(if ($writes.Count -gt 0) { '，改寫 ProjectZomboid64.json 的本包啟動參數' })" "  Deleting $($deletes.Count) file(s)$(if ($writes.Count -gt 0) { ', updating this package''s launch option in ProjectZomboid64.json' })")
-
-        if ($tampered.Count -gt 0) {
-            Write-Head (L '自家檔案被變造，已中止（沒有任何檔案被更動）' 'Installed files were modified; stopped (no files were changed)')
-            foreach ($t in $tampered) { Write-Bad (L "$t 內容與安裝紀錄不符，不刪除。" "$t does not match the install record; not deleted.") }
-            Fail $EXIT_TAMPERED (L '請確認上述檔案是否為你自行替換的版本；確認可刪除後再手動移除，或重新安裝一次讓紀錄同步。' 'Check whether the files above are versions you replaced yourself. Delete them by hand once you are sure, or install again to bring the record back in sync.')
+        # 互動的全部移除改用「會移除／不會動」清單（契約的 removeall 畫面）；其餘照舊列計畫
+        $card = $RemoveAll -and $Interactive
+        if (-not $card) {
+            Write-Head (T 'win.uninstall.removal-plan')
+            Write-Info (T 'win.install.game-folder' @{ gameroot = $GameRoot })
+            Write-Info ((T 'win.uninstall.removing-modules') + (($removing | ForEach-Object { "$($_)" }) -join $sep))
+            if ($keep.Count -gt 0) { Write-Info ((T 'win.uninstall.keeping-modules') + ($keep -join $sep)) }
+            Write-Info (T 'win.uninstall.deleting-file-2' @{ count = $($deletes.Count); v = $(if ($writes.Count -gt 0) { T 'win.uninstall.updating-this-package-launch-option' }) })
         }
 
-        if ($Interactive) {
-            $ans = Read-Host (L '確定要移除嗎？輸入 Y 按 Enter 開始（輸入 N 取消）' 'Remove now? Type Y and press Enter to start (N to cancel)')
-            if ($ans -notmatch '^[Yy]') { Write-Info (L '已取消。' 'Cancelled.'); return }
+        if ($tampered.Count -gt 0) {
+            Write-Head (T 'win.install.installed-files-were-modified-stopped')
+            foreach ($t in $tampered) { Write-Bad (T 'win.uninstall.does-not-match-install-record' @{ t = $t }) }
+            Fail $EXIT_TAMPERED (T 'win.uninstall.check-whether-files-above-are')
+        }
+
+        if ($card) {
+            Write-Head (T 'removeall.title')
+            Write-Info (T 'removeall.will')
+            Write-Info ('  ' + (T 'removeall.will-folder'))
+            if ($writes.Count -gt 0) { Write-Info ('  ' + (T 'removeall.will-option' @{ launcher = $LAUNCHER_REL })) }
+            Write-Info (T 'removeall.keep')
+            Write-Info ('  ' + (T 'removeall.keep-game'))
+            if ($launcher.Xmx) { Write-Info ('  ' + (T 'removeall.keep-memory' @{ mb = (Get-HeapMb $launcher.Xmx) })) }
+            Write-Info ((T 'removeall.key-y') + '    ' + (T 'removeall.key-n'))
+            $ans = Read-Answer (T 'removeall.prompt')
+            if ($ans -notmatch '^[Yy]') { Write-Info (T 'win.install.cancelled'); return }
+        } elseif ($Interactive) {
+            $ans = Read-Answer (T 'win.uninstall.remove-now-type-y-and')
+            if ($ans -notmatch '^[Yy]') { Write-Info (T 'win.install.cancelled'); return }
         }
 
         $newState = $null
@@ -1998,9 +2197,9 @@ function Invoke-Uninstall {
         }
         Invoke-PatchTransaction -GameRoot $GameRoot -Writes $writes -Deletes $deletes -NewState $newState
         if ($keep.Count -gt 0) {
-            Write-Good (L "完成：已移除 $($removing.Count) 個模組，保留 $($keep.Count) 個。" "Done: removed $($removing.Count) module(s), kept $($keep.Count).")
+            Write-Good (T 'win.uninstall.done-removed-module-kept' @{ count = $($removing.Count); count2 = $($keep.Count) })
         } else {
-            Write-Good (L '完成：已移除所有 Minidoracat 模組，遊戲回到原版狀態。' 'Done: all Minidoracat modules removed; the game is back to vanilla.')
+            Write-Good (T 'win.uninstall.done-all-minidoracat-modules-removed')
             Write-MemoryKeptNote $launcher
         }
     } finally {
@@ -2012,11 +2211,11 @@ function Invoke-Uninstall {
 function Invoke-Status {
     param($Manifest, [string]$GameRoot)
 
-    Write-Head (L 'Minidoracat client patch 狀態' 'Minidoracat client patch status')
-    Write-Info (L "  遊戲目錄：$GameRoot" "  Game folder: $GameRoot")
+    Write-Head (T 'win.status.minidoracat-client-patch-status')
+    Write-Info (T 'win.install.game-folder' @{ gameroot = $GameRoot })
     if (Test-PendingTransaction $GameRoot) {
         # status 是唯讀的：只報告，不復原（復原要動檔案，得先確認遊戲已關閉）
-        Write-Warn2 (L '偵測到未完成的安裝／卸載交易。status 不會修改任何檔案；請關閉遊戲後執行安裝、卸載或調整記憶體，屆時會自動先復原。' 'An unfinished install/uninstall was detected. Status does not change any files; close the game and run install, uninstall or the memory change, which will restore it automatically first.')
+        Write-Warn2 (T 'win.status.unfinished-install-uninstall-was-detected')
     }
     $launcher = Read-Launcher $GameRoot
     if ($launcher.Problem) { Write-Warn2 $launcher.Problem }
@@ -2025,31 +2224,31 @@ function Invoke-Status {
     $jarSha = $null
     if (Test-Path -LiteralPath $jarPath -PathType Leaf) {
         $jarSha = Get-Sha256 $jarPath
-        Write-Info (L "  遊戲 jar SHA256：$jarSha" "  Game jar SHA256: $jarSha")
+        Write-Info (T 'win.status.game-jar-sha256' @{ jarsha = $jarSha })
     } else {
-        Write-Warn2 (L '找不到 projectzomboid.jar。' 'projectzomboid.jar not found.')
+        Write-Warn2 (T 'win.status.projectzomboid-jar-not-found')
     }
     if ($launcher.Editable) {
-        $mem = if ($launcher.Xmx) { "$(Get-HeapMb $launcher.Xmx) MB" } else { L '無法判斷' 'unknown' }
-        Write-Info (L "  遊戲記憶體上限：$mem" "  Game memory limit: $mem")
+        $mem = if ($launcher.Xmx) { "$(Get-HeapMb $launcher.Xmx) MB" } else { T 'win.status.unknown' }
+        Write-Info (T 'win.status.game-memory-limit' @{ mem = $mem })
     }
 
     $state = Read-State $GameRoot
     $ids = @(Get-StateModuleIds $state)
     if (@($launcher.OursElsewhere).Count -gt 0) {
-        Write-Warn2 ((L 'ProjectZomboid64.json 的其他區段也有本包的啟動參數，這個安裝器不會動那裡；請手動刪掉：' 'ProjectZomboid64.json has this package''s launch option in another section, which this installer does not edit; delete it by hand: ') + (@($launcher.OursElsewhere) -join ' '))
+        Write-Warn2 ((T 'win.status.projectzomboid64-json-has-this-package') + (@($launcher.OursElsewhere) -join ' '))
     }
     if ($ids.Count -eq 0) {
-        Write-Info (L '  安裝狀態：未安裝任何模組' '  Install status: no modules installed')
+        Write-Info (T 'win.status.install-status-no-modules-installed')
         if (@($launcher.Ours).Count -gt 0) {
-            Write-Warn2 ((L 'ProjectZomboid64.json 還留著本包的啟動參數，但沒有安裝紀錄：遊戲可能開不起來，請重新安裝或執行「全部移除」。' 'ProjectZomboid64.json still has this package''s launch option, but there is no install record: the game may not start; install again or run "Remove everything". ') + (@($launcher.Ours) -join ' '))
+            Write-Warn2 ((T 'win.status.projectzomboid64-json-still-has-this') + (@($launcher.Ours) -join ' '))
         }
     } elseif (Test-LegacyState $state) {
-        Write-Info (L "  安裝包版本：$(Get-Prop $state 'packageVersion' '(未標示)')（舊版 loose class 安裝）" "  Package version: $(Get-Prop $state 'packageVersion' '(not specified)') (old loose-class install)")
-        foreach ($m in (ConvertTo-Array (Get-Prop $state 'modules'))) { Write-Info "    [$(L '舊版' 'Old')] $(Get-ModuleName $m (Get-Prop $m 'id') $Manifest) ($(Get-Prop $m 'id')) $(Get-Prop $m 'version' '')" }
-        Write-Warn2 (L '這是 0.2.x 的舊版安裝（class 檔直接放在遊戲資料夾）。42.22 起遊戲 jar 有簽章，這些檔案會讓遊戲丟 SecurityException 而無法遊玩：請用新版安裝包重新安裝（會自動移除舊檔），或全部移除。' 'This is an old 0.2.x install (class files placed directly in the game folder). Since 42.22 the game jar is signed and these files make the game throw a SecurityException, so it cannot be played: install again with a new package (the old files are removed automatically), or remove everything.')
+        Write-Info (T 'win.status.package-version-old-loose-class' @{ packageversion = $(Get-Prop $state 'packageVersion' (T 'win.install.not-specified')) })
+        foreach ($m in (ConvertTo-Array (Get-Prop $state 'modules'))) { Write-Info "    [$(T 'win.status.old')] $(Get-ModuleName $m (Get-Prop $m 'id') $Manifest) ($(Get-Prop $m 'id')) $(Get-Prop $m 'version' '')" }
+        Write-Warn2 (T 'win.status.this-is-old-0-2')
     } else {
-        Write-Info (L "  安裝包版本：$(Get-Prop $state 'packageVersion' '(未標示)')" "  Package version: $(Get-Prop $state 'packageVersion' '(not specified)')")
+        Write-Info (T 'win.status.package-version' @{ packageversion = $(Get-Prop $state 'packageVersion' (T 'win.install.not-specified')) })
         $filesOk = $true
         foreach ($key in $PACKAGE_FILES.Keys) {
             $full = Get-FullTargetPath $GameRoot $PACKAGE_FILES[$key]
@@ -2059,25 +2258,25 @@ function Invoke-Status {
         $jarOk = -not $jarSha -or ([string](Get-Prop $state 'jarSha256')).ToLowerInvariant() -eq $jarSha
         $expected = Get-AgentArg $ids
         $argOk = @($launcher.Ours).Count -eq 1 -and @($launcher.Ours)[0] -ceq $expected
-        $mark = if ($filesOk -and $jarOk -and $argOk) { L '正常' 'OK' } elseif (-not $filesOk) { L '異常（修補檔缺少或被改過）' 'PROBLEM (patch file missing or modified)' } else { L '沒有啟用' 'not active' }
+        $mark = if ($filesOk -and $jarOk -and $argOk) { T 'win.status.ok' } elseif (-not $filesOk) { T 'win.status.problem-patch-file-missing-or' } else { T 'win.status.not-active' }
         foreach ($m in (ConvertTo-Array (Get-Prop $state 'modules'))) {
-            Write-Info (L "    [已安裝] $(Get-Prop $m 'name' (Get-Prop $m 'id')) ($(Get-Prop $m 'id')) $(Get-Prop $m 'version' '') — $mark" "    [Installed] $(Get-ModuleName $m (Get-Prop $m 'id') $Manifest) ($(Get-Prop $m 'id')) $(Get-Prop $m 'version' '') - $mark")
+            Write-Info (T 'win.status.installed' @{ name = $(Get-ModuleName $m (Get-Prop $m 'id') $Manifest); id = $(Get-Prop $m 'id'); version = $(Get-Prop $m 'version' ''); mark = $mark })
         }
         if (-not $filesOk) {
-            Write-Warn2 (L "$AGENT_REL 或 $LOADER_REL 缺少或內容與安裝紀錄不符。啟動設定還指著它時遊戲會起不來；請重新安裝，或全部移除。" "$AGENT_REL or $LOADER_REL is missing or does not match the install record. While the launch settings still point to it the game will not start; install again, or remove everything.")
+            Write-Warn2 (T 'win.status.or-is-missing-or-does' @{ agentrel = $AGENT_REL; loaderrel = $LOADER_REL })
         }
         if (-not $jarOk) {
-            Write-Warn2 (L '遊戲已經更新（projectzomboid.jar 與安裝時不同）：修補比對到不同的 jar 就不啟用、照原版跑。遊戲更新後要重新安裝對應新版的修補包。' 'The game has been updated (projectzomboid.jar differs from install time): the patches do not switch on for a different jar, so the game runs unpatched. After a game update, install the package for the new version.')
+            Write-Warn2 (T 'win.status.game-has-been-updated-projectzomboid')
         }
         if (@($launcher.Ours).Count -eq 0 -and $launcher.Editable) {
-            Write-Warn2 (L '已安裝但沒有啟用：ProjectZomboid64.json 裡沒有本包的啟動參數（通常是遊戲更新把它換回原版）。遊戲更新後要重新安裝對應新版的修補包；版本沒變的話，重新安裝一次就會補回去。' 'Installed but not active: ProjectZomboid64.json does not have this package''s launch option (usually because a game update put the original file back). After a game update, install the package for the new version; if the version did not change, installing again puts the option back.')
+            Write-Warn2 (T 'win.status.installed-but-not-active-projectzomboid64')
         } elseif (-not $argOk -and $launcher.Editable) {
-            Write-Warn2 ((L '啟動參數與安裝紀錄不符，請重新安裝一次。目前：' 'The launch option does not match the install record; install again. Now: ') + (@($launcher.Ours) -join ' '))
+            Write-Warn2 ((T 'win.status.launch-option-does-not-match') + (@($launcher.Ours) -join ' '))
         } elseif ($argOk -and $filesOk -and $jarOk) {
-            Write-Info (L "  啟用狀態：已啟用（$expected）" "  Active: yes ($expected)")
+            Write-Info (T 'win.status.active-yes' @{ expected = $expected })
         }
         if (@($launcher.Ours).Count -gt 0 -and (Get-SmartAppControlState) -eq 1) {
-            Write-Warn2 ((Get-AppControlBlockedText) + (L "$(Get-RemoveAllHint)，遊戲才開得起來。" " To make the game start again, $(Get-RemoveAllHint)."))
+            Write-Warn2 ((Get-AppControlBlockedText) + (T 'win.status.to-make-game-start-again' @{ removeallhint = $(Get-RemoveAllHint) }))
         }
     }
     $jarPackages = if ($jarSha) { Get-JarPackages $jarPath } else { @{} }
@@ -2101,45 +2300,45 @@ function Invoke-Status {
                 if (@(Get-PzoptOverlaps $GameRoot (Get-PatchedClassSet $Manifest $swapped)).Count -eq 0) { $compatOk = $true }
             }
             if ($compatOk) {
-                Write-Warn2 (L "PZ_Optimization 也換已安裝的修補要換的 class（例如 $($pzopt[0])）：兩個一起用時本包會整包不啟用或部分換不上。請重新執行安裝器，改裝相容版（只含車輛、地圖標記與搬屍體的修補，可以和它一起用）。" "PZ_Optimization also replaces classes the installed patches replace (for example $($pzopt[0])): with both, this package stays off or is only partly applied. Run the installer again and install the compatible version instead (vehicle, map marker and corpse-carrying fixes only; it works with PZ_Optimization).")
+                Write-Warn2 (T 'win.status.pz-optimization-also-replaces-classes' @{ pzopt = $($pzopt[0]) })
             } else {
-                Write-Warn2 (L "PZ_Optimization 也換已安裝的修補要換的 class（例如 $($pzopt[0])）：兩個一起用時本包會整包不啟用或部分換不上。請先移除 PZ_Optimization，或移除衝突的本包模組。" "PZ_Optimization also replaces classes the installed patches replace (for example $($pzopt[0])): with both, this package stays off or is only partly applied. Remove PZ_Optimization first, or remove the conflicting module(s) from this package.")
+                Write-Warn2 (T 'win.status.pz-optimization-also-replaces-classes-2' @{ pzopt = $($pzopt[0]) })
             }
         }
-        Write-Info (L "  安裝包可提供：$(Get-Prop $Manifest 'packageVersion' '(未標示)')（遊戲 $(Get-Prop $Manifest 'gameVersion' '?')）" "  This package offers: $(Get-Prop $Manifest 'packageVersion' '(not specified)') (game $(Get-Prop $Manifest 'gameVersion' '?'))")
+        Write-Info (T 'win.status.this-package-offers-game' @{ packageversion = $(Get-Prop $Manifest 'packageVersion' (T 'win.install.not-specified')); gameversion = $(Get-Prop $Manifest 'gameVersion' '?') })
         foreach ($m in (ConvertTo-Array (Get-Prop $Manifest 'modules'))) {
             $id = Get-Prop $m 'id'
-            $tag = if ($installed -contains $id) { L '已安裝' 'Installed' } else { L '可安裝' 'Available' }
+            $tag = if ($installed -contains $id) { T 'win.status.installed-2' } else { T 'win.status.available' }
             $grp = Get-Prop $m 'exclusiveGroup'
-            $grpTxt = if ($grp) { L "（互斥組 $grp）" " (group $grp, pick one)" } else { '' }
+            $grpTxt = if ($grp) { T 'win.status.group-pick-one' @{ grp = $grp } } else { '' }
             Write-Info "    [$tag] $(Get-ModuleName $m $id) ($id) $(Get-Prop $m 'version' '')$grpTxt"
         }
         if ($jarSha) {
             if ($jarSha -ne (Get-Prop $Manifest 'jarSha256' '').ToLowerInvariant()) {
-                Write-Warn2 (L '目前遊戲版本與這個安裝包不符，無法安裝（請取得對應版本的安裝包）。' 'The current game version does not match this package, so it cannot be installed (get the package for your game version).')
+                Write-Warn2 (T 'win.status.current-game-version-does-not')
             }
             $legacy = Find-LegacyPackages $Manifest $GameRoot
             foreach ($lp in $legacy.Packages) {
-                Write-Info (L "  偵測到舊版包（可自動接管）：$(Get-Prop $lp 'id') -> $((ConvertTo-Array (Get-Prop $lp 'modules')) -join '、')" "  Old package found (can be taken over automatically): $(Get-Prop $lp 'id') -> $((ConvertTo-Array (Get-Prop $lp 'modules')) -join ', ')")
+                Write-Info (T 'win.status.old-package-found-can-be' @{ id = $(Get-Prop $lp 'id'); v = $((ConvertTo-Array (Get-Prop $lp 'modules')) -join (T 'win.install.msg')) })
             }
         }
     } else {
-        Write-Info (L '  （這次執行沒有找到 manifest.json，只顯示已安裝狀態；安裝請從解壓後的安裝包資料夾執行。）' '  (No manifest.json found this time, so only the installed state is shown. To install, run this from the extracted package folder.)')
+        Write-Info (T 'win.status.no-manifest-json-found-this')
     }
 }
 
 # ---------------------------------------------------------------- 動作：調整遊戲記憶體上限（主選單 [5]）
-# 主選單那行括號裡的字；讀不到或認不得都只說無法判斷（主選單不因此失敗）
-function Get-MemoryLabel([string]$gameRoot, [int]$ramGb) {
+# 主選單 [5] 那一行；讀不到或認不得都只說無法判斷（主選單不因此失敗）
+function Get-MemoryMenuLine([string]$gameRoot, [int]$ramGb) {
     $cur = $null
     try {
         $l = Read-Launcher $gameRoot
         if ($l.Editable -and $l.Xmx) { $cur = Get-HeapMb $l.Xmx }
     } catch { $script:FailCode = $null }
-    if ($null -eq $cur) { return (L '目前：無法判斷' 'now: unknown') }
+    if ($null -eq $cur) { return (T 'menu.item-5-unknown') }
     $rec = Get-RecommendedMb $ramGb
-    if ($rec) { return (L "目前 $cur MB，建議 $rec MB" "now $cur MB, recommended $rec MB") }
-    return (L "目前 $cur MB" "now $cur MB")
+    if ($rec) { return (T 'menu.item-5' @{ current = $cur; suggested = $rec }) }
+    return (T 'menu.item-5-nosuggest' @{ current = $cur })
 }
 
 # 只改頂層 -Xmx：不需要安裝包或安裝紀錄，沒裝修補也能改；單檔原子替換只有新舊兩態，不經交易（交易一定會寫 state.json）
@@ -2151,42 +2350,42 @@ function Invoke-Memory {
         # 未完成交易的 journal 記著 json 的前後 SHA；不先復原就改，之後就復原不了
         Resume-PendingTransaction $GameRoot
         $launcher = Read-Launcher $GameRoot
-        if (-not $launcher.Editable) { Fail $EXIT_CONFLICT ((L '沒辦法調整記憶體上限：' 'Cannot change the memory limit: ') + $launcher.Problem) }
+        if (-not $launcher.Editable) { Fail $EXIT_CONFLICT ((T 'win.memory.cannot-change-memory-limit') + $launcher.Problem) }
         if (-not $launcher.Xmx) {
-            Fail $EXIT_CONFLICT (L 'ProjectZomboid64.json 找不到可以調整的記憶體上限（頂層 vmArgs 要剛好一條 -Xmx，格式像 -Xmx3072m，windows 區段沒有別的 -Xmx）。要回到原版的 3072 MB，用 Steam 驗證遊戲檔案的完整性。' 'ProjectZomboid64.json has no memory limit this installer can change (exactly one -Xmx in the top-level vmArgs, like -Xmx3072m, and none in the windows section). To go back to the game''s 3072 MB, verify the game files with Steam.')
+            Fail $EXIT_CONFLICT (T 'win.memory.projectzomboid64-json-has-no-memory')
         }
         $cur = Get-HeapMb $launcher.Xmx
         $rec = Get-RecommendedMb $RamGb
-        Write-Head (L '調整遊戲記憶體上限' 'Change the game memory limit')
-        Write-Info (L "  目前最多用 $cur MB（ProjectZomboid64.json 的 $($launcher.Xmx)）。" "  The game can use at most $cur MB now ($($launcher.Xmx) in ProjectZomboid64.json).")
-        if ($rec) { Write-Info (L "  這台電腦約有 $RamGb GB 記憶體，建議 $rec MB。" "  This PC has about $RamGb GB RAM; $rec MB is recommended.") }
-        elseif ($RamGb -gt 0) { Write-Info (L "  這台電腦約有 $RamGb GB 記憶體，沒有建議調高的值。" "  This PC has about $RamGb GB RAM; raising the limit is not recommended.") }
-        Write-Info (L "  這是遊戲本身的設定：移除修補不會改回；Steam 更新或驗證遊戲檔案後會回到 $VANILLA_MEMORY_MB MB。" "  It is the game's own setting: removing the patches does not change it back; a Steam update or file verification resets it to $VANILLA_MEMORY_MB MB.")
+        Write-Head (T 'win.memory.change-game-memory-limit')
+        Write-Info (T 'win.memory.game-can-use-at-most' @{ cur = $cur; xmx = $($launcher.Xmx) })
+        if ($rec) { Write-Info (T 'win.memory.this-pc-has-about-gb' @{ ramgb = $RamGb; rec = $rec }) }
+        elseif ($RamGb -gt 0) { Write-Info (T 'win.memory.this-pc-has-about-gb-2' @{ ramgb = $RamGb }) }
+        Write-Info (T 'win.memory.it-is-game-own-setting' @{ vanillamemorymb = $VANILLA_MEMORY_MB })
         # 2026-10-20 實測：PZ_Optimization 啟動時會自己改寫這個 json 的 -Xmx（gcHeap=auto）
         $hasPzoptAgent = @($launcher.OtherAgents | Where-Object { $_ -match 'pzopt-agent\.jar' }).Count -gt 0 -or
             (Test-Path -LiteralPath (Join-Path $GameRoot 'pzopt\agent\pzopt-agent.jar') -PathType Leaf)
         if ($launcher.Pzopt -or $hasPzoptAgent -or @($launcher.VmArgs | Where-Object { $_ -like '-Dpzopt.*' }).Count -gt 0) {
-            Write-Warn2 (L '偵測到 PZ_Optimization：它會在遊戲啟動時自己調整這個值，這裡改的可能被它改回去；請改用它自己的記憶體設定。' 'PZ_Optimization was detected: it adjusts this value itself when the game starts, so a change made here may be undone; use its own memory setting instead.')
+            Write-Warn2 (T 'win.memory.pz-optimization-was-detected-it')
         }
         $opts = @('0')
-        if ($rec) { Write-Info (L "  [1] 改成建議值 $rec MB" "  [1] Use the recommended $rec MB"); $opts += '1' }
-        Write-Info (L '  [2] 自訂' '  [2] Enter a custom value')
-        Write-Info (L "  [3] 恢復預設 $VANILLA_MEMORY_MB MB" "  [3] Restore the default $VANILLA_MEMORY_MB MB")
-        Write-Info (L '  [0] 返回' '  [0] Back')
+        if ($rec) { Write-Info (T 'win.memory.1-use-recommended-mb' @{ rec = $rec }); $opts += '1' }
+        Write-Info (T 'win.memory.2-enter-custom-value')
+        Write-Info (T 'win.memory.3-restore-default-mb' @{ vanillamemorymb = $VANILLA_MEMORY_MB })
+        Write-Info (T 'win.memory.0-back')
         $opts += '2', '3'
-        $c = Read-Choice (L '請輸入數字後按 Enter' 'Type a number and press Enter') $opts
+        $c = Read-Choice (T 'win.memory.type-number-and-press-enter') $opts
         if ($c -eq '0') { return }
         $mb = if ($c -eq '1') { $rec } else { $VANILLA_MEMORY_MB }
         if ($c -eq '2') {
-            Write-Info (L "  輸入 MB 數：$VANILLA_MEMORY_MB 以上的整數，例如 8192（8 GB）。直接按 Enter 取消。" "  Enter a whole number of MB, at least $VANILLA_MEMORY_MB, for example 8192 (8 GB). Press Enter alone to cancel.")
+            Write-Info (T 'win.memory.enter-whole-number-of-mb' @{ vanillamemorymb = $VANILLA_MEMORY_MB })
             while ($true) {
-                $ans = Read-Host 'MB'
-                if ($null -eq $ans -or $ans.Trim() -eq '') { Write-Info (L '已取消。' 'Cancelled.'); return }
+                $ans = Read-Answer 'MB'
+                if ($null -eq $ans -or $ans.Trim() -eq '') { Write-Info (T 'win.install.cancelled'); return }
                 $ans = $ans.Trim()
                 if ($ans -notmatch '^[0-9]{1,7}$' -or [int]$ans -lt $VANILLA_MEMORY_MB) {
-                    $why = L "請輸入 $VANILLA_MEMORY_MB 以上的整數（單位是 MB，不要加 g 或 m）。" "Enter a whole number of MB, at least $VANILLA_MEMORY_MB (no g or m)."
+                    $why = T 'win.memory.enter-whole-number-of-mb-2' @{ vanillamemorymb = $VANILLA_MEMORY_MB }
                 } elseif ($RamGb -gt 0 -and [int]$ans -gt $RamGb * 1024) {
-                    $why = L "這台電腦只有約 $RamGb GB 記憶體（$($RamGb * 1024) MB），上限不能比它大。" "This PC has only about $RamGb GB of RAM ($($RamGb * 1024) MB); the limit cannot be larger than that."
+                    $why = T 'win.memory.this-pc-has-only-about' @{ ramgb = $RamGb; ramgb2 = $($RamGb * 1024) }
                 } else { $why = Get-MemoryBlocker $launcher ([int]$ans) }
                 if (-not $why) { $mb = [int]$ans; break }
                 Write-Bad $why
@@ -2195,104 +2394,54 @@ function Invoke-Memory {
             $why = Get-MemoryBlocker $launcher $mb
             if ($why) { Fail $EXIT_CONFLICT $why }
         }
-        if ($mb -eq $cur) { Write-Good (L "目前已經是 $cur MB，不需要變更。" "It is already $cur MB; nothing to change."); return }
-        Write-Info (L "  遊戲記憶體上限：$cur → $mb MB" "  Game memory limit: $cur -> $mb MB")
+        if ($mb -eq $cur) { Write-Good (T 'win.memory.it-is-already-mb-nothing' @{ cur = $cur }); return }
+        Write-Info (T 'win.memory.game-memory-limit-mb' @{ cur = $cur; mb = $mb })
         # shortcut: 「過半」是經驗值（建議值表最高是 RAM 的 37.5%），沒實測；有玩家回報再調
         if ($c -eq '2' -and $RamGb -gt 0 -and $mb -gt $RamGb * 512) {
-            Write-Warn2 (L "$mb MB 超過這台電腦記憶體（約 $RamGb GB）的一半。遊戲的貼圖和其他程式也要用記憶體，設太高整台電腦會變慢。" "$mb MB is more than half of this PC's RAM (about $RamGb GB). The game's textures and other programs need memory too; setting it too high slows the whole PC down.")
+            Write-Warn2 (T 'win.memory.mb-is-more-than-half' @{ mb = $mb; ramgb = $RamGb })
         }
-        $ans = Read-Host (L '確定要修改嗎？輸入 Y 按 Enter 開始（輸入 N 取消）' 'Change it now? Type Y and press Enter to start (N to cancel)')
-        if ($ans -notmatch '^[Yy]') { Write-Info (L '已取消。' 'Cancelled.'); return }
+        $ans = Read-Answer (T 'win.memory.change-it-now-type-y')
+        if ($ans -notmatch '^[Yy]') { Write-Info (T 'win.install.cancelled'); return }
         $bytes = New-LauncherBytes $launcher $null $mb -KeepOurs
         $jsonPath = Get-FullTargetPath $GameRoot $LAUNCHER_REL
         try { Publish-File -path $jsonPath -bytes $bytes -ExpectedSha (Get-BytesSha256 $bytes) }
         catch {
             if (-not (Test-Path -LiteralPath $jsonPath -PathType Leaf)) {
-                Fail $EXIT_INTERNAL ((L 'ProjectZomboid64.json 不見了，請用 Steam 驗證遊戲檔案的完整性：' 'ProjectZomboid64.json is gone; verify the game files with Steam: ') + $_.Exception.Message)
+                Fail $EXIT_INTERNAL ((T 'win.memory.projectzomboid64-json-is-gone-verify') + $_.Exception.Message)
             }
-            Fail $EXIT_INTERNAL ((L '寫不進 ProjectZomboid64.json，沒有變更任何檔案：' 'Could not write ProjectZomboid64.json; nothing was changed: ') + $_.Exception.Message)
+            Fail $EXIT_INTERNAL ((T 'win.memory.could-not-write-projectzomboid64-json') + $_.Exception.Message)
         }
-        Write-Good (L "完成：遊戲記憶體上限已改成 $mb MB，下次啟動遊戲生效。" "Done: the game memory limit is now $mb MB. It takes effect the next time the game starts.")
+        Write-Good (T 'win.memory.done-game-memory-limit-is' @{ mb = $mb })
     } finally {
         Exit-GameRootLock $lock
     }
 }
 
 # ---------------------------------------------------------------- 互動選單
-function Read-Choice([string]$prompt, [string[]]$valid, [string]$default = '') {
-    while ($true) {
-        $ans = (Read-Host $prompt).Trim()
-        if ($ans -eq '' -and $default) { return $default }
-        if ($valid -contains $ans) { return $ans }
-        Write-Bad (L "請輸入：$($valid -join ' / ')" "Please enter: $($valid -join ' / ')")
-    }
+# Read-Host 會在提示後面自己加「: 」；共用目錄的提示（menu.prompt 等）是給 Java／bash 原樣印的，
+# 結尾已有冒號，不去掉會變成「Enter：:」
+function Read-Answer([string]$prompt) {
+    return Read-Host ($prompt -replace '\s*[:：]\s*$', '')
 }
 
-function Select-InstallModules($Manifest, [string]$PackageDir, [string]$GameRoot) {
-    # 啟動設定有 Chad Optimizer 時先擋，不讓玩家答完兩題才被拒（權威檢查在 Invoke-Install 的鎖內；這裡讀不到就交給它）
-    $l = $null
-    try { $l = Read-Launcher $GameRoot } catch { $script:FailCode = $null }
-    $chad = if ($l) { Get-ChadState $GameRoot $l }
-    if ($chad -and $chad.Level -eq 'active') { Fail $EXIT_CONFLICT (Get-ChadText $chad -Install) }
-    $ids = @((ConvertTo-Array (Get-Prop $Manifest 'modules')) | ForEach-Object { Get-Prop $_ 'id' })
-    $hasProfiler = $ids -contains 'profiler'
-    $variants = @($ids | Where-Object { $_ -like 'client-fixes-*' })
-
-    Write-Head (L '要安裝什麼？' 'What do you want to install?')
-    $opts = @('0')
-    if ($variants.Count -gt 0) { Write-Info (L '  [1] 客戶端修復：隱形、自建房斷線、開車瞬移等（一般玩家選這個）' '  [1] Client fixes: invisible entities, player-built room disconnects, vehicle teleports and more (choose this)'); $opts += '1' }
-    if ($hasProfiler) { Write-Info (L '  [2] 開發者工具 DevProfiler（一般玩家不用裝）' '  [2] DevProfiler developer tool (not needed for players)'); $opts += '2' }
-    if ($hasProfiler -and $variants.Count -gt 0) { Write-Info (L '  [3] 兩個都裝（開發者用）' '  [3] Both (developers)'); $opts += '3' }
-    Write-Info (L '  [0] 返回' '  [0] Back')
-    $c = Read-Choice (L '請輸入數字後按 Enter' 'Type a number and press Enter') $opts
-    if ($c -eq '0') { return @() }
-
-    $picked = @()
-    if ($c -eq '2' -or $c -eq '3') { $picked += 'profiler' }
-    if ($c -eq '1' -or $c -eq '3') {
-        $ramGb = Get-RamGb
-        Write-Head (L '要用哪個版本？' 'Which version?')
-        $vopts = @()
-        $recommend = ''
-        $compatPick = ''
-        $i = 0
-        foreach ($v in $variants) {
-            $i++
-            $text = if ($v -eq 'client-fixes-standard') { L '標準版（電腦記憶體 32GB 以上）' 'Standard (32 GB RAM or more)' } elseif ($v -eq 'client-fixes-lowmem') { L '省記憶體版（電腦記憶體 32GB 以下）' 'Low-memory (less than 32 GB RAM)' } elseif ($v -eq 'client-fixes-compat') { L '相容版：只含車輛、地圖標記與搬屍體的修補（遊戲資料夾裡已有其他 MOD 替換的遊戲 class 時選這個，例如 PZ_Optimization）' 'Compatible: vehicle, map marker and corpse-carrying fixes only (choose this if another mod, such as PZ_Optimization, already replaces game classes in the game folder)' } else { Get-ModuleLabel $Manifest $v }
-            Write-Info "  [$i] $text"
-            $vopts += "$i"
-            if ($v -eq 'client-fixes-compat') { $compatPick = "$i" }
-            if (($ramGb -ge 32 -and $v -eq 'client-fixes-standard') -or ($ramGb -gt 0 -and $ramGb -lt 32 -and $v -eq 'client-fixes-lowmem')) { $recommend = "$i" }
-        }
-        # 記憶體推薦的完整版（不知道記憶體就是省記憶體版）會撞到別的 MOD、相容版卻裝得上時，改推相容版
-        $blocked = @()
-        if ($compatPick) {
-            $full = if ($recommend) { $variants[[int]$recommend - 1] } else { 'client-fixes-lowmem' }
-            $blocked = @(Get-CompatAdvice $Manifest $PackageDir $GameRoot (@($picked) + $full))
-        }
-        if ($blocked.Count -gt 0) {
-            $recommend = $compatPick
-            Write-Info (L "  遊戲資料夾裡已有其他 MOD 替換的遊戲 class（$($blocked.Count) 個，例如 $($blocked[0].Path)），完整版裝不上；建議選 [$recommend] 相容版，直接按 Enter 就會選它。" "  Another mod already replaces $($blocked.Count) game class file(s) the full version needs (for example $($blocked[0].Path)); option [$recommend], the compatible version, is recommended - just press Enter.")
-        } elseif ($recommend) {
-            Write-Info (L "  你的電腦記憶體約 $ramGb GB，建議選 [$recommend]，直接按 Enter 就會選它。" "  Your PC has about $ramGb GB RAM; option [$recommend] is recommended - just press Enter.")
-        } else {
-            Write-Info (L '  不知道記憶體多大就選省記憶體版。' '  If unsure about your RAM, choose low-memory.')
-        }
-        $vc = Read-Choice (L '請輸入數字後按 Enter' 'Type a number and press Enter') $vopts $recommend
-        $picked += $variants[[int]$vc - 1]
+function Read-Choice([string]$prompt, [string[]]$valid, [string]$default = '') {
+    while ($true) {
+        $ans = (Read-Answer $prompt).Trim()
+        if ($ans -eq '' -and $default) { return $default }
+        if ($valid -contains $ans) { return $ans }
+        Write-Bad (T 'win.choice.please-enter' @{ valid = $($valid -join ' / ') })
     }
-    return $picked
 }
 
 function Select-UninstallModules([string[]]$installed) {
-    Write-Head (L '要移除哪些修補？' 'Which patches do you want to remove?')
-    $names = @{ 'core' = (L '核心元件' 'Core components'); 'client-fixes-standard' = (L '客戶端修復（標準版）' 'Client fixes (standard)'); 'client-fixes-lowmem' = (L '客戶端修復（省記憶體版）' 'Client fixes (low-memory)'); 'client-fixes-compat' = (L '客戶端修復（相容版）' 'Client fixes (compatible)'); 'profiler' = (L '開發者工具 DevProfiler' 'DevProfiler developer tool') }
+    Write-Head (T 'win.uninstall-modules.which-patches-do-you-want')
+    $names = @{ 'core' = (T 'win.uninstall-modules.core-components'); 'client-fixes-standard' = (T 'win.uninstall-modules.client-fixes-standard'); 'client-fixes-lowmem' = (T 'win.uninstall-modules.client-fixes-low-memory'); 'client-fixes-compat' = (T 'win.uninstall-modules.client-fixes-compatible'); 'profiler' = (T 'win.uninstall-modules.devprofiler-developer-tool') }
     $i = 0
     foreach ($id in $installed) { $i++; $label = if ($names.ContainsKey($id)) { $names[$id] } else { $id }; Write-Info "  [$i] $label" }
-    Write-Info (L '  [A] 全部移除' '  [A] Remove everything')
-    Write-Info (L '  [0] 返回' '  [0] Back')
+    Write-Info (T 'win.uninstall-modules.remove-everything')
+    Write-Info (T 'win.memory.0-back')
     while ($true) {
-        $ans = (Read-Host (L '請輸入 A 或編號後按 Enter' 'Type A or a number and press Enter')).Trim()
+        $ans = (Read-Answer (T 'win.uninstall-modules.type-or-number-and-press')).Trim()
         if ($ans -eq '0') { return @() }
         if ($ans -match '^[Aa]$') { return @($installed) }
         $picked = @()
@@ -2303,7 +2452,331 @@ function Select-UninstallModules([string[]]$installed) {
             $picked += $installed[[int]$t - 1]
         }
         if ($ok -and $picked.Count -gt 0) { return @($picked | Sort-Object -Unique) }
-        Write-Bad (L '輸入格式不對，請重新輸入。' 'Invalid input, please try again.')
+        Write-Bad (T 'win.uninstall-modules.invalid-input-please-try-again')
+    }
+}
+
+# ---------------------------------------------------------------- 主選單：狀態摘要
+# 遊戲 jar 的雜湊（約 65 MB、0.1 秒）主選單每次重畫都要，同一次執行只算一次。
+# shortcut: 選單開著時 Steam 更新了遊戲就看不到，重開安裝器才重算；安裝本身照樣自己重算，不受影響
+$script:JarShaCache = @{}
+function Get-CachedJarSha([string]$gameRoot) {
+    if (-not $script:JarShaCache.ContainsKey($gameRoot)) {
+        $p = Join-Path $gameRoot 'projectzomboid.jar'
+        $script:JarShaCache[$gameRoot] = if (Test-Path -LiteralPath $p -PathType Leaf) { Get-Sha256 $p } else { $null }
+    }
+    return $script:JarShaCache[$gameRoot]
+}
+
+# 安裝包版本：去掉開頭的 v、以 . 分段逐段比數字；任一邊不是這種形狀就回 $null（不說誰新）
+function Compare-PackageVersion([string]$a, [string]$b) {
+    $x = $a -replace '^[vV]', ''
+    $y = $b -replace '^[vV]', ''
+    if ($x -notmatch '^\d{1,9}(\.\d{1,9})*$' -or $y -notmatch '^\d{1,9}(\.\d{1,9})*$') { return $null }
+    $xs = $x.Split('.'); $ys = $y.Split('.')
+    for ($i = 0; $i -lt [Math]::Max($xs.Count, $ys.Count); $i++) {
+        $u = if ($i -lt $xs.Count) { [int]$xs[$i] } else { 0 }
+        $v = if ($i -lt $ys.Count) { [int]$ys[$i] } else { 0 }
+        if ($u -ne $v) { if ($u -gt $v) { return 1 } else { return -1 } }
+    }
+    return 0
+}
+
+function Get-VariantLabel([string]$id) {
+    switch ($id) {
+        'client-fixes-standard' { return (T 'variant.standard') }
+        'client-fixes-lowmem' { return (T 'variant.lowmem') }
+        'client-fixes-compat' { return (T 'variant.compat') }
+        'profiler' { return 'DevProfiler' }
+    }
+    return $id
+}
+
+# 主選單標題下的狀態、說明、建議（契約 §6）。判斷和 Invoke-Status 同一套（檔案、遊戲 jar、啟動參數）；
+# 只讀：不復原、不拿鎖、不建 .mdc-patches。回傳 @{ Mark; Sum; Next; Why }
+function Get-MenuSummary($Manifest, [string]$GameRoot) {
+    $s = { param($mark, $sum, $next, $why) @{ Mark = $mark; Sum = $sum; Next = $next; Why = $why } }
+    try {
+        if (Test-PendingTransaction $GameRoot) { return (& $s '[!]' (T 'status.sum-pending') (T 'status.next-details')) }
+        $unreadable = & $s '[!]' (T 'win.summary.unreadable') (T 'status.next-details')
+        $broken = & $s '[X]' (T 'status.sum-broken') (T 'status.next-repair') (T 'status.why-broken')
+        $state = Read-State $GameRoot
+        $ids = @(Get-StateModuleIds $state)
+        $launcher = Read-Launcher $GameRoot
+        if ($launcher.Problem) { return $unreadable }
+        # 其他區段（例如 windows.*.vmArgs）還有本包參數：按 1 會被擋（Assert-NoOursElsewhere），不能建議按 1
+        if (@($launcher.OursElsewhere).Count -gt 0) { return (& $s '[X]' (T 'status.sum-elsewhere') (T 'status.next-details')) }
+        # 強制模式的「智慧型應用程式控制」會擋下沒簽章的載入器，有本包參數遊戲就開不起來（和 [4] 的條件相同）。
+        # 要在任何建議按 1 的返回之前：按 1 重裝會以代碼 11 被擋
+        if (@($launcher.Ours).Count -gt 0 -and (Get-SmartAppControlState) -eq 1) { return (& $s '[X]' (T 'win.summary.app-control') (T 'status.next-details')) }
+        # 沒有紀錄卻有自家參數：遊戲會去載不存在的修補檔
+        if ($ids.Count -eq 0) {
+            if (@($launcher.Ours).Count -gt 0) { return $broken }
+            return (& $s '[i]' (T 'status.sum-none') (T 'status.next-install'))
+        }
+        if (Test-LegacyState $state) { return (& $s '[!]' (T 'status.sum-legacy') (T 'status.next-update')) }
+        foreach ($key in $PACKAGE_FILES.Keys) {
+            $full = Get-FullTargetPath $GameRoot $PACKAGE_FILES[$key]
+            if (-not (Test-Path -LiteralPath $full -PathType Leaf) -or
+                (Get-Sha256 $full) -ne ([string](Get-Prop (Get-Prop $state $key) 'sha256')).ToLowerInvariant()) {
+                return $broken
+            }
+        }
+        # 遊戲 jar 讀不到就不能比對，當成讀不懂，不可略過比對報 [OK]
+        $jarSha = Get-CachedJarSha $GameRoot
+        if (-not $jarSha) { return $unreadable }
+        $pkgJar = if ($Manifest) { ([string](Get-Prop $Manifest 'jarSha256')).ToLowerInvariant() } else { '' }
+        if (([string](Get-Prop $state 'jarSha256')).ToLowerInvariant() -ne $jarSha) {
+            # 只有安裝包正好對應現在的遊戲才建議按 1；否則等新修補
+            $next = if ($pkgJar -eq $jarSha) { T 'status.next-reinstall' } else { T 'status.next-wait' @{ game = (Get-Prop $Manifest 'gameVersion' '?') } }
+            return (& $s '[!]' (T 'status.sum-game-changed') $next (T 'status.why-game-changed'))
+        }
+        if (-not (@($launcher.Ours).Count -eq 1 -and @($launcher.Ours)[0] -ceq (Get-AgentArg $ids))) {
+            return (& $s '[!]' (T 'status.sum-off') (T 'status.next-reapply') (T 'status.why-off'))
+        }
+        $old = [string](Get-Prop $state 'packageVersion' '')
+        $variant = @($ids | Where-Object { $_ -like 'client-fixes-*' })[0]
+        if (-not $variant) { $variant = @($ids | Where-Object { $_ -ne 'core' })[0] }
+        if (-not $variant) { $variant = 'core' }
+        $active = T 'status.sum-active' @{ variant = (Get-VariantLabel $variant); version = $old }
+        if ($Manifest) {
+            $new = [string](Get-Prop $Manifest 'packageVersion' '')
+            $cmp = Compare-PackageVersion $new $old
+            if ($pkgJar -ne $jarSha) {
+                # 修補仍然有效，只是這個安裝包是給別的遊戲版本的：不建議按 1；安裝器比已裝的舊就提醒取得最新的
+                if ($cmp -eq -1) { return (& $s '[OK]' $active (T 'status.next-play') (T 'status.why-older-installer' @{ new = $new })) }
+                return (& $s '[OK]' $active (T 'status.next-play') (T 'status.why-other-game' @{ version = $new; game = (Get-Prop $Manifest 'gameVersion' '?') }))
+            }
+            if ($cmp -eq 1) { return (& $s '[!]' (T 'status.sum-outdated' @{ new = $new; old = $old }) (T 'status.next-update')) }
+            if ($cmp -eq -1) { return (& $s '[i]' (T 'status.sum-newer' @{ old = $old; new = $new }) (T 'status.next-newer')) }
+        }
+        return (& $s '[OK]' $active (T 'status.next-play'))
+    } catch {
+        # 安裝紀錄或啟動設定讀不懂：主選單照樣能用，細節看 [4]
+        $script:FailCode = $null
+        return (& $s '[!]' (T 'win.summary.unreadable') (T 'status.next-details'))
+    }
+}
+
+# 「狀態：」這類標籤後面接文字：中文全形冒號後不加空白，其他語言加一個
+function Join-Label([string]$label, [string]$text) {
+    if ($label -match '[\x00-\x7F]$') { return "$label $text" }
+    return "$label$text"
+}
+
+function Write-MenuSummary($Manifest, [string]$GameRoot) {
+    $s = Get-MenuSummary $Manifest $GameRoot
+    $label = T 'menu.label-status'
+    Write-Mark $s.Mark $s.Sum $(if ($label -match '[\x00-\x7F]$') { "$label " } else { $label })
+    if ($s.Why) { Write-Indented (Join-Label (T 'menu.label-why') $s.Why) }
+    Write-Info (Join-Label (T 'menu.label-next') $s.Next)
+}
+
+# ---------------------------------------------------------------- 主選單 [L]：語言
+$LANG_CODES = @('CH', 'CN', 'EN', 'JP', 'KO', 'RU', 'ES', 'PTBR', 'TR', 'FR', 'PL', 'DE')
+$LANG_NAME_KEY = @{ CH = 'lang.name.ch'; CN = 'lang.name.cn'; EN = 'lang.name.en'; JP = 'lang.name.jp'; KO = 'lang.name.ko'; RU = 'lang.name.ru'
+    ES = 'lang.name.es'; PTBR = 'lang.name.ptbr'; TR = 'lang.name.tr'; FR = 'lang.name.fr'; PL = 'lang.name.pl'; DE = 'lang.name.de' }
+
+# 12 語清單：輸入編號或代碼就記住並切換；[A] 刪掉記住的語言、回到跟隨系統；[0] 不變
+function Invoke-LanguageMenu {
+    while ($true) {
+        Write-Head (T 'lang.title')
+        $name = T $LANG_NAME_KEY[$script:UiLang]
+        # 按過 [A] 就是跟隨系統，即使記住檔刪不掉
+        if ($script:LangExplicit -or (-not $script:LangForgotten -and (Read-MdcSavedLang))) { Write-Info (T 'lang.current' @{ name = $name }) }
+        else { Write-Info (T 'lang.current-auto' @{ name = $name }) }
+        Write-Info ''
+        for ($i = 0; $i -lt $LANG_CODES.Count; $i++) {
+            # 只對齊 ASCII 的編號與代碼欄，母語名稱放最後
+            Write-Info ("[$($i + 1)]".PadLeft(4) + ' ' + $LANG_CODES[$i].PadRight(6) + (T $LANG_NAME_KEY[$LANG_CODES[$i]]))
+        }
+        Write-Info (' ' + (T 'lang.auto'))
+        Write-Info (' ' + (T 'lang.back'))
+        $raw = (Read-Answer (T 'lang.prompt')).Trim()
+        $ans = $raw.ToUpperInvariant()
+        if ($ans -eq '0') { return }
+        if ($ans -eq 'A') {
+            $f = Get-MdcLangFile
+            if ($f) { try { [System.IO.File]::Delete($f) } catch { } }
+            $script:LangExplicit = $false
+            $script:LangForgotten = $true
+            # 不用 Resolve-MdcLang：刪不掉時它會再讀回同一份記住檔
+            Set-MdcLang (Get-MdcSystemLang)
+            return
+        }
+        if ($ans -eq 'ZH') { $ans = 'CH' }   # 舊代碼
+        $code = $null
+        if ($ans -match '^[0-9]{1,2}$' -and [int]$ans -ge 1 -and [int]$ans -le $LANG_CODES.Count) { $code = $LANG_CODES[[int]$ans - 1] }
+        elseif (Test-MdcLangCode $ans) { $code = $ans }
+        if ($code) {
+            # 記不住（寫不進去）也是這次手動選的
+            Save-MdcLang $code
+            $script:LangExplicit = $true
+            $script:LangForgotten = $false
+            Set-MdcLang $code
+            return
+        }
+        Write-Mark '[X]' (T 'common.invalid-choice' @{ input = $raw })
+    }
+}
+
+# ---------------------------------------------------------------- 主選單 [1]：計畫卡
+# 代碼 4 的畫面：依原因說明，[R] 用和安裝同一套檢查（目錄鎖＋行程）重查，通過回 $true；[0] 回 $false
+function Wait-GameClosed([string]$GameRoot, [string]$detail) {
+    while ($true) {
+        $reason = $script:RunningReason
+        if ($reason -eq 'locked') {
+            # 遊戲本身開著也會鎖住 exe：行程檢查找得到遊戲就說「遊戲正在執行」
+            try { Assert-GameNotRunning $GameRoot } catch { $script:FailCode = $null; $reason = $script:RunningReason; $detail = $_.Exception.Message }
+        }
+        if ($reason -eq 'game') { $what = T 'err.running.game'; $next = T 'err.running.game-next' }
+        elseif ($reason -eq 'locked') { $what = T 'err.running.locked'; $next = T 'err.running.locked-next' }
+        else { $what = T 'err.running.unknown'; $next = T 'err.running.unknown-next' @{ detail = $detail } }
+        Write-Host ''
+        Write-Mark '[X]' (T 'win.plan.not-installed' @{ reason = $what })
+        Write-Info (T 'err.nothing-changed')
+        Write-Indented $next
+        Write-Info ((T 'err.key-retry') + '  ' + (T 'err.key-back'))
+        Write-Info (T 'err.code' @{ code = $EXIT_RUNNING })
+        while ($true) {
+            $ans = (Read-Answer (T 'err.prompt-retry')).Trim()
+            if ($ans -eq '0') { return $false }
+            if ($ans -match '^[Rr]$') { break }
+            Write-Mark '[X]' (T 'common.invalid-choice' @{ input = $ans })
+        }
+        try {
+            $lock = Enter-GameRootLock $GameRoot
+            try { Assert-GameNotRunning $GameRoot } finally { Exit-GameRootLock $lock }
+            return $true
+        } catch {
+            if ($script:FailCode -ne $EXIT_RUNNING) { throw }
+            $script:FailCode = $null
+            $detail = $_.Exception.Message
+        }
+    }
+}
+
+# 版本與記憶體先依這台電腦選好：已裝的版本 > 記憶體 32 GB 以上標準版、其餘（含查不到）省記憶體版；
+# 完整版撞到別的 MOD 而相容版裝得上就相容版。記憶體上限低於建議值就預選調高。[V] [M] [D] 改選擇，[Y] 才動檔案。
+function Invoke-PlanCard {
+    param($Manifest, [string]$PackageDir, [string]$GameRoot, [int]$RamGb, [bool]$InMenu = $true)
+    # 啟動設定有 Chad Optimizer 時先擋（權威檢查在 Invoke-Install 的鎖內；這裡讀不到就交給它）
+    $l = $null
+    try { $l = Read-Launcher $GameRoot } catch { $script:FailCode = $null }
+    $chad = if ($l) { Get-ChadState $GameRoot $l }
+    if ($chad -and $chad.Level -eq 'active') { Fail $EXIT_CONFLICT (Get-ChadText $chad -Install) }
+
+    $variants = @((ConvertTo-Array (Get-Prop $Manifest 'modules')) | ForEach-Object { Get-Prop $_ 'id' } | Where-Object { $_ -like 'client-fixes-*' })
+    $hasProfiler = [bool](Get-Module $Manifest 'profiler')
+    $installed = @()
+    $oldVer = ''
+    try {
+        $st = Read-State $GameRoot
+        $oldVer = [string](Get-Prop $st 'packageVersion' '')
+        $installed = @(Get-InstalledModules $Manifest $st (Find-LegacyPackages $Manifest $GameRoot))
+    } catch { $script:FailCode = $null }
+    $newVer = [string](Get-Prop $Manifest 'packageVersion' '')
+    $variant = @($installed | Where-Object { $variants -contains $_ })[0]
+    $why = $null
+    if (-not $variant -and $variants.Count -gt 0) {
+        $variant = if ($RamGb -ge 32) { 'client-fixes-standard' } else { 'client-fixes-lowmem' }
+        if ($variants -notcontains $variant) { $variant = $variants[0] }
+        $why = if ($RamGb -gt 0) { T 'plan.variant-why-ram' @{ gb = $RamGb } } else { T 'plan.variant-why-unknown' }
+    }
+    if ($variant -and $variant -ne 'client-fixes-compat' -and $variants -contains 'client-fixes-compat') {
+        $clash = @(Get-CompatAdvice $Manifest $PackageDir $GameRoot @($variant))
+        if ($clash.Count -gt 0) {
+            $variant = 'client-fixes-compat'
+            $mod = if ($clash[0].Path -like 'pzopt/*') { 'PZ_Optimization' } else { $clash[0].Path }
+            $why = T 'plan.variant-why-clash' @{ mod = $mod }
+        }
+    }
+    # 已裝的 DevProfiler 安裝時一律保留（安裝是「加裝」），[D] 只給還沒裝的時候；包裡只有它就直接裝它
+    $profilerKept = $installed -contains 'profiler'
+    $addProfiler = $hasProfiler -and -not $variant -and -not $profilerKept
+    $cur = if ($l -and $l.Editable -and $l.Xmx) { Get-HeapMb $l.Xmx } else { 0 }
+    $rec = Get-RecommendedMb $RamGb
+    # 遊戲版本不符就不出計畫卡：直接交給 Invoke-Install 說明（代碼 5）
+    $showCard = (Get-CachedJarSha $GameRoot) -eq ([string](Get-Prop $Manifest 'jarSha256')).ToLowerInvariant()
+    # -MemoryMb 指定了就照它寫（Get-MemoryChoice 的 MemoryTarget 分支）：卡片顯示目標值、不給 [M]；
+    # 沒有 -Xmx 或會開不起來就先以代碼 7 停下，不出卡片
+    $target = [int]$script:MemoryTarget
+    if ($showCard -and $target -and $l -and -not $l.Problem) { $null = Get-MemoryChoice $l $true }
+    # 初始堆積（-Xms、-XX:InitialHeapSize）擋著時不提議調高
+    $canRaise = -not $target -and $cur -gt 0 -and $rec -gt $cur -and -not (Get-MemoryBlocker $l $rec)
+    $mb = if ($canRaise) { $rec } else { 0 }
+
+    while ($true) {
+        $ans = 'Y'
+        if ($showCard) {
+            Write-Head (T 'plan.title')
+            Write-Info (T 'plan.versions-match' @{ game = (Get-Prop $Manifest 'gameVersion' '?'); version = $newVer })
+            # 跑到舊的離線包：照裝，但先講清楚會降版（和主選單摘要同一個比較）
+            if ($oldVer -and (Compare-PackageVersion $newVer $oldVer) -eq -1) { Write-Warn2 (T 'plan.downgrade' @{ old = $oldVer; new = $newVer }) }
+            if ($variant) {
+                Write-Info (T 'plan.variant' @{ variant = (Get-VariantLabel $variant) })
+                if ($why) { Write-Indented $why '  ' }
+            }
+            # 有沒有辨識出 -Xmx 才是判斷（-Xmx0m 讀到 0 也算有現值），和寫入分支一致；啟動設定讀不懂時不讀現值（同 Java）
+            if ($target -and $l -and -not $l.Problem -and $l.Xmx) {
+                $now = Get-HeapMb $l.Xmx
+                if ($target -ne $now) {
+                    Write-Info (T 'plan.memory-raise' @{ from = $now; to = $target })
+                    Write-Indented (T 'plan.memory-raise-note') '  '
+                } else { Write-Info (T 'plan.memory-keep' @{ current = $now }) }
+            } elseif ($canRaise -and $mb) {
+                Write-Info (T 'plan.memory-raise' @{ from = $cur; to = $mb })
+                Write-Indented (T 'plan.memory-raise-note') '  '
+            } elseif ($canRaise) {
+                Write-Info (T 'plan.memory-keep' @{ current = $cur })
+            }
+            if ($addProfiler -or $profilerKept) { Write-Info (T 'plan.devprof') }
+            Write-Indented (T 'plan.changes' @{ launcher = $LAUNCHER_REL })
+            Write-Info (T 'plan.untouched')
+            Write-Info ((T 'plan.key-y') + $(if ($variants.Count -gt 1) { '    ' + (T 'plan.key-v') }))
+            if ($canRaise) { Write-Info $(if ($mb) { T 'plan.key-m-keep' @{ current = $cur } } else { T 'plan.key-m-raise' @{ to = $rec } }) }
+            if ($hasProfiler -and $variant -and -not $profilerKept) { Write-Info $(if ($addProfiler) { T 'plan.key-d-drop' } else { T 'plan.key-d-add' }) }
+            Write-Info (T 'plan.key-n')
+            $ans = (Read-Answer (T 'plan.prompt')).Trim().ToUpperInvariant()
+        }
+        if ($ans -eq 'Y') {
+            $req = @()
+            if ($variant) { $req += $variant }
+            # 包裡只有 DevProfiler 而且已裝：照樣交給安裝（回「已是最新」），不是代碼 2
+            if ($addProfiler -or (-not $variant -and $profilerKept)) { $req += 'profiler' }
+            try {
+                # 沒出卡片就沒有人按過 Y：走一般流程（印計畫、問要不要裝；版本不符照舊代碼 5）
+                if ($showCard) { Invoke-Install -Manifest $Manifest -PackageDir $PackageDir -GameRoot $GameRoot -Requested $req -RequestAll $false -Interactive $true -Chosen @{ MemoryMb = $mb } }
+                else { Invoke-Install -Manifest $Manifest -PackageDir $PackageDir -GameRoot $GameRoot -Requested $req -RequestAll $false -Interactive $true }
+                return
+            } catch {
+                # 不是從主選單進來（-Action install）就照舊以代碼 4 結束
+                if (-not $InMenu -or $script:FailCode -ne $EXIT_RUNNING) { throw }
+                $script:FailCode = $null
+                # 通過重新檢查就回到計畫卡，選擇照舊、不直接寫檔；[0] 是自己選回主選單，不再要求按 Enter
+                if (-not (Wait-GameClosed $GameRoot $_.Exception.Message)) { $script:BackToMenu = $true; return }
+            }
+        } elseif ($ans -eq 'V' -and $variants.Count -gt 1) {
+            Write-Head (T 'variant.title')
+            $suggested = ''
+            for ($i = 0; $i -lt $variants.Count; $i++) {
+                $mark = ''
+                if ($variants[$i] -eq $variant) { $suggested = "$($i + 1)"; $mark = ' ' + (T 'variant.suggested') }
+                Write-Info ("  [$($i + 1)] " + (T "module.name.$($variants[$i])") + $mark)
+            }
+            $pick = Read-Choice (T 'variant.prompt') @(1..$variants.Count | ForEach-Object { "$_" }) $suggested
+            if ($variants[[int]$pick - 1] -ne $variant) { $variant = $variants[[int]$pick - 1]; $why = $null }
+        } elseif ($ans -eq 'M' -and $canRaise) {
+            $mb = if ($mb) { 0 } else { $rec }
+        } elseif ($ans -eq 'D' -and $hasProfiler -and $variant -and -not $profilerKept) {
+            $addProfiler = -not $addProfiler
+        } elseif ($ans -eq 'N') {
+            Write-Info (T 'win.install.cancelled')
+            $script:BackToMenu = $true
+            return
+        } else {
+            Write-Mark '[X]' (T 'common.invalid-choice' @{ input = $ans })
+        }
     }
 }
 
@@ -2311,36 +2784,33 @@ function Invoke-Menu {
     param($Manifest, [string]$PackageDir, [string]$GameRoot)
     $ramGb = Get-RamGb   # CIM 查一次就好
     while ($true) {
-        Write-Head (L 'Minidoracat Project Zomboid 客戶端模組管理' 'Minidoracat Project Zomboid client patch manager')
-        Write-Info (L "  遊戲目錄：$GameRoot" "  Game folder: $GameRoot")
-        if (Test-PendingTransaction $GameRoot) {
-            # 光是開選單不會動任何檔案；復原一律等到真的要安裝／卸載／調整記憶體時才做
-            Write-Warn2 (L '偵測到未完成的安裝／卸載交易，執行安裝、卸載或調整記憶體時會先自動復原（請先關閉遊戲）。' 'An unfinished install/uninstall was detected; it will be restored automatically the next time you install, remove or change the memory limit (close the game first).')
-        }
-        Write-Info (L '  [1] 安裝或更新修補' '  [1] Install or update patches')
-        Write-Info (L '  [2] 移除部分修補' '  [2] Remove some patches')
-        Write-Info (L '  [3] 全部移除' '  [3] Remove everything')
-        Write-Info (L '  [4] 查看目前安裝狀態' '  [4] Show installation status')
-        $memLabel = Get-MemoryLabel $GameRoot $ramGb
-        Write-Info (L "  [5] 調整遊戲記憶體上限（$memLabel）" "  [5] Change the game memory limit ($memLabel)")
-        Write-Info (L '  [L] English' '  [L] 中文')
-        Write-Info (L '  [0] 離開' '  [0] Exit')
-        $c = Read-Choice (L '請輸入數字後按 Enter' 'Type a number and press Enter') @('0', '1', '2', '3', '4', '5', 'L')
+        $title = T 'menu.title' @{ version = $(if ($Manifest) { Get-Prop $Manifest 'packageVersion' '' }) }
+        Write-Head $title.TrimEnd()
+        Write-Info (T 'menu.game' @{ path = $GameRoot })
+        # 光是開選單不會動任何檔案；未完成的交易只在摘要裡說，復原等到真的要安裝／卸載／調整記憶體時才做
+        Write-MenuSummary $Manifest $GameRoot
+        Write-Info ''
+        Write-Info (T 'menu.item-1')
+        Write-Info (T 'menu.item-2')
+        Write-Info (T 'menu.item-3')
+        Write-Info (T 'menu.item-4')
+        Write-Info (Get-MemoryMenuLine $GameRoot $ramGb)
+        Write-Info (T 'menu.item-l' @{ name = (T $LANG_NAME_KEY[$script:UiLang]) })
+        Write-Info (T 'menu.item-0')
+        $c = Read-Choice (T 'menu.prompt') @('0', '1', '2', '3', '4', '5', 'L')
         if ($c -eq 'L') {
-            # 切換語言後直接重畫選單，不需要「按 Enter 回到主選單」
-            $script:Lang = if ($script:Lang -eq 'en') { 'zh' } else { 'en' }
+            # 選完語言直接重畫選單，不需要「按 Enter 回主選單」
+            Invoke-LanguageMenu
             continue
         }
         try {
             switch ($c) {
                 '1' {
                     if (-not $Manifest) {
-                        Write-Bad (L '找不到 manifest.json——安裝必須從解壓後的安裝包資料夾執行 Install-Patches.bat。' 'manifest.json not found. To install, run Install-Patches.bat from the extracted package folder.')
+                        Write-Bad (T 'win.menu.manifest-json-not-found-to')
                         break
                     }
-                    $picked = Select-InstallModules $Manifest $PackageDir $GameRoot
-                    if ($picked.Count -eq 0) { break }
-                    Invoke-Install -Manifest $Manifest -PackageDir $PackageDir -GameRoot $GameRoot -Requested $picked -RequestAll $false -Interactive $true
+                    Invoke-PlanCard $Manifest $PackageDir $GameRoot $ramGb
                 }
                 '2' {
                     Invoke-Recover $GameRoot
@@ -2362,11 +2832,12 @@ function Invoke-Menu {
         } catch {
             # 選單模式下單一動作失敗不該直接關掉視窗，讓使用者能看訊息並改選
             Write-Bad $_.Exception.Message
-            Write-Info (L "（代碼 $(if ($script:FailCode) { $script:FailCode } else { $EXIT_INTERNAL })）" "(code $(if ($script:FailCode) { $script:FailCode } else { $EXIT_INTERNAL }))")
+            Write-Info (T 'win.menu.code' @{ v = $(if ($script:FailCode) { $script:FailCode } else { $EXIT_INTERNAL }) })
             $script:FailCode = $null
         }
+        if ($script:BackToMenu) { $script:BackToMenu = $false; continue }
         Write-Info ''
-        Read-Host (L '按 Enter 回到主選單' 'Press Enter to return to the main menu') | Out-Null
+        Read-Answer (T 'common.enter-back') | Out-Null
     }
 }
 
@@ -2386,19 +2857,19 @@ function Main {
     $script:MemoryTarget = 0
     if ($MemoryMb) {
         if ($MemoryMb -notmatch '^[0-9]{1,7}$' -or [int]$MemoryMb -lt $VANILLA_MEMORY_MB) {
-            Fail $EXIT_USAGE (L "-MemoryMb 要是至少 $VANILLA_MEMORY_MB 的整數（MB）。" "-MemoryMb must be a whole number of MB, at least $VANILLA_MEMORY_MB.")
+            Fail $EXIT_USAGE (T 'win.main.memorymb-must-be-whole-number' @{ vanillamemorymb = $VANILLA_MEMORY_MB })
         }
         $script:MemoryTarget = [int]$MemoryMb
     }
     if ($Action -eq 'menu' -and $NonInteractive) {
-        Fail $EXIT_USAGE (L '-NonInteractive 必須搭配 -Action status|install|uninstall。' '-NonInteractive requires -Action status|install|uninstall.')
+        Fail $EXIT_USAGE (T 'win.main.noninteractive-requires-action-status-install')
     }
 
     $packageDir = Resolve-PackageDir $PackageDir $scriptDir
     $manifest = $null
     if ($packageDir) { $manifest = Read-Manifest $packageDir }
     if ($Action -in 'install', 'quick' -and -not $manifest) {
-        Fail $EXIT_PACKAGE (L '找不到 manifest.json。請在解壓後的安裝包資料夾內執行，或用 -PackageDir 指定。' 'manifest.json not found. Run this from the extracted package folder, or pass -PackageDir.')
+        Fail $EXIT_PACKAGE (T 'win.main.manifest-json-not-found-run')
     }
 
     $gameRoot = Resolve-GameDir $GameDir $scriptDir $interactive
@@ -2411,8 +2882,9 @@ function Main {
         'install' {
             $req = $requested
             if (-not $All -and $req.Count -eq 0 -and $interactive) {
-                $req = Select-InstallModules $manifest $packageDir $gameRoot
-                if ($req.Count -eq 0) { Write-Info (L '已取消。' 'Cancelled.'); return }
+                # 和主選單 [1] 同一張計畫卡
+                Invoke-PlanCard $manifest $packageDir $gameRoot (Get-RamGb) $false
+                return
             }
             Invoke-Install -Manifest $manifest -PackageDir $packageDir -GameRoot $gameRoot -Requested @($req) -RequestAll ([bool]$All) -Interactive $interactive
         }
@@ -2428,7 +2900,7 @@ function Main {
                     return
                 }
                 $req = Select-UninstallModules $ids
-                if ($req.Count -eq 0) { Write-Info (L '已取消。' 'Cancelled.'); return }
+                if ($req.Count -eq 0) { Write-Info (T 'win.install.cancelled'); return }
             }
             Invoke-Uninstall -Manifest $manifest -GameRoot $gameRoot -Requested @($req) -RemoveAll ([bool]$All) -Interactive $interactive
         }
@@ -2446,6 +2918,6 @@ try {
     if ($code -eq $EXIT_INTERNAL) {
         Write-Host $_.ScriptStackTrace -ForegroundColor DarkGray
     }
-    Write-Host (L "結束代碼：$code" "Exit code: $code") -ForegroundColor DarkGray
+    Write-Host (T 'win.main.exit-code' @{ code = $code }) -ForegroundColor DarkGray
     exit $code
 }

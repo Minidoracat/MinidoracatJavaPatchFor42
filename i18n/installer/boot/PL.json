@@ -1,0 +1,14 @@
+{
+  "boot.download-failed": "Pobieranie nie powiodło się. Sprawdź połączenie\ni wklej polecenie ponownie.",
+  "boot.download-failed-detail": "Pobieranie nie powiodło się. Sprawdź połączenie\ni wklej polecenie ponownie. ({detail})",
+  "boot.downloading": "Pobieranie {file}",
+  "boot.error": "[X] {detail}",
+  "boot.extract-failed": "Nie można rozpakować pakietu.",
+  "boot.ise": "Użyj zwykłego okna Windows PowerShell (nie ISE)\ni wklej polecenie ponownie.",
+  "boot.linux-is-mac": "To jest macOS. Użyj polecenia dla macOS (install-mac.sh):\n{command}",
+  "boot.linux-no-downloader": "Brak curl i wget, więc nie można pobrać pakietu.\nUżyj pliku tar.gz ze strony wydania.",
+  "boot.linux-no-sha": "Brak sha256sum i shasum, więc nie można sprawdzić pliku.\nUżyj pliku tar.gz ze strony wydania.",
+  "boot.mac-no-sha": "Brak shasum, więc nie można sprawdzić pobranego pliku.\nUżyj pliku zip ze strony wydania.",
+  "boot.sha-mismatch": "Pobrany plik jest niepełny lub nie należy do tego wydania.\nSpróbuj ponownie za kilka minut.\nSHA-256: {got}\nOczekiwano: {want}",
+  "boot.tmpdir-failed": "Nie można utworzyć folderu tymczasowego."
+}

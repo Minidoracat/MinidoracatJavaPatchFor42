@@ -14,6 +14,7 @@
 - **和別的 Java agent 並存**：和別的 agent 修改同一個 class 的組合不支援；下面只說明各種情況下看得到什麼。JVM 分的是 transformer，有 retransformation incapable 的（Java agent 以 `addTransformer` 不帶 `canRetransform` 註冊的，或沒有取得 `can_retransform_classes` 的 native agent）和 capable 的；本 agent 的是 capable（還原要用）。JVM 對每個 class 先跑所有 incapable 的 transformer（不論它的 agent 排在哪裡）：它們改過的 class 到本 agent 手上已不是建置基準，那一個不換（`NOT APPLIED`）。capable 的 transformer 照所屬 agent 建立的先後跑，一般就是啟動參數裡 agent 選項的順序（Java 與 native 都一樣；環境變數 `JAVA_TOOL_OPTIONS` 裡的排在啟動參數前面）：排在本 agent 之前的若改了 bytes，同樣 `NOT APPLIED`；排在之後的是在修補版上再改，本 agent 看不到、不會印任何訊息（建置期由排在後面的第二個 agent 在 retransform 時實測：它拿到的是修補版）。所以沒有 `NOT APPLIED` 不代表沒有別的 agent 動過這些 class。別的 agent 之後 retransform 已換上的 class 時，交到本 agent 手上的仍是原始 bytes 就照樣給同一份修補；交來的不是原始 bytes（排在前面的 transformer 改了，或有人 `redefineClasses` 成別的內容）就不蓋回去，記 `NOT APPLIED`。本 agent 排在最前面時 premain 也最先跑，別的 agent 來不及在檢查之前載入要換的 class。反過來，本 agent 的 premain 載入的遊戲 class 對排在後面的 agent 而言也是「已被載入」：client 包（0.3.8 起）的 Lookup 錨點只挑葉 class（父型別與介面都不是遊戲 class，找不到就建置失敗），premain 只載入錨點、helper 與 helper 的直接父型別；0.3.7 的錨點 `AttackVehicleState` 連帶載入 `zombie.ai.State`，PZ_Optimization 的 agent 看到它要換的 `State` 已載入就整個以原版執行。建置期 `AgentLoadCheck` 帶 `-Dmdc.check.preload` 與排在後面的 `PreloadAgent` 實測 premain 之後已載入的遊戲 class。server 包維持舊的錨點規則（三個 package 沒有葉 class，而且 `build.ps1` 的 restored 檢查依賴定義 helper 時先換上父型別）。正式服沒有別的 agent；這一條主要給玩家端的修補包。
 - **官方完整性檢查照常運作**：42.22 的 `IntegrityReport` 把 `agents=1` 附在版本字串（console、`statistics`、Prometheus `pz_info`），jar 判原版。我們不改 jar、不改 `IntegrityReport`、也不藏 agent；建置期 `AgentLoadCheck` 釘住這兩個結果。
 - **移除**：`uninstall.sh` 把 `serverfiles/mdc-javapatch/` 整個搬到 `patch-disabled-*`，下次開服就是原版；不用重寫 JVM 設定。執行中的 JVM 不受影響：agent jar 在開服時就開著，搬走後照常可讀，沒有 loose class 時代「刪檔後冷路徑 `NoClassDefFoundError`」的問題。kill switch：`-Dmdc.agent=off`。
+- **伺服器選單與一步更新**：`manage-server.sh` 是給服主的選單（安裝或更新、停用、狀態、語言，12 種語言），它呼叫的就是同一份 `install.sh`／`uninstall.sh`，只用 `MDC_RESULT_FILE` 拿回結果代號再翻成所選語言。已經裝了另一版時，選單用 `MDC_UPDATE=1` 跑 `install.sh`：新包先過同樣三道閘、複製到暫存目錄，才把舊包搬到 `patch-disabled-<時間>-update`、新包換上；換不上就把舊包搬回原位，連搬回都失敗才印出兩個路徑請服主手動搬。換包的那一瞬間正好開服，那次會以原版啟動。不設 `MDC_UPDATE` 時 `install.sh` 的行為和輸出與以前逐位元組相同（`deploy/install-gate-test.sh` 的 I 段釘住）。
 
 修改不是重編譯反編譯原始碼（那條路充滿反編譯器假象），而是**bytecode 手術**：用 ASM 讀 jar 內的原版 class，只做兩種「堆疊形狀與指令長度都不變」的修改，原 class 的 StackMapFrames／max stack 原樣保留，JVM 驗證器看到的結構與原版同構：
 
@@ -32,6 +33,7 @@
 | 啟動閘＋agent | 開服時再驗一次兩個 SHA，不符就以原版開服；agent 自己也比對 jar SHA、檢查要換的 class 還沒被載入、classpath 資料夾沒有蓋掉修補的 loose class，全有或全無；helper 定義失敗就把已換上的 class 還原 |
 | AgentLoadCheck | 官方簽章 jar＋`-javaagent` 下載入並驗證全部 class、簽章者不變、`IntegrityReport` 判原版；kill switch、jar 不同、別的 agent 先載入要換的 class、classpath 有 loose class（`zombie/mdc` 與手術 class 同名各一）、helper 定義失敗後還原（故障注入）六條路都真的跑過 |
 | uninstall.sh | 安裝目錄整個原子搬走，一鍵回退 |
+| `MDC_UPDATE=1` 一步更新 | 新包沒過閘或沒複製完就不動舊包；換不上自動搬回；中斷（Ctrl+C、斷線）時依實際檔案狀態搬回 |
 
 ---
 

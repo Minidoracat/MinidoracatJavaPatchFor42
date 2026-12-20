@@ -30,6 +30,34 @@ function Write-Utf8([string]$Path, [string]$Content) {
     [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($Path)) | Out-Null
     [System.IO.File]::WriteAllText($Path, $Content.Replace("`r`n", "`n"), $UTF8)
 }
+# 安裝器字串目錄（i18n/installer）：檢查與匯出都走 scripts/i18n.ps1
+$I18N = Join-Path $R 'scripts\i18n.ps1'
+function Get-I18nExport([string]$Kind, [string[]]$Prefix) {
+    $tmp = Join-Path $R "work/i18n-$Kind.txt"
+    & $I18N $Kind -Prefix $Prefix -Out $tmp
+    Assert-Ok "i18n $Kind"
+    return [System.IO.File]::ReadAllText($tmp).TrimEnd("`n")
+}
+# 一行指令模板裡獨佔一行的「# @MARKER@」換成產生的內容（照原樣插入：值裡的換行不能被補縮排）。
+# 標記打錯或被刪掉就停：一行指令少了一整段（語言偵測、字串表）時建置不能照過
+function Expand-Marker([string]$Text, [string]$Marker, [scriptblock]$Content) {
+    $pattern = "(?m)^[ \t]*# @$Marker@[ \t]*$"
+    if ($Text -notmatch $pattern) { throw "一行指令模板裡沒有獨佔一行的 # @$Marker@" }
+    $value = & $Content
+    return [regex]::Replace($Text, $pattern, { param($m) $value })
+}
+function Get-Region([string]$File, [string]$Name) {
+    $m = [regex]::Match([System.IO.File]::ReadAllText($File).Replace("`r`n", "`n"), "(?ms)^[ \t]*#region $Name[^\n]*\n(.*?)^[ \t]*#endregion $Name")
+    if (-not $m.Success) { throw "$File 沒有 #region $Name … #endregion $Name" }
+    return $m.Groups[1].Value.TrimEnd("`n")
+}
+function Copy-I18nParts([string]$Dest, [string[]]$Parts) {
+    foreach ($part in $Parts) {
+        $to = Join-Path $Dest "i18n/$part"
+        New-Item -ItemType Directory -Path $to -Force | Out-Null
+        Copy-Item -Path "$R\i18n\installer\$part\*.json" -Destination $to
+    }
+}
 function Get-ClassEntries([string]$Root) {
     @(Get-ChildItem -LiteralPath $Root -Recurse -Filter '*.class' -File | Sort-Object FullName | ForEach-Object {
         $relative = $_.FullName.Substring($Root.Length + 1).Replace('\', '/')
@@ -40,7 +68,7 @@ function Get-ClassEntries([string]$Root) {
 $jarSha = (Get-FileHash -LiteralPath $JAR -Algorithm SHA256).Hash.ToLowerInvariant()
 $sourceRef = (& git -C $R rev-parse --short HEAD)
 if (-not $sourceRef) { $sourceRef = 'nogit' }
-if ((& git -C $R status --porcelain --untracked-files=no) -or (& git -C $R status --porcelain -- patcher deploy-client)) {
+if ((& git -C $R status --porcelain --untracked-files=no) -or (& git -C $R status --porcelain -- patcher deploy-client i18n)) {
     $sourceRef = "$sourceRef+dirty"
 }
 $built = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
@@ -49,6 +77,12 @@ foreach ($path in @($DIST, $OUT, $GEN, $AGENT_CLASSES, $AGENT_CHECK)) {
     if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
     New-Item -ItemType Directory -Path $path -Force | Out-Null
 }
+
+Write-Host '[0/8] 安裝器字串目錄（i18n/installer）'
+& $I18N check -Strict
+Assert-Ok 'i18n check -Strict'
+& pwsh -NoProfile -File "$R\patcher\tests-client-installer\i18n-check-test.ps1" -Work (Join-Path $R 'work/i18n-check-test')
+Assert-Ok 'i18n-check-test.ps1'
 
 Write-Host '[1/8] 編譯 ASM 工具與 agent'
 & $JAVAC -encoding UTF-8 -cp $ASM_CP -d $OUT @((Get-ChildItem "$R\patcher\src\*.java").FullName)
@@ -91,9 +125,9 @@ $recipes = @(
     @{ id='core'; mode='client-core'; name='核心元件（自動安裝）'; nameEn='Core components (installed automatically)'; version=$coreVersion; requires=@() },
     @{ id='profiler'; mode='client-profiler'; name='DevProfiler 效能分析工具（模組開發者用）'; nameEn='DevProfiler performance tool (for mod developers)'; version=$coreVersion; requires=@('core') },
     @{ id='client-fixes-standard'; mode='client'; name='客戶端修復・標準版（記憶體 32GB 以上）'; nameEn='Client fixes - standard (32 GB RAM or more)'; version="v3.14($sourceRef)"; requires=@('core'); group='client-fixes' },
-    @{ id='client-fixes-lowmem'; mode='client-lowmem'; name='客戶端修復・省記憶體版（記憶體 32GB 以下）'; nameEn='Client fixes - low memory (less than 32 GB RAM)'; version="v3.14-lowmem($sourceRef)"; requires=@('core'); group='client-fixes' },
+    @{ id='client-fixes-lowmem'; mode='client-lowmem'; name='客戶端修復・省記憶體版（記憶體不到 32GB）'; nameEn='Client fixes - low memory (less than 32 GB RAM)'; version="v3.14-lowmem($sourceRef)"; requires=@('core'); group='client-fixes' },
     # 相容版：只裝 PZ_Optimization 這類 MOD 不替換的 class（PatchConfig.clientCompat），helper 只帶這幾刀用到的
-    @{ id='client-fixes-compat'; mode='client-compat'; name='客戶端修復・相容版（只含車輛、地圖標記與搬屍體修補）'; nameEn='Client fixes - compatible (vehicle, map marker and corpse-carrying fixes only)'; version="v3.13-compat($sourceRef)"; requires=@('core'); group='client-fixes';
+    @{ id='client-fixes-compat'; mode='client-compat'; name='客戶端修復・相容版（只含車輛、地圖標記與搬屍體修補）'; nameEn='Client fixes - compatible (vehicle, map marker, corpse carrying only)'; version="v3.13-compat($sourceRef)"; requires=@('core'); group='client-fixes';
        helpers=@('zombie/mdc/PatchInfo.class', 'zombie/mdc/VehicleAnimGate.class', 'zombie/mdc/VehicleAnimGate$PoseState.class',
                  'zombie/mdc/VehicleClampGuard.class', 'zombie/vehicles/MdcVehicleSinkGuard.class',
                  'zombie/mdc/MapSymbolMemo.class', 'zombie/mdc/MapSymbolMemo$Slot.class',
@@ -428,6 +462,7 @@ Copy-Item -LiteralPath $agentJar, $loaderDll -Destination $pkg
 foreach ($name in @('Manage-Patches.ps1', 'Install-Patches.bat', 'Uninstall-Patches.bat')) {
     Copy-Item -LiteralPath "$R\deploy-client\$name" -Destination $pkg
 }
+Copy-I18nParts $pkg @('common', 'win')
 $manifest = [ordered]@{
     schemaVersion=2; gameVersion=$GAME_VERSION; packageVersion=$PACKAGE_VERSION
     jarSha256=$jarSha; built=$built; sourceRef=$sourceRef
@@ -615,26 +650,28 @@ INSTALL WITH THIS ZIP
 3. Double-click Install-Patches.bat. It finds the game folder through Steam by itself,
    even on another drive, and asks you to paste the path only if it cannot.
 4. Type 1 and press Enter (install or update patches).
-5. Type 1 and press Enter (client fixes).
-6. When asked for the version, just press Enter: the recommended one is picked
-   for your PC (its memory, and whether another mod already replaces game classes).
-7. If it asks about the game's memory limit, press Enter to raise it (see MEMORY below).
-8. When asked to confirm, type Y and press Enter.
-9. When it says it is done, press Enter, then type 0 and Enter to exit.
-10. Start the game from Steam as usual. ProjectZomboid64.bat does not read
-    ProjectZomboid64.json, so starting the game with it skips the patches.
-The menus follow your Windows display language or regional format (Chinese or English).
-Press L in the main menu to switch, or start it with: Install-Patches.bat -Lang en
+5. It shows an install plan: the version picked for your PC (its memory, and whether
+   another mod already replaces game classes) and the game's memory limit raised to the
+   recommended value (see MEMORY below). Press V for another version or M to keep the
+   memory limit; otherwise type Y and press Enter to install.
+6. When it says it is done, press Enter, then type 0 and Enter to exit.
+7. Start the game from Steam as usual. ProjectZomboid64.bat does not read
+   ProjectZomboid64.json, so starting the game with it skips the patches.
+The menus follow your Windows display language (12 languages; English for any other).
+Press L in the main menu to switch (your choice is remembered), or start it with:
+Install-Patches.bat -Lang EN
+Languages other than English and Traditional Chinese are machine-translated.
 
 MEMORY
 The game starts with a 3 GB Java memory limit (-Xmx3072m in ProjectZomboid64.json). On a
 server with many mods that may not be enough: the game gets laggy, and in bad cases it
 closes (OutOfMemoryError in the console). When the limit is lower than recommended for
-your PC, the installer asks whether to raise it: 8 GB on a PC with 32 GB of RAM or more,
-6 GB with 16 GB or more, 4 GB with 12 GB or more (the same values as the macOS version;
-only 8 GB was tested in the real game, on macOS). It is the game's own setting: removing the
-patches keeps it, and a Steam update or "Verify integrity of game files" puts 3 GB back
-(installing again asks again). If you put -Xmx in the game's Steam launch options
+your PC, the install plan raises it (press M to keep it): 8 GB on a PC with 32 GB of
+RAM or more, 6 GB with 16 GB or more, 4 GB with 12 GB or more (the same values as the
+macOS version; only 8 GB was tested in the real game, on macOS). It is the game's own
+setting: removing the patches keeps it, and a Steam update or "Verify integrity of
+game files" puts 3 GB back (installing again raises it again). If you put -Xmx in
+the game's Steam launch options
 yourself, that value wins over ProjectZomboid64.json.
 To change the limit later (recommended value, your own value in MB, or back to the
 default 3 GB), run the installer and choose 5 in the main menu. It works with or
@@ -771,19 +808,18 @@ $fixListZh
 3. 雙擊 Install-Patches.bat。程式會自己透過 Steam 找到遊戲目錄，遊戲裝在別的硬碟也找得到；
    找不到時才會請你貼上路徑。
 4. 輸入 1 按 Enter（安裝或更新修補）。
-5. 輸入 1 按 Enter（客戶端修復）。
-6. 選版本時直接按 Enter，程式會依你的電腦自動選好。
-7. 問到遊戲記憶體上限時，直接按 Enter 就會調到建議值（見下面【記憶體】）。
-8. 問「確定要安裝嗎？」時，輸入 Y 按 Enter。
-9. 看到安裝完成後按 Enter，再輸入 0 按 Enter 關閉。
-10. 照平常從 Steam 開遊戲。ProjectZomboid64.bat 不讀 ProjectZomboid64.json，用它開遊戲不會載入修補。
-選單語言跟著 Windows 的顯示語言或地區格式；主選單按 L 可切換中文／英文。
+5. 畫面會列出安裝計畫：依你的電腦選好的版本，以及把遊戲記憶體上限調到建議值（見下面【記憶體】）。
+   要換版本按 V，不想調記憶體按 M；沒問題就輸入 Y 按 Enter 開始安裝。
+6. 看到安裝完成後按 Enter，再輸入 0 按 Enter 關閉。
+7. 照平常從 Steam 開遊戲。ProjectZomboid64.bat 不讀 ProjectZomboid64.json，用它開遊戲不會載入修補。
+選單語言跟著 Windows 的顯示語言（12 種語言，其他語言顯示英文）；主選單按 L 可切換，選過會記住。
+繁體中文與英文以外的翻譯由機器產生。
 
 【記憶體】
 遊戲預設最多只用 3 GB Java 記憶體（ProjectZomboid64.json 的 -Xmx3072m），MOD 多的伺服器可能不夠用：
-不夠時遊戲會變卡，嚴重時閃退（console 出現 OutOfMemoryError）。目前上限低於這台電腦的建議值時，安裝器會問要不要調高：
+不夠時遊戲會變卡，嚴重時閃退（console 出現 OutOfMemoryError）。目前上限低於這台電腦的建議值時，安裝計畫會把它調高（不想調就按 M）：
 記憶體 32 GB 以上建議 8 GB、16 GB 以上建議 6 GB、12 GB 以上建議 4 GB（和 macOS 版相同；只有 8 GB 實測過，而且是在 macOS 版）。
-這是遊戲本身的設定：移除修補時不會改回；Steam 更新或「驗證遊戲檔案的完整性」會回到 3 GB，到時再安裝一次會再問。
+這是遊戲本身的設定：移除修補時不會改回；Steam 更新或「驗證遊戲檔案的完整性」會回到 3 GB，到時再安裝一次會再調高。
 你自己在 Steam 的遊戲啟動選項寫了 -Xmx 的話，以啟動選項為準。
 之後要改上限（建議值、自己輸入 MB 數，或恢復預設 3 GB），執行安裝器、在主選單選 5；有沒有裝修補都能改，下次開遊戲生效。
 
@@ -880,6 +916,12 @@ foreach ($d in @($macClasses, $macTestClasses)) {
 # 遊戲自帶 JRE 是 25；--release 17 只是讓安裝器不依賴新 API
 & $JAVAC -encoding UTF-8 --release 17 '-Xlint:all,-serial' -Werror -d $macClasses @((Get-ChildItem "$R\patcher\installer-java" -Filter '*.java').FullName)
 Assert-Ok 'javac installer-java'
+# 字串目錄當 jar 資源（/i18n/<part>/<CODE>.json）；PatchInstallerTest 的 classpath 也是這個資料夾
+Copy-I18nParts $macClasses @('common', 'nix')
+# 殼層腳本與一行指令共用的 mdc_t（boot.* 與 nix.sh.*）
+$i18nSh = Get-I18nExport 'export-sh' @('boot.', 'nix.sh.')
+# 一行指令（install-mac.sh、install-linux.sh）只用 boot.*；nix.sh.* 是包裡 Install-Patches 啟動腳本的
+$i18nBootSh = Get-I18nExport 'export-sh' @('boot.')
 $macInstallerJar = Join-Path $DIST 'mdc-installer.jar'
 if (Test-Path -LiteralPath $macInstallerJar) { Remove-Item -LiteralPath $macInstallerJar -Force }
 & (Join-Path $JDK 'bin/jar.exe') --create --file $macInstallerJar --date=2000-01-01T00:00:00Z --main-class PatchInstaller -C $macClasses .
@@ -898,6 +940,8 @@ $pkgMac = Join-Path $DIST 'pkg-mac'
 if (Test-Path -LiteralPath $pkgMac) { Remove-Item -LiteralPath $pkgMac -Recurse -Force }
 New-Item -ItemType Directory -Path $pkgMac | Out-Null
 Copy-Item -LiteralPath $agentJar, $macInstallerJar, $macCommand -Destination $pkgMac
+Write-Utf8 "$pkgMac\mdc-i18n.sh" ($i18nSh + "`n")
+Copy-Item -LiteralPath "$R\deploy-client\sh\lang.sh" -Destination "$pkgMac\mdc-lang.sh"
 $macManifest = [ordered]@{}
 foreach ($k in $manifest.Keys) { if ($k -notin @('loader', 'legacyPackages')) { $macManifest[$k] = $manifest[$k] } }
 Write-Utf8 "$pkgMac\manifest.json" (($macManifest | ConvertTo-Json -Depth 12) + "`n")
@@ -931,14 +975,14 @@ INSTALL (easiest: one line in Terminal)
 3. Paste this line and press Return:
    /bin/bash -c "`$(curl -fsSL $macOneLineUrl)"
    It downloads the newest package, checks its SHA-256, finds the game through Steam and
-   opens the installer's menu. The menu follows your Mac's language (Chinese or
-   English); press L to switch.
-4. Type 1 and press Return (install or update patches), then 1 again (client fixes).
-5. When asked for the version, just press Return: the recommended one is picked.
-6. If it asks about the game's memory limit, press Return to raise it (see MEMORY below).
-7. When asked to confirm, type Y and press Return; when it is done, press Return, then
-   type 0 and Return to exit.
-8. Start the game from Steam as usual (both "Play Project Zomboid" and "Compatibility
+   opens the installer's menu. The menu follows your Mac's language (12 languages;
+   English for any other); press L to switch, and your choice is remembered.
+4. Type 1 and press Return (install or update patches).
+5. It shows an install plan: the recommended version and the game's memory limit raised
+   to the recommended value (see MEMORY below). Press V for another version or M to keep
+   the memory limit; otherwise type Y and press Return. When it is done, press Return,
+   then type 0 and Return to exit.
+6. Start the game from Steam as usual (both "Play Project Zomboid" and "Compatibility
    Mode" load the patches).
 If you only see a line starting with "curl:", the download did not work: check your
 connection and paste the line again. To remove the patches or see the status later,
@@ -954,26 +998,27 @@ INSTALL WITH THIS ZIP (without pasting a command)
    The installer finds the game through Steam by itself and asks you to drag
    Project Zomboid.app into the window only if it cannot.
 5. Type 1 and press Return (install or update patches).
-6. Type 1 and press Return (client fixes).
-7. When asked for the version, just press Return: the recommended one is picked for your
-   Mac (its memory, and whether another mod already replaces game classes).
-8. If it asks about the game's memory limit, press Return to raise it (see MEMORY below).
-9. When asked to confirm, type Y and press Return.
-10. When it says it is done, press Return, then type 0 and Return to exit.
-11. Start the game from Steam as usual.
+6. It shows an install plan: the version picked for your Mac (its memory, and whether
+   another mod already replaces game classes) and the game's memory limit raised to the
+   recommended value (see MEMORY below). Press V for another version or M to keep the
+   memory limit; otherwise type Y and press Return to install.
+7. When it says it is done, press Return, then type 0 and Return to exit.
+8. Start the game from Steam as usual.
 If macOS asks whether Terminal may access the Downloads folder or change other apps,
 allow it: the installer has to read the extracted files and write into
-Project Zomboid.app. The menus follow your Mac's language (Chinese or English);
-press L in the main menu to switch.
+Project Zomboid.app. The menus follow your Mac's language (12 languages; English for
+any other); press L in the main menu to switch, and your choice is remembered.
+Languages other than English and Traditional Chinese are machine-translated.
 
 MEMORY
 The game starts with a 3 GB Java memory limit (-Xmx3072m in Info.plist). On a server with
 many mods that is not enough: the game closes a few minutes after joining
 (OutOfMemoryError in Zomboid/console.txt). When the limit is lower than recommended for
-your Mac, the installer asks whether to raise it: 8 GB on a Mac with 32 GB of RAM or more,
-6 GB with 16 GB or more, 4 GB with 12 GB or more (only 8 GB was tested in the real game).
+your Mac, the install plan raises it (press M to keep it): 8 GB on a Mac with 32 GB of
+RAM or more, 6 GB with 16 GB or more, 4 GB with 12 GB or more (only 8 GB was tested in
+the real game).
 It is the game's own setting: removing the patches keeps it, and a Steam update or
-"Verify integrity of game files" puts 3 GB back (installing again asks again).
+"Verify integrity of game files" puts 3 GB back (installing again raises it again).
 To change the limit later (recommended value, your own value in MB, or back to the
 default 3 GB), run the installer and choose 5 in the main menu. It works with or
 without the patches installed and takes effect the next time the game starts.
@@ -1032,7 +1077,7 @@ Boundaries
 - Manages only our own patches; it never removes other authors' tools.
 - The installer (mdc-installer.jar) runs with the Java that comes with the game.
   Command line: bash Install-Patches.command [menu|status|install|quick|uninstall]
-  [--modules id,...] [--all] [--non-interactive] [--memory-mb N] [--lang zh|en]. The
+  [--modules id,...] [--all] [--non-interactive] [--memory-mb N] [--lang EN|CH|JP|...]. The
   one-line command opens the menu; words after it go to the installer the same way
   (/bin/bash -c "`$(curl ...)" status). Set PZ_APP to the path of Project Zomboid.app when the
   game is not in a Steam library.
@@ -1066,12 +1111,11 @@ $fixListZh
 3. 貼上這一行，按 Return：
    /bin/bash -c "`$(curl -fsSL $macOneLineUrl)"
    它會下載最新的安裝包、比對 SHA-256、透過 Steam 找到遊戲，再開安裝器的選單。
-   選單跟著 Mac 的語言；按 L 可切換中文／英文。
-4. 輸入 1 按 Return（安裝或更新修補），再輸入 1 按 Return（客戶端修復）。
-5. 選版本時直接按 Return，程式會依你的 Mac 自動選好。
-6. 問到遊戲記憶體上限時，直接按 Return 就會調到建議值（見下面【記憶體】）。
-7. 問「確定要安裝嗎？」時，輸入 Y 按 Return；看到安裝完成後按 Return，再輸入 0 按 Return 離開。
-8. 照平常從 Steam 開遊戲（「執行 Project Zomboid」和「Compatibility Mode」都會載入修補）。
+   選單跟著 Mac 的語言（12 種語言，其他語言顯示英文）；按 L 可切換，選過會記住。
+4. 輸入 1 按 Return（安裝或更新修補）。
+5. 畫面會列出安裝計畫：建議的版本，以及把遊戲記憶體上限調到建議值（見下面【記憶體】）。
+   要換版本按 V，不想調記憶體按 M；沒問題就輸入 Y 按 Return。看到安裝完成後按 Return，再輸入 0 按 Return 離開。
+6. 照平常從 Steam 開遊戲（「執行 Project Zomboid」和「Compatibility Mode」都會載入修補）。
 只看到一行 curl: 開頭的英文，就是沒下載成功：檢查網路後再貼一次。之後要移除或看狀態，再貼一次同一行就好。
 
 【用這個 zip 安裝（不想貼指令時）】
@@ -1082,20 +1126,19 @@ $fixListZh
    （直接雙擊 Install-Patches.command 不行：macOS 會擋下沒有經過公證的腳本。）
    程式會自己透過 Steam 找到遊戲；找不到時才會請你把 Project Zomboid.app 拖進視窗。
 5. 輸入 1 按 Return（安裝或更新修補）。
-6. 輸入 1 按 Return（客戶端修復）。
-7. 選版本時直接按 Return，程式會依你的 Mac 自動選好。
-8. 問到遊戲記憶體上限時，直接按 Return 就會調到建議值（見下面【記憶體】）。
-9. 問「確定要安裝嗎？」時，輸入 Y 按 Return。
-10. 看到安裝完成後按 Return，再輸入 0 按 Return 離開。
-11. 照平常從 Steam 開遊戲。
+6. 畫面會列出安裝計畫：依你的 Mac 選好的版本，以及把遊戲記憶體上限調到建議值（見下面【記憶體】）。
+   要換版本按 V，不想調記憶體按 M；沒問題就輸入 Y 按 Return 開始安裝。
+7. 看到安裝完成後按 Return，再輸入 0 按 Return 離開。
+8. 照平常從 Steam 開遊戲。
 macOS 問「終端機」能不能取用「下載項目」或修改其他 App 時請允許：安裝器要讀解壓出來的檔案、寫進 Project Zomboid.app。
-選單語言跟著 Mac 的語言；主選單按 L 可切換中文／英文。
+選單語言跟著 Mac 的語言（12 種語言，其他語言顯示英文）；主選單按 L 可切換，選過會記住。
+繁體中文與英文以外的翻譯由機器產生。
 
 【記憶體】
 遊戲預設最多只用 3 GB Java 記憶體（Info.plist 的 -Xmx3072m），MOD 多的伺服器不夠用，連線幾分鐘後會閃退
-（Zomboid/console.txt 出現 OutOfMemoryError）。目前上限低於這台 Mac 的建議值時，安裝器會問要不要調高：
+（Zomboid/console.txt 出現 OutOfMemoryError）。目前上限低於這台 Mac 的建議值時，安裝計畫會把它調高（不想調就按 M）：
 記憶體 32 GB 以上建議 8 GB、16 GB 以上建議 6 GB、12 GB 以上建議 4 GB（只有 8 GB 在遊戲裡實測過）。
-這是遊戲本身的設定：移除修補時不會改回；Steam 更新或「驗證遊戲檔案的完整性」會回到 3 GB，到時再安裝一次會再問。
+這是遊戲本身的設定：移除修補時不會改回；Steam 更新或「驗證遊戲檔案的完整性」會回到 3 GB，到時再安裝一次會再調高。
 之後要改上限（建議值、自己輸入 MB 數，或恢復預設 3 GB），執行安裝器、在主選單選 5；有沒有裝修補都能改，下次開遊戲生效。
 
 【遊戲更新】
@@ -1137,7 +1180,7 @@ $modulesMacZh
 安全邊界
 - 只管理自家 patch，不移除其它作者的工具。
 - 安裝器（mdc-installer.jar）用遊戲自帶的 Java 執行。命令列：bash Install-Patches.command [menu|status|install|quick|uninstall]
-  [--modules id,...] [--all] [--non-interactive] [--memory-mb N] [--lang zh|en]。一行指令會開選單，
+  [--modules id,...] [--all] [--non-interactive] [--memory-mb N] [--lang EN|CH|JP|...]。一行指令會開選單，
   後面加的參數也會原樣交給安裝器（/bin/bash -c "`$(curl ...)" status）。遊戲不在 Steam 資料庫裡時，用 PZ_APP 指定 Project Zomboid.app 的路徑。
 - 只在 Info.plist 加或拿掉自己那一條 -javaagent（排在 JVMOptions 最前面，比其他 agent 先啟動），以及你同意時改 -Xmx 的值；不改遊戲 JAR。
   其他 Java agent（-javaagent、-agentlib、-agentpath）照樣保留，但不支援和它們修改同一個 class：在本包之前就被改過的 class
@@ -1197,6 +1240,8 @@ $pkgLinux = Join-Path $DIST 'pkg-linux'
 if (Test-Path -LiteralPath $pkgLinux) { Remove-Item -LiteralPath $pkgLinux -Recurse -Force }
 New-Item -ItemType Directory -Path $pkgLinux | Out-Null
 Copy-Item -LiteralPath $agentJar, $macInstallerJar, $linuxCommand -Destination $pkgLinux
+Write-Utf8 "$pkgLinux\mdc-i18n.sh" ($i18nSh + "`n")
+Copy-Item -LiteralPath "$R\deploy-client\sh\lang.sh" -Destination "$pkgLinux\mdc-lang.sh"
 Write-Utf8 "$pkgLinux\manifest.json" (($macManifest | ConvertTo-Json -Depth 12) + "`n")
 if ((Get-FileHash -LiteralPath "$pkgLinux\$AGENT_JAR_NAME" -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath "$pkg\$AGENT_JAR_NAME" -Algorithm SHA256).Hash) {
     throw 'Windows 與 Linux 套件的 agent jar 不同'
@@ -1228,14 +1273,14 @@ owned by your user and Steam can still update the game).
 3. Paste this line and press Enter:
    bash -c "`$(curl -fsSL $linuxOneLineUrl)"
    It downloads the newest package, checks its SHA-256, finds the game through Steam and
-   opens the installer's menu. The menu follows your system language (Chinese or
-   English); press L to switch.
-4. Type 1 and press Enter (install or update patches), then 1 again (client fixes).
-5. When asked for the version, just press Enter: the recommended one is picked.
-6. If it asks about the game's memory limit, press Enter to raise it (see MEMORY below).
-7. When asked to confirm, type Y and press Enter; when it is done, press Enter, then
-   type 0 and Enter to exit.
-8. Start the game from Steam as usual.
+   opens the installer's menu. The menu follows your system language (12 languages;
+   English for any other); press L to switch, and your choice is remembered.
+4. Type 1 and press Enter (install or update patches).
+5. It shows an install plan: the recommended version and the game's memory limit raised
+   to the recommended value (see MEMORY below). Press V for another version or M to keep
+   the memory limit; otherwise type Y and press Enter. When it is done, press Enter,
+   then type 0 and Enter to exit.
+6. Start the game from Steam as usual.
 If you only see a line starting with "curl:", the download did not work: check your
 connection and paste the line again. To remove the patches or see the status later,
 paste the same line again.
@@ -1250,24 +1295,26 @@ Do not run this as root or with sudo (the installer refuses with code 7).
    The installer finds the game through Steam by itself (set PZ_DIR to the game folder if
    the game is not in a Steam library, or paste the path when prompted).
 4. Type 1 and press Enter (install or update patches).
-5. Type 1 and press Enter (client fixes).
-6. When asked for the version, just press Enter: the recommended one is picked for your
-   computer (its memory, and whether another mod already replaces game classes).
-7. If it asks about the game's memory limit, press Enter to raise it (see MEMORY below).
-8. When asked to confirm, type Y and press Enter.
-9. When it says it is done, press Enter, then type 0 and Enter to exit.
-10. Start the game from Steam as usual.
-The menus follow your system language (Chinese or English); press L in the main menu to switch.
+5. It shows an install plan: the version picked for your computer (its memory, and whether
+   another mod already replaces game classes) and the game's memory limit raised to the
+   recommended value (see MEMORY below). Press V for another version or M to keep the
+   memory limit; otherwise type Y and press Enter to install.
+6. When it says it is done, press Enter, then type 0 and Enter to exit.
+7. Start the game from Steam as usual.
+The menus follow your system language (12 languages; English for any other); press L in
+the main menu to switch, and your choice is remembered.
+Languages other than English and Traditional Chinese are machine-translated.
 
 MEMORY
 The game starts with a 3 GB Java memory limit (-Xmx3072m in ProjectZomboid64.json). On a
 server with many mods that may not be enough: the game gets laggy, and in bad cases it
 closes (OutOfMemoryError in the console). When the limit is lower than recommended for
-your computer, the installer asks whether to raise it: 8 GB on a PC with 32 GB of RAM or more,
-6 GB with 16 GB or more, 4 GB with 12 GB or more (the same values as the macOS version;
-only 8 GB was tested in the real game, on macOS). It is the game's own setting: removing the
-patches keeps it, and a Steam update or "Verify integrity of game files" puts 3 GB back
-(installing again asks again). In the game's Steam launch options, everything before a
+your computer, the install plan raises it (press M to keep it): 8 GB on a PC with 32 GB
+of RAM or more, 6 GB with 16 GB or more, 4 GB with 12 GB or more (the same values as the
+macOS version; only 8 GB was tested in the real game, on macOS). It is the game's own
+setting: removing the patches keeps it, and a Steam update or "Verify integrity of
+game files" puts 3 GB back (installing again raises it again). In the game's Steam
+launch options, everything before a
 "--" goes to Java, so an -Xmx there (for example: -Xmx8g --) wins over ProjectZomboid64.json
 and over item 5 of the installer's menu. Without the "--", the game takes -Xmx as a game
 option it does not know and ignores it.
@@ -1330,7 +1377,7 @@ Boundaries
 - Never run as root or with sudo; the installer refuses with code 7.
 - The installer (mdc-installer.jar) runs with the Java that comes with the game.
   Command line: bash Install-Patches.sh [menu|status|install|quick|uninstall]
-  [--modules id,...] [--all] [--non-interactive] [--memory-mb N] [--lang zh|en]. The
+  [--modules id,...] [--all] [--non-interactive] [--memory-mb N] [--lang EN|CH|JP|...]. The
   one-line command opens the menu; words after it go to the installer the same way
   (bash -c "`$(curl ...)" status). Set PZ_DIR to the game folder path when the
   game is not in a Steam library.
@@ -1374,12 +1421,11 @@ $fixListZh
 3. 貼上這一行，按 Enter：
    bash -c "`$(curl -fsSL $linuxOneLineUrl)"
    它會下載最新的安裝包、比對 SHA-256、透過 Steam 找到遊戲，再開安裝器的選單。
-   選單跟著系統的語言；按 L 可切換中文／英文。
-4. 輸入 1 按 Enter（安裝或更新修補），再輸入 1 按 Enter（客戶端修復）。
-5. 選版本時直接按 Enter，程式會依你的電腦自動選好。
-6. 問到遊戲記憶體上限時，直接按 Enter 就會調到建議值（見下面【記憶體】）。
-7. 問「確定要安裝嗎？」時，輸入 Y 按 Enter；看到安裝完成後按 Enter，再輸入 0 按 Enter 離開。
-8. 照平常從 Steam 開遊戲。
+   選單跟著系統的語言（12 種語言，其他語言顯示英文）；按 L 可切換，選過會記住。
+4. 輸入 1 按 Enter（安裝或更新修補）。
+5. 畫面會列出安裝計畫：建議的版本，以及把遊戲記憶體上限調到建議值（見下面【記憶體】）。
+   要換版本按 V，不想調記憶體按 M；沒問題就輸入 Y 按 Enter。看到安裝完成後按 Enter，再輸入 0 按 Enter 離開。
+6. 照平常從 Steam 開遊戲。
 只看到一行 curl: 開頭的英文，就是沒下載成功：檢查網路後再貼一次。之後要移除或看狀態，再貼一次同一行就好。
 
 【用這個 tar.gz 安裝（不想貼指令時）】
@@ -1392,19 +1438,18 @@ $fixListZh
    程式會自己透過 Steam 找到遊戲；遊戲不在 Steam 資料庫裡時，可以用 PZ_DIR 環境變數指定遊戲資料夾，
    找不到時也會請你貼上路徑。
 4. 輸入 1 按 Enter（安裝或更新修補）。
-5. 輸入 1 按 Enter（客戶端修復）。
-6. 選版本時直接按 Enter，程式會依你的電腦自動選好。
-7. 問到遊戲記憶體上限時，直接按 Enter 就會調到建議值（見下面【記憶體】）。
-8. 問「確定要安裝嗎？」時，輸入 Y 按 Enter。
-9. 看到安裝完成後按 Enter，再輸入 0 按 Enter 離開。
-10. 照平常從 Steam 開遊戲。
-選單語言跟著系統的語言；主選單按 L 可切換中文／英文。
+5. 畫面會列出安裝計畫：依你的電腦選好的版本，以及把遊戲記憶體上限調到建議值（見下面【記憶體】）。
+   要換版本按 V，不想調記憶體按 M；沒問題就輸入 Y 按 Enter 開始安裝。
+6. 看到安裝完成後按 Enter，再輸入 0 按 Enter 離開。
+7. 照平常從 Steam 開遊戲。
+選單語言跟著系統的語言（12 種語言，其他語言顯示英文）；主選單按 L 可切換，選過會記住。
+繁體中文與英文以外的翻譯由機器產生。
 
 【記憶體】
 遊戲預設最多只用 3 GB Java 記憶體（ProjectZomboid64.json 的 -Xmx3072m），MOD 多的伺服器可能不夠用：
-不夠時遊戲會變卡，嚴重時閃退（console 出現 OutOfMemoryError）。目前上限低於這台電腦的建議值時，安裝器會問要不要調高：
+不夠時遊戲會變卡，嚴重時閃退（console 出現 OutOfMemoryError）。目前上限低於這台電腦的建議值時，安裝計畫會把它調高（不想調就按 M）：
 記憶體 32 GB 以上建議 8 GB、16 GB 以上建議 6 GB、12 GB 以上建議 4 GB（和 macOS 版相同；只有 8 GB 實測過，而且是在 macOS 版）。
-這是遊戲本身的設定：移除修補時不會改回；Steam 更新或「驗證遊戲檔案的完整性」會回到 3 GB，到時再安裝一次會再問。
+這是遊戲本身的設定：移除修補時不會改回；Steam 更新或「驗證遊戲檔案的完整性」會回到 3 GB，到時再安裝一次會再調高。
 Steam 啟動選項裡，「--」前面的參數會交給 Java：在那裡寫 -Xmx（例如 -Xmx8g --）會蓋過 ProjectZomboid64.json 和安裝器選單 5 設的值；
 沒寫「--」時，遊戲把 -Xmx 當成不認得的遊戲參數忽略。
 之後要改上限（建議值、自己輸入 MB 數，或恢復預設 3 GB），執行安裝器、在主選單選 5；有沒有裝修補都能改，下次開遊戲生效。
@@ -1449,7 +1494,7 @@ $modulesZh
 - 只管理自家 patch，不移除其它作者的工具。
 - 不可用 root 或 sudo 執行，安裝器會以代碼 7 拒絕。
 - 安裝器（mdc-installer.jar）用遊戲自帶的 Java 執行。命令列：bash Install-Patches.sh [menu|status|install|quick|uninstall]
-  [--modules id,...] [--all] [--non-interactive] [--memory-mb N] [--lang zh|en]。一行指令會開選單，
+  [--modules id,...] [--all] [--non-interactive] [--memory-mb N] [--lang EN|CH|JP|...]。一行指令會開選單，
   後面加的參數也會原樣交給安裝器（bash -c "`$(curl ...)" status）。遊戲不在 Steam 資料庫裡時，用 PZ_DIR 指定遊戲資料夾的路徑。
 - 只在 ProjectZomboid64.json 頂層 vmArgs 最前面加或拿掉自己那一條 -javaagent（比其他 agent 先啟動），以及你同意時改 -Xmx 的值；不改遊戲 JAR。
   其他 Java agent（-javaagent、-agentlib、-agentpath）照樣保留，但不支援和它們修改同一個 class：在本包之前就被改過的 class
@@ -1509,11 +1554,17 @@ $zipDist = Join-Path $DIST $zipName
 if (Test-Path -LiteralPath $zipDist) { Remove-Item -LiteralPath $zipDist -Force }
 Compress-Archive -Path "$pkg\*" -DestinationPath $zipDist
 $zipSha = (Get-FileHash -LiteralPath $zipDist -Algorithm SHA256).Hash.ToLowerInvariant()
-$bootWin = [System.IO.File]::ReadAllText("$R\deploy-client\install-online.ps1").Replace("`r`n", "`n").Replace('@PACKAGE_VERSION@', $PACKAGE_VERSION).Replace('@ZIP_NAME@', $zipName).Replace('@ZIP_SHA256@', $zipSha).Replace('@GAME_VERSION@', $GAME_VERSION)
-# Windows PowerShell 5.1 的 irm 把下載內容當 Latin-1：非 ASCII 一律轉 \uXXXX，執行時由模板的 L 還原
-$bootWin = [regex]::Replace($bootWin, '[^\x00-\x7F]', { param($m) '\u{0:x4}' -f [int][char]$m.Value })
+# Windows PowerShell 5.1 的 irm 把下載內容當 Latin-1：模板與插進去的偵測段都要是 ASCII；文字由 export-ps 寫成 \uXXXX，執行時 T 還原
+$bootWin = [System.IO.File]::ReadAllText("$R\deploy-client\install-online.ps1").Replace("`r`n", "`n")
+if ($bootWin -match '[^\x00-\x7F]') { throw 'install-online.ps1 要是純 ASCII：玩家看得到的文字放 i18n/installer/boot' }
+$bootWin = Expand-Marker $bootWin 'I18N_PS' { Get-I18nExport 'export-ps' @('boot.') }
+$bootWin = Expand-Marker $bootWin 'LANG_DETECT' {
+    $region = Get-Region "$R\deploy-client\Manage-Patches.ps1" 'mdc-lang-detect'
+    if ($region -match '[^\x00-\x7F]') { throw 'Manage-Patches.ps1 的 #region mdc-lang-detect 要是純 ASCII（會插進一行指令）' }
+    $region
+}
+$bootWin = $bootWin.Replace('@PACKAGE_VERSION@', $PACKAGE_VERSION).Replace('@ZIP_NAME@', $zipName).Replace('@ZIP_SHA256@', $zipSha).Replace('@GAME_VERSION@', $GAME_VERSION)
 if ($bootWin -match '@[A-Z0-9_]+@' -or $zipSha -notmatch '^[0-9a-f]{64}$') { throw 'install-windows.ps1：佔位符沒填完，或 zip 的 SHA 格式不對' }
-if (@($bootWin -split "`n" | Where-Object { $_ -match '\\u[0-9a-f]{4}' -and $_ -notmatch "\(L '" }).Count) { throw 'install-windows.ps1：中文只能放在 L 的第一個參數' }
 $bootWinDist = Join-Path $DIST 'install-windows.ps1'
 Write-Utf8 $bootWinDist $bootWin
 if (@([System.IO.File]::ReadAllBytes($bootWinDist) | Where-Object { $_ -ge 0x80 -or $_ -eq 13 }).Count) { throw 'install-windows.ps1 必須是純 ASCII、LF' }
@@ -1533,13 +1584,17 @@ if (Test-Path -LiteralPath $zipMacDist) { Remove-Item -LiteralPath $zipMacDist -
 & $JAVA -cp $OUT UnixZip $pkgMac $zipMacDist
 Assert-Ok 'UnixZip macOS'
 $zipMacSha = (Get-FileHash -LiteralPath $zipMacDist -Algorithm SHA256).Hash.ToLowerInvariant()
-$bootstrap = [System.IO.File]::ReadAllText("$R\deploy-client\mac\install-online.sh").Replace('@PACKAGE_VERSION@', $PACKAGE_VERSION).Replace('@ZIP_NAME@', $zipNameMac).Replace('@ZIP_SHA256@', $zipMacSha).Replace('@GAME_VERSION@', $GAME_VERSION)
+$bootstrap = Expand-Marker ([System.IO.File]::ReadAllText("$R\deploy-client\mac\install-online.sh")) 'I18N_SH' { $i18nBootSh }
+$bootstrap = Expand-Marker $bootstrap 'LANG_SH' { [System.IO.File]::ReadAllText("$R\deploy-client\sh\lang.sh").TrimEnd("`n") }
+$bootstrap = $bootstrap.Replace('@PACKAGE_VERSION@', $PACKAGE_VERSION).Replace('@ZIP_NAME@', $zipNameMac).Replace('@ZIP_SHA256@', $zipMacSha).Replace('@GAME_VERSION@', $GAME_VERSION)
 if ($bootstrap -match '@[A-Z0-9_]+@' -or $bootstrap.Contains("`r") -or $zipMacSha -notmatch '^[0-9a-f]{64}$') { throw 'install-mac.sh：佔位符沒填完、有 CR，或 zip 的 SHA 格式不對' }
 $bootstrapDist = Join-Path $DIST 'install-mac.sh'
 Write-Utf8 $bootstrapDist $bootstrap
 & $BASH -n $bootstrapDist
 Assert-Ok 'bash -n install-mac.sh'
 # 啟動腳本與一行指令：假的 HOME、Steam 資料庫與 .app（路徑含空白、括號、中文），假 java／curl 記下收到的參數
+& $BASH "$R\patcher\tests-installer-java\lang-test.sh" (Join-Path $R 'work/lang-test').Replace('\', '/')
+Assert-Ok 'lang-test.sh'
 & $BASH "$R\patcher\tests-installer-java\command-test.sh" $pkgMac (Join-Path $R 'work/mac-command-test') $bootstrapDist.Replace('\', '/') $zipMacDist.Replace('\', '/')
 Assert-Ok 'command-test.sh'
 $zipMac = Join-Path $outDir $zipNameMac
@@ -1549,7 +1604,9 @@ if (Test-Path -LiteralPath $tarLinuxDist) { Remove-Item -LiteralPath $tarLinuxDi
 & $BASH -c 'set -o pipefail; cd "$1" && tar --sort=name --mtime="2000-01-01 00:00:00Z" --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX -cf - . | gzip -n > "$2"' _ $pkgLinux.Replace('\', '/') $tarLinuxDist.Replace('\', '/')
 Assert-Ok 'tar.gz Linux'
 $tarLinuxSha = (Get-FileHash -LiteralPath $tarLinuxDist -Algorithm SHA256).Hash.ToLowerInvariant()
-$bootLinux = [System.IO.File]::ReadAllText("$R\deploy-client\linux\install-online.sh").Replace('@PACKAGE_VERSION@', $PACKAGE_VERSION).Replace('@ZIP_NAME@', $tarNameLinux).Replace('@ZIP_SHA256@', $tarLinuxSha).Replace('@GAME_VERSION@', $GAME_VERSION)
+$bootLinux = Expand-Marker ([System.IO.File]::ReadAllText("$R\deploy-client\linux\install-online.sh")) 'I18N_SH' { $i18nBootSh }
+$bootLinux = Expand-Marker $bootLinux 'LANG_SH' { [System.IO.File]::ReadAllText("$R\deploy-client\sh\lang.sh").TrimEnd("`n") }
+$bootLinux = $bootLinux.Replace('@PACKAGE_VERSION@', $PACKAGE_VERSION).Replace('@ZIP_NAME@', $tarNameLinux).Replace('@ZIP_SHA256@', $tarLinuxSha).Replace('@GAME_VERSION@', $GAME_VERSION)
 if ($bootLinux -match '@[A-Z0-9_]+@' -or $bootLinux.Contains("`r") -or $tarLinuxSha -notmatch '^[0-9a-f]{64}$') { throw 'install-linux.sh：佔位符沒填完、有 CR，或 tar.gz 的 SHA 格式不對' }
 $bootLinuxDist = Join-Path $DIST 'install-linux.sh'
 Write-Utf8 $bootLinuxDist $bootLinux

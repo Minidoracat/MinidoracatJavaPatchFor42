@@ -1,0 +1,14 @@
+{
+  "boot.download-failed": "Error al descargar. Comprueba tu conexión\ny pega el comando de nuevo.",
+  "boot.download-failed-detail": "Error al descargar. Comprueba tu conexión\ny pega el comando de nuevo. ({detail})",
+  "boot.downloading": "Descargando {file}",
+  "boot.error": "[X] {detail}",
+  "boot.extract-failed": "No se puede extraer el paquete.",
+  "boot.ise": "Usa una ventana normal de Windows PowerShell (no el ISE)\ny pega el comando de nuevo.",
+  "boot.linux-is-mac": "Esto es macOS. Usa el comando de macOS (install-mac.sh):\n{command}",
+  "boot.linux-no-downloader": "No tienes curl ni wget instalados, así que no se puede\ndescargar el paquete. Usa el tar.gz de la página de versiones.",
+  "boot.linux-no-sha": "No tienes sha256sum ni shasum instalados, así que no se puede\ncomprobar la descarga. Usa el tar.gz de la página de versiones.",
+  "boot.mac-no-sha": "Falta shasum, así que no se puede comprobar la descarga.\nUsa el zip de la página de versiones.",
+  "boot.sha-mismatch": "La descarga está incompleta o no corresponde a esta versión.\nInténtalo de nuevo en unos minutos.\nSHA-256: {got}\nEsperado: {want}",
+  "boot.tmpdir-failed": "No se puede crear una carpeta temporal."
+}

@@ -5,5 +5,7 @@
 *.java text
 *.md text
 *.command text eol=lf
+# 安裝器字串目錄：scripts/i18n.ps1 check 拒收 CR，core.autocrlf=true 的 checkout 也要是 LF
+i18n/** text eol=lf
 patcher/tests-installer-java/Info.plist.* -text
 patcher/tests-installer-java/ProjectZomboid64.json.* -text

@@ -49,7 +49,7 @@ irm https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/dow
 bash -c "$(curl -fsSL https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/download/install-linux.sh)"
 ```
 
-In the menu, choose `1` (install or update), then `1` (client fixes), press Enter to accept the recommended variant, press Enter when it asks about the game's memory limit to raise it to the recommended value, and type `Y` to confirm. To remove everything, paste the same line and choose `3`.
+The menu uses your computer's language (12 languages; press `L` to switch, and your choice is remembered). Choose `1` (install or update) and the installer shows an install plan: the recommended variant and the game's memory limit raised to the recommended value. Type `Y` to install, or press the letters on screen to change the variant or the memory limit. If the package you run is older than what is installed, the plan says so before you confirm. To remove everything, paste the same line and choose `3`. Languages other than English and Traditional Chinese are machine-translated; if a translation reads wrong, English and Traditional Chinese are authoritative.
 
 - You do not need to uninstall before a game update: when the game changes, the patches switch themselves off and the game runs vanilla. When a game update or Steam's file check has turned them off, paste the line again (for a new game version, once a package for it is released).
 - If you use PZ_Optimization or another mod that replaces game classes, install the compatible variant (the installer recommends it).
@@ -103,10 +103,13 @@ bash patcher/tests/install-roundtrip.sh   # two install/uninstall rounds in a te
 ```
 
 ```bash
-# copy mdc-javapatch-agent.jar, agent-manifest.txt, install.sh and uninstall.sh from dist/ into one folder on the server:
-bash install.sh    # agent SHA, jar identity and conflict gates; installs into serverfiles/mdc-javapatch/, active at the next start
-bash uninstall.sh  # moves that folder aside to patch-disabled-*; vanilla at the next start
+# copy the files in dist/ (not its java/ folder) into one folder on the server and run from there:
+bash manage-server.sh   # menu: install or update, disable, status, language; uses the server's language
+bash install.sh         # without the menu: agent SHA, jar identity and conflict gates; installs into serverfiles/mdc-javapatch/, active at the next start
+bash uninstall.sh       # without the menu: moves that folder aside to patch-disabled-*; vanilla at the next start
 ```
+
+When an older build is installed, the menu's "Install or update" replaces it in one step: the new package passes the three gates before it is swapped in, the old one is kept in `patch-disabled-*`, and if the swap fails the old package is moved back.
 
 Start the server through `native-observer/deploy/run-with-pfguard.sh`: it adds `-javaagent` to `JAVA_TOOL_OPTIONS`
 only after the agent jar and the game jar match their SHAs, and starts vanilla otherwise; the JVM configuration

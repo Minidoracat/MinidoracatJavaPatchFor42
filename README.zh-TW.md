@@ -47,7 +47,7 @@ irm https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/dow
 bash -c "$(curl -fsSL https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/download/install-linux.sh)"
 ```
 
-在選單輸入 `1`（安裝或更新）、`1`（客戶端修復），直接按 Enter 選建議的版本，問到遊戲記憶體上限時按 Enter 調到建議值，再輸入 `Y` 確認。要全部移除，貼同一行，選 `3`。
+選單會用電腦的語言顯示（12 種語言，按 `L` 可以換，選過會記住）。輸入 `1`（安裝或更新），安裝器會列出一張安裝計畫：建議的版本，以及把遊戲記憶體上限調到建議值；沒問題就輸入 `Y` 開始安裝，要改版本或記憶體按畫面上的字母。手上的安裝包比已裝的舊時，安裝計畫會先提醒。要全部移除，貼同一行，選 `3`。繁體中文與英文以外的翻譯由機器產生，意思有出入時以英文或繁體中文為準。
 
 - 遊戲更新前不必先移除：遊戲一更新，修補就自動停用、照原版執行。遊戲更新或 Steam 驗證檔案讓修補停用時，再貼一次這一行（遊戲換了新版本時，要等對應的新包發布）。
 - 有裝 PZ_Optimization 或其他替換遊戲 class 的 MOD 時，裝相容版（安裝器會建議）。
@@ -99,10 +99,13 @@ bash patcher/tests/install-roundtrip.sh   # 在暫存 serverfiles 上跑兩輪�
 ```
 
 ```bash
-# 把 dist/ 的 mdc-javapatch-agent.jar、agent-manifest.txt、install.sh、uninstall.sh 複製到伺服器同一個資料夾：
-bash install.sh    # agent SHA、jar 同源、衝突三道閘；裝到 serverfiles/mdc-javapatch/，下次開服生效
-bash uninstall.sh  # 整個目錄搬到 patch-disabled-*；下次開服回到原版
+# 把 dist/ 裡的檔案（不含 java/ 資料夾）複製到伺服器同一個資料夾，在那裡執行：
+bash manage-server.sh   # 選單：安裝或更新、停用、狀態、語言；用伺服器的語言顯示
+bash install.sh         # 不用選單時：agent SHA、jar 同源、衝突三道閘；裝到 serverfiles/mdc-javapatch/，下次開服生效
+bash uninstall.sh       # 不用選單時：整個目錄搬到 patch-disabled-*；下次開服回到原版
 ```
+
+選單的「安裝或更新」已裝舊版時一步換新：新包先過三道閘才換上，舊包搬到 `patch-disabled-*` 保留，換不上就自動搬回舊包。
 
 開服要經 `native-observer/deploy/run-with-pfguard.sh`：它驗過 agent jar 與遊戲 jar 的 SHA 才把 `-javaagent` 加進 `JAVA_TOOL_OPTIONS`，不符就以原版開服；JVM 設定檔不用改。不用這個啟動閘時，自己在 JVM 參數加 `-javaagent:<serverfiles>/mdc-javapatch/mdc-javapatch-agent.jar`（agent 自己也會比對 jar SHA，不符就不啟用）。
 

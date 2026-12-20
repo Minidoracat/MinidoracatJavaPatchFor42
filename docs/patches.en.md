@@ -88,6 +88,14 @@ other helpers live in our own packages (e.g. `zombie.mdc`) and load from the age
   vanilla, with no JVM configuration to rewrite. A running JVM is unaffected: the agent jar is opened at startup and
   stays readable after the move, so the loose-class era's "cold path hits `NoClassDefFoundError` after deletion"
   hazard is gone. Kill switch: `-Dmdc.agent=off`.
+- **Server menu and one-step update**: `manage-server.sh` is a menu for server owners (install or update, disable,
+  status, language; 12 languages). It calls the same `install.sh` and `uninstall.sh` and only reads a result code
+  back through `MDC_RESULT_FILE` to show it in the chosen language. When another build is installed, the menu runs
+  `install.sh` with `MDC_UPDATE=1`: the new package passes the same three gates and is copied to a temporary folder
+  first, then the old package is moved to `patch-disabled-<time>-update` and the new one is moved in. If that fails,
+  the old package is moved back; only if that also fails does it print both paths for the owner to move by hand. A
+  server that starts at the exact moment of the swap starts vanilla that once. Without `MDC_UPDATE`, `install.sh`
+  behaves and prints exactly as before (pinned by part I of `deploy/install-gate-test.sh`).
 
 Patches are not recompiled decompiler output (that path is full of decompiler artifacts). They are
 **bytecode patches**: ASM reads the vanilla class from the jar and applies only
@@ -117,6 +125,7 @@ method entry) and **tail call** (a static call inserted before each `RETURN`); e
 | Launch gate + agent | Both SHAs are checked again at every start; on mismatch the server starts vanilla. The agent also checks the jar SHA itself, that no class to patch is loaded yet and that no class path directory holds a loose class shadowing the patch, all or nothing; if defining helpers fails it restores the classes it replaced |
 | `AgentLoadCheck` | Loads and verifies every class under the official signed jar + `-javaagent`, signers unchanged, `IntegrityReport` reports original; six off paths are actually run: kill switch, wrong jar, another agent loading a class to patch first, a loose class on the class path (one under `zombie/mdc`, one named like a patched class), and restore after a helper definition failure (fault injection) |
 | `uninstall.sh` | Moves the install directory aside atomically; one-step rollback |
+| `MDC_UPDATE=1` one-step update | The old package is untouched until the new one passes the gates and is fully copied; a failed swap moves the old one back; an interruption (Ctrl+C, lost connection) moves it back based on the actual files |
 
 ---
 

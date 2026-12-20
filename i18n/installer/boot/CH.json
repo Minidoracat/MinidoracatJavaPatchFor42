@@ -1,0 +1,14 @@
+{
+  "boot.download-failed": "下載失敗，請檢查網路後再貼一次指令。",
+  "boot.download-failed-detail": "下載失敗，請檢查網路後再貼一次指令。（{detail}）",
+  "boot.downloading": "下載中：{file}",
+  "boot.error": "[X] {detail}",
+  "boot.extract-failed": "解壓失敗。",
+  "boot.ise": "請改用一般的 Windows PowerShell 視窗（不是 ISE），再貼一次指令。",
+  "boot.linux-is-mac": "這裡是 macOS，請改用 macOS 的一行指令（install-mac.sh）：\n{command}",
+  "boot.linux-no-downloader": "這台電腦沒有 curl 或 wget，無法下載。請改用發布頁的 tar.gz 安裝。",
+  "boot.linux-no-sha": "這台電腦沒有 sha256sum 或 shasum，無法檢查下載的檔案。\n請改用發布頁的 tar.gz 安裝。",
+  "boot.mac-no-sha": "這台電腦沒有 shasum，無法檢查下載的檔案。\n請改用發布頁的 zip 安裝。",
+  "boot.sha-mismatch": "下載的檔案不完整或和這一版不符，過幾分鐘再試一次。\nSHA-256：{got}\n應為：{want}",
+  "boot.tmpdir-failed": "無法建立暫存資料夾。"
+}

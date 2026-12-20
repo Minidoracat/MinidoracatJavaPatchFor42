@@ -144,6 +144,11 @@ function Test-ArgModules([string]$mods) {
 function Test-JsonIsOriginal { return ((Get-GameText $LAUNCHER_REL) -ceq $ORIG_JSON) }
 
 # ---------------------------------------------------------------- 執行安裝器
+# 設了 MDC_TEST_OUTLOG 就把每次安裝器輸出（沙箱路徑換成 <TMP>）附加到該檔，用來比對改版前後的輸出
+function Write-OutLog([string]$what, [int]$code, [string]$out) {
+    if (-not $env:MDC_TEST_OUTLOG) { return }
+    [System.IO.File]::AppendAllText($env:MDC_TEST_OUTLOG, "### $($script:Case) | $what | exit $code`n$($out.Replace($TempRoot, '<TMP>'))`n", (New-Object System.Text.UTF8Encoding($false)))
+}
 # 預設 -Lang zh：中文斷言不受 Windows 顯示語言影響；英文案例明確傳 'en'。
 # InputLines：互動案例依序餵給 Read-Host 的回答（stdin 讀完後 Read-Host 回 null，安裝器會以錯誤結束，不會卡住）。
 function Invoke-Installer([string[]]$Arguments, [string]$Lang = 'zh', [string[]]$InputLines) {
@@ -154,8 +159,15 @@ function Invoke-Installer([string[]]$Arguments, [string]$Lang = 'zh', [string[]]
     else { $out = (& powershell.exe @full 2>&1 | Out-String) }
     $code = $LASTEXITCODE
     $script:LastOut = $out
+    Write-OutLog "$($Arguments -join ' ') -Lang $Lang" $code $out
     Write-Host "  > Manage-Patches.ps1 $($Arguments -join ' ') -Lang $Lang  => exit $code" -ForegroundColor DarkGray
-    return @{ Code = $code; Out = $out }
+    return @{ Code = $code; Out = (ConvertTo-FlatText $out); Raw = $out }
+}
+# 翻譯文字用 \n 斷到 72 欄，斷言照整句比對：換行連同續行縮排攤平；前一字是中日韓寬字就直接接上（斷在寬字之後不吃字），
+# 否則換成一個空白（斷在空白處）。要驗行結構的斷言用 .Raw。
+$WIDE_BEFORE_NL = '(?<=[\u1100-\u115F\u2E80-\u303E\u3041-\u33FF\u3400-\u4DBF\u4E00-\u9FFF\uA000-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6])\r?\n *(?=\S)'
+function ConvertTo-FlatText([string]$s) {
+    return ([regex]::Replace(([regex]::Replace($s, $WIDE_BEFORE_NL, '')), '\r?\n *', ' '))
 }
 function Invoke-Install([string[]]$mods, [string]$pkgDir) {
     return Invoke-Installer @('-NonInteractive', '-Action', 'install', '-GameDir', $GameDir, '-PackageDir', $pkgDir, '-Modules', ($mods -join ','))
@@ -300,6 +312,10 @@ New-Item -ItemType Directory -Path $TempRoot -Force | Out-Null
 Write-Host "測試沙箱：$TempRoot" -ForegroundColor Yellow
 # 記憶體詢問依實體記憶體決定問不問：固定成 8 GB（不問），只有 71 起的案例改大小
 $env:MDC_PATCHES_TEST_RAM_GB = '8'
+# 選單 [L] 記住的語言寫在 %LOCALAPPDATA%\MinidoracatPatches\lang：導到沙箱，不碰這台電腦真的設定
+$OrigLocalAppData = $env:LOCALAPPDATA
+$env:LOCALAPPDATA = Join-Path $TempRoot 'localappdata'
+$LangFile = Join-Path $env:LOCALAPPDATA 'MinidoracatPatches\lang'
 $script:JarGood = Join-Path $TempRoot 'jar-good.jar'
 $script:JarOther = Join-Path $TempRoot 'jar-other.jar'
 New-FakeJar $script:JarGood 'build-42.22.2'
@@ -966,12 +982,14 @@ try {
     Check ($r.Out -match 'No modules to install were given') '英文錯誤訊息'
     Check ($r.Out -match 'Exit code: 2') '英文結束代碼行'
 
-    Start-Case '51. -Lang 只接受 auto/zh/en'
+    Start-Case '51. -Lang 只接受 auto、12 語代碼與 zh/en'
     Reset-GameDir
     $r = Invoke-Status $PkgV1 'xx'
     Check ($r.Code -ne 0) '非法語言代碼 => 非 0'
     Check ($r.Out -match 'ParameterArgumentValidationError') '由參數驗證擋下'
     Check (-not (Test-Path -LiteralPath (GameFile '.mdc-patches'))) '沒有寫入任何東西'
+    $r = Invoke-Status $PkgV1 'ptbr'
+    Check ($r.Code -eq 0 -and -not $r.Out.Contains('ParameterArgumentValidationError') -and -not $r.Out.Contains('安裝狀態')) '-Lang ptbr（不分大小寫）可用'
 
     # ------------------------------------------------------------ 52-57：和替換遊戲 class 的其他 MOD 共存
     Start-Case '52. 別的 MOD 蓋掉完整版要修補的 class：拒裝並指向相容版，相容版裝得上'
@@ -998,19 +1016,19 @@ try {
     Check ($r.Out -match '自己的卸載器把它完整移除後再安裝') '給一般的移除指引'
     Check (Test-GameFileIs $P_VEH 'pzopt-vehicle') '外來檔案原封不動'
 
-    Start-Case '53. 互動選單：完整版裝不上時預設推薦相容版'
+    Start-Case '53. 互動安裝的計畫卡：完整版裝不上時預選相容版'
     Reset-GameDir
     Write-TextFile (GameFile $P_FIX_TIDAM) 'pzopt-tidam'
-    $r = Invoke-Installer @('-Action', 'install', '-GameDir', $GameDir, '-PackageDir', $PkgV1) 'zh' @('1', '', 'Y')
-    Check ($r.Code -eq 0) '直接按 Enter 安裝成功'
-    Check ($r.Out -match '相容版：只含車輛、地圖標記與搬屍體的修補') '選單列出相容版'
-    Check ($r.Out -match '建議選 \[3\] 相容版') '推薦相容版並說明原因'
+    $r = Invoke-Installer @('-Action', 'install', '-GameDir', $GameDir, '-PackageDir', $PkgV1) 'zh' @('Y')
+    Check ($r.Code -eq 0) '直接按 Y 安裝成功'
+    Check ($r.Out.Contains('版本：相容版') -and $r.Out.Contains("$P_FIX_TIDAM 換掉同一批遊戲程式")) '計畫卡預選相容版並說明原因'
     Check (Test-ModuleSet @('core', 'client-fixes-compat')) '預設選到相容版'
+    Check ($r.Out.Contains('[OK] 已安裝：客戶端修復（相容版）') -and $r.Out.Contains('[3/3] [OK] 寫入安裝紀錄') -and -not $r.Out.Contains('要安裝什麼')) '和主選單同一套進度與完成畫面，沒有逐題流程'
     Reset-GameDir
-    $r = Invoke-Installer @('-Action', 'install', '-GameDir', $GameDir, '-PackageDir', $PkgV1) 'zh' @('1', '2', 'Y')
-    Check ($r.Code -eq 0) '乾淨目錄的選單照常運作'
-    Check ($r.Out -notmatch '完整版裝不上') '乾淨目錄不推薦相容版'
-    Check (Test-ModuleSet @('core', 'client-fixes-lowmem')) '照選擇安裝省記憶體版'
+    $r = Invoke-Installer @('-Action', 'install', '-GameDir', $GameDir, '-PackageDir', $PkgV1) 'zh' @('V', '1', 'Y')
+    Check ($r.Code -eq 0) '乾淨目錄的計畫卡照常運作'
+    Check ($r.Out.Contains('版本：省記憶體版') -and -not $r.Out.Contains('換掉同一批遊戲程式') -and $r.Out.Contains('[1] 客戶端修復・標準版')) '乾淨目錄不推相容版；[V] 列出版本'
+    Check (Test-ModuleSet @('core', 'client-fixes-standard')) '照 [V] 的選擇安裝標準版'
 
     Start-Case '54. 同一個 class 的外來內部類別也算蓋掉；名字相近的別的 class 只警告'
     Reset-GameDir
@@ -1196,7 +1214,7 @@ try {
     Check ($r.Code -eq 0) '前置安裝成功'
     Copy-Item -LiteralPath $script:JarOther -Destination (GameFile 'projectzomboid.jar') -Force
     $r = Invoke-Status $PkgV1
-    Check ($r.Code -eq 0 -and $r.Out -match '遊戲已經更新') 'status 說明遊戲已更新、修補不會啟用'
+    Check ($r.Code -eq 0 -and $r.Out -match '遊戲和安裝修補時不是同一版' -and $r.Out -notmatch '遊戲已經更新') 'status 說明遊戲版本和安裝時不同、修補不會啟用'
     $PkgNew = New-TestPackage -Dir (Join-Path $TempRoot 'pkg-new-game') -PackageVersion 'v5.0' -JarSha (Get-Sha $script:JarOther) -AgentText 'agent-for-new-game' -ModuleSpecs $ModuleSpecs
     $r = Invoke-Install @('profiler') $PkgNew
     Check ($r.Code -eq 0 -and $r.Out -match '不同遊戲版本') '新版包照常安裝（提示舊安裝是別的遊戲版本）'
@@ -1294,9 +1312,9 @@ try {
     Reset-GameDir
     $env:MDC_PATCHES_TEST_RAM_GB = '32'
     try {
-        $r = & $Interact @() @('1', '2', '', 'Y')
+        $r = & $Interact @() @('V', '2', 'Y')
         Check ($r.Code -eq 0 -and (Test-ModuleSet @('core', 'client-fixes-lowmem'))) '安裝成功'
-        Check ($r.Out.Contains('建議調到 8192 MB') -and $r.Out.Contains('3072 → 8192 MB')) '說明建議值與變更'
+        Check ($r.Out.Contains('記憶體上限：3072 -> 8192 MB') -and $r.Out.Contains('[OK] 記憶體上限：8192 MB')) '計畫卡預選調高到建議值，完成畫面列出'
         $top = @(Get-TopVmArgs)
         Check ($top[0] -like "$ARG_PREFIX*" -and $top -ccontains '-Xmx8192m' -and -not ($top -ccontains '-Xmx3072m')) '頂層改成 -Xmx8192m，自己那條仍在最前面'
         $r = Invoke-Status $PkgV1
@@ -1310,9 +1328,9 @@ try {
     Reset-GameDir
     $env:MDC_PATCHES_TEST_RAM_GB = '16'
     try {
-        $r = & $Interact @() @('1', '2', 'N', 'Y')
-        Check ($r.Code -eq 0 -and $r.Out.Contains('建議調到 6144 MB') -and (Test-ModuleSet @('core', 'client-fixes-lowmem'))) '問了 6144，照常安裝'
-        Check (@(Get-TopVmArgs) -ccontains '-Xmx3072m') '輸入 N：仍是 3072'
+        $r = & $Interact @() @('M', 'Y')
+        Check ($r.Code -eq 0 -and $r.Out.Contains('記憶體上限：3072 -> 6144 MB') -and $r.Out.Contains('[M] 記憶體維持 3072 MB') -and (Test-ModuleSet @('core', 'client-fixes-lowmem'))) '預選 6144，照常安裝'
+        Check ($r.Out.Contains('記憶體上限：3072 MB（不變）') -and @(Get-TopVmArgs) -ccontains '-Xmx3072m') '按 M：維持 3072'
         $env:MDC_PATCHES_TEST_RAM_GB = '12'
         $r = & $Interact @('-Modules', 'client-fixes-lowmem') @('N', 'N')
         Check ($r.Code -eq 0 -and $r.Out.Contains('建議調到 4096 MB') -and $r.Out.Contains('不需要任何變更')) '12 GB 問 4096；不調時不需要任何變更'
@@ -1417,7 +1435,7 @@ try {
     try {
         $r = & $Interact @('-Modules', 'profiler') @('', 'Y') 'en'
         Check ($r.Code -eq 0 -and $r.Out.Contains('8192 MB is recommended') -and $r.Out.Contains('3072 -> 8192 MB') -and -not $r.Out.Contains($AskZh)) '英文詢問'
-        $mem = @($r.Out -split "`n" | Where-Object { $_ -match 'memory|recommended' })
+        $mem = @($r.Raw -split "`n" | Where-Object { $_ -match 'memory|recommended' })
         Check ($mem.Count -ge 3 -and -not (($mem -join '') -match '[\u3000-\u9fff\uff00-\uffef]')) '記憶體段沒有中文字'
         $r = Invoke-Installer @('-NonInteractive', '-Action', 'uninstall', '-GameDir', $GameDir, '-All') 'en'
         Check ($r.Code -eq 0 -and $r.Out.Contains('stays at 8192 MB')) '英文移除說明'
@@ -1435,12 +1453,14 @@ try {
     $got = [System.IO.File]::ReadAllBytes((GameFile $LAUNCHER_REL))
     Check ($r.Code -eq 0 -and [Convert]::ToBase64String($got) -ceq [Convert]::ToBase64String([byte[]]$want)) '位元組等於原檔只把 3072 換成 8192'
 
-    Start-Case '79. 選單安裝也會問'
+    Start-Case '79. 選單安裝走計畫卡：預選調高記憶體，[V] 換版本'
     Reset-GameDir
     $env:MDC_PATCHES_TEST_RAM_GB = '32'
     try {
-        $r = Invoke-Installer @('-GameDir', $GameDir, '-PackageDir', $PkgV1) 'zh' @('1', '1', '2', '', 'Y', '', '0')
-        Check ($r.Code -eq 0 -and $r.Out.Contains($AskZh) -and @(Get-TopVmArgs) -ccontains '-Xmx8192m' -and (Test-ModuleSet @('core', 'client-fixes-lowmem'))) '選單：問了並調到 8192'
+        $r = Invoke-Installer @('-GameDir', $GameDir, '-PackageDir', $PkgV1) 'zh' @('1', 'V', '2', 'Y', '', '0')
+        Check ($r.Code -eq 0 -and $r.Out.Contains('記憶體上限：3072 -> 8192 MB') -and @(Get-TopVmArgs) -ccontains '-Xmx8192m' -and (Test-ModuleSet @('core', 'client-fixes-lowmem'))) '選單：計畫卡預選 8192，換成省記憶體版後安裝'
+        Check ($r.Out.Contains('版本：標準版') -and $r.Out.Contains('這台電腦有 32 GB 記憶體') -and $r.Out.Contains('版本：省記憶體版') -and -not $r.Out.Contains($AskZh)) '先建議標準版並說明原因；換版後重畫；不另外問記憶體'
+        Check ($r.Out.Contains('[OK] 已安裝：客戶端修復（省記憶體版）') -and $r.Out.Contains('[OK] 記憶體上限：8192 MB') -and $r.Out.Contains('[3/3] [OK] 寫入安裝紀錄')) '完成畫面列出結果'
     } finally { $env:MDC_PATCHES_TEST_RAM_GB = '8' }
 
     Start-Case '80. 安裝紀錄被刪掉後的移除：也說明記憶體上限維持不變'
@@ -1526,14 +1546,19 @@ try {
     $r = Invoke-Installer @('quick', '-NonInteractive', '-GameDir', $GameDir, '-PackageDir', $PkgV1)
     Check ($r.Code -eq 0 -and (Test-ModuleSet @('core', 'client-fixes-lowmem'))) '位置參數 quick（一行指令後面加 quick 就是這樣傳）'
 
-    Start-Case '86. -Lang auto：顯示語言或地區格式任一是中文就用中文（UTF-8 主控台下 5.1 的顯示語言會變 en-US）'
+    Start-Case '86. -Lang auto：依序看 Windows 顯示語言清單（登錄）、顯示語言、地區格式，第一個對得到的語言勝出'
     Reset-GameDir
     $ErrorActionPreference = 'Continue'
-    foreach ($pair in @(@('en-US', 'zh-TW', $true), @('zh-TW', 'en-US', $true), @('en-US', 'en-US', $false), @('ja-JP', 'ja-JP', $false))) {
-        $cmd = "[Threading.Thread]::CurrentThread.CurrentUICulture = '$($pair[0])'; [Threading.Thread]::CurrentThread.CurrentCulture = '$($pair[1])'; & '$Installer' -NonInteractive -Action status -GameDir '$GameDir' -PackageDir '$PkgV1'; exit `$LASTEXITCODE"
+    # 第 1 欄是 MDC_PATCHES_TEST_LANGS（取代登錄的顯示語言清單，- ＝空）；義大利文不在 12 語內，退回英文
+    foreach ($row in @(@('-', 'en-US', 'zh-TW', $false), @('-', 'zh-TW', 'en-US', $true), @('-', 'en-US', 'en-US', $false), @('-', 'it-IT', 'it-IT', $false),
+            @('zh-Hant-TW,en-US', 'en-US', 'en-US', $true), @('en-US,zh-Hant-TW', 'zh-TW', 'zh-TW', $false))) {
+        $env:MDC_PATCHES_TEST_LANGS = $row[0]
+        $cmd = "[Threading.Thread]::CurrentThread.CurrentUICulture = '$($row[1])'; [Threading.Thread]::CurrentThread.CurrentCulture = '$($row[2])'; & '$Installer' -NonInteractive -Action status -GameDir '$GameDir' -PackageDir '$PkgV1'; exit `$LASTEXITCODE"
         $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -Command $cmd 2>&1 | Out-String)
-        Check ($LASTEXITCODE -eq 0 -and $out.Contains('安裝狀態') -eq $pair[2] -and $out.Contains('Install status') -ne $pair[2]) "顯示語言 $($pair[0])、地區格式 $($pair[1])：$(if ($pair[2]) { '中文' } else { '英文' })"
+        Write-OutLog "auto $($row[0]) $($row[1]) $($row[2])" $LASTEXITCODE $out
+        Check ($LASTEXITCODE -eq 0 -and $out.Contains('安裝狀態') -eq $row[3] -and $out.Contains('Install status') -ne $row[3]) "顯示語言清單 $($row[0])、顯示語言 $($row[1])、地區格式 $($row[2])：$(if ($row[3]) { '中文' } else { '英文' })"
     }
+    Remove-Item Env:MDC_PATCHES_TEST_LANGS
     $ErrorActionPreference = 'Stop'
 
     # ------------------------------------------------------------ 87–93 主選單 [5] 調整記憶體上限
@@ -1548,14 +1573,14 @@ try {
     $env:MDC_PATCHES_TEST_RAM_GB = '32'
     try {
         $r = & $Menu @('0')
-        Check ($r.Code -eq 0 -and $r.Out.Contains('[5] 調整遊戲記憶體上限（目前 3072 MB，建議 8192 MB）')) '32 GB：目前 3072、建議 8192'
+        Check ($r.Code -eq 0 -and $r.Out.Contains('[5] 記憶體上限：3072 MB（建議 8192）')) '32 GB：目前 3072、建議 8192'
         $env:MDC_PATCHES_TEST_RAM_GB = '8'
         $r = & $Menu @('0')
-        Check ($r.Out.Contains('（目前 3072 MB）')) '8 GB：只有目前值'
+        Check ($r.Raw -match '\[5\] 記憶體上限：3072 MB\r?\n') '8 GB：只有目前值'
         $two = $ORIG_JSON.Replace('"-Xmx3072m",', "`"-Xmx3072m`",`n`t`t`"-Xmx4096m`",")
         Write-TextFile (GameFile $LAUNCHER_REL) $two
         $r = & $Menu @('5', '', '0')
-        Check ($r.Out.Contains('（目前：無法判斷）') -and $r.Out.Contains('（代碼 7）') -and (Get-GameText $LAUNCHER_REL) -ceq $two) '兩條 -Xmx：無法判斷，選 [5] 代碼 7、不寫'
+        Check ($r.Out.Contains('[5] 記憶體上限：無法判斷') -and $r.Out.Contains('（代碼 7）') -and (Get-GameText $LAUNCHER_REL) -ceq $two) '兩條 -Xmx：無法判斷，選 [5] 代碼 7、不寫'
         Check (-not (Test-Path -LiteralPath (GameFile '.mdc-patches'))) '全程沒有建立 .mdc-patches'
     } finally { $env:MDC_PATCHES_TEST_RAM_GB = '8' }
 
@@ -1567,7 +1592,7 @@ try {
         Check ($r.Code -eq 0 -and (Get-GameText $LAUNCHER_REL) -ceq $Mem8192 -and $r.Out.Contains('3072 → 8192 MB') -and $r.Out.Contains('下次啟動遊戲生效')) '不帶安裝包也能改成 8192，其餘逐字不變'
         Check (-not (Test-Path -LiteralPath (GameFile '.mdc-patches')) -and (& $NoTmp)) '沒有建立 .mdc-patches、沒有暫存檔'
         $r = & $Menu @('5', '1', '', '0')
-        Check ($r.Out.Contains('目前已經是 8192 MB，不需要變更') -and $r.Out.Contains('（目前 8192 MB，建議 8192 MB）')) '已是建議值：不需要變更'
+        Check ($r.Out.Contains('目前已經是 8192 MB，不需要變更') -and $r.Out.Contains('[5] 記憶體上限：8192 MB（建議 8192）')) '已是建議值：不需要變更'
         $r = & $Menu @('5', '3', 'N', '', '0')
         Check ($r.Out.Contains('已取消') -and (Get-GameText $LAUNCHER_REL) -ceq $Mem8192) '確認輸入 N：已取消、不寫'
         $env:MDC_PATCHES_TEST_RAM_GB = '8'
@@ -1672,8 +1697,8 @@ try {
     $env:MDC_PATCHES_TEST_RAM_GB = '32'
     try {
         $r = & $Menu @('5', '1', 'Y', '', '0') 'en'
-        Check ($r.Out.Contains('(now 3072 MB, recommended 8192 MB)') -and $r.Out.Contains('3072 -> 8192 MB') -and @(Get-TopVmArgs) -ccontains '-Xmx8192m') '英文選單與變更'
-        $mem = @($r.Out -split "`n" | Where-Object { $_ -cmatch 'memory| MB' })
+        Check ($r.Out.Contains('[5] Memory limit: 3072 MB (suggested 8192)') -and $r.Out.Contains('3072 -> 8192 MB') -and @(Get-TopVmArgs) -ccontains '-Xmx8192m') '英文選單與變更'
+        $mem = @($r.Raw -split "`n" | Where-Object { $_ -cmatch 'memory| MB' })
         Check ($mem.Count -ge 4 -and -not (($mem -join '') -match '[\u3000-\u9fff\uff00-\uffef]')) '記憶體相關行沒有中文字'
     } finally { $env:MDC_PATCHES_TEST_RAM_GB = '8' }
 
@@ -1707,8 +1732,8 @@ try {
     Check ($r.Code -eq 0 -and (Test-ModuleSet @('core', 'client-fixes-compat'))) 'quick 裝到相容版'
     Reset-GameDir
     & $SetPzopt 'zombie/iso/IsoChunk'
-    $r = Invoke-Installer @('-Action', 'install', '-GameDir', $GameDir, '-PackageDir', $PkgV1) 'zh' @('1', '', 'Y')
-    Check ($r.Code -eq 0 -and $r.Out -match '建議選 \[3\] 相容版' -and (Test-ModuleSet @('core', 'client-fixes-compat'))) '選單預設推薦相容版，按 Enter 裝到相容版'
+    $r = Invoke-Installer @('-Action', 'install', '-GameDir', $GameDir, '-PackageDir', $PkgV1) 'zh' @('Y')
+    Check ($r.Code -eq 0 -and $r.Out.Contains('版本：相容版') -and $r.Out.Contains('PZ_Optimization 換掉同一批遊戲程式') -and (Test-ModuleSet @('core', 'client-fixes-compat'))) '計畫卡預選相容版並說是 PZ_Optimization，按 Y 裝到相容版'
 
     Start-Case '97. 只有 pzopt/overrides、沒有 pzopt agent jar（卸載殘留）：不算衝突'
     Reset-GameDir
@@ -1817,10 +1842,10 @@ try {
     Check ((Get-GameText $LAUNCHER_REL) -ceq $ChadJson -and -not (Test-Path -LiteralPath (GameFile '.mdc-patches')) -and (Test-GameFileIs 'chadboot/ChadBoot.jar' 'chad-boot')) '啟動設定、chadboot 都沒動，沒有建立 .mdc-patches'
     $r = & $Quick @('Y')
     Check ($r.Code -eq 7 -and $r.Out.Contains('不能一起用') -and -not $r.Out.Contains('安裝計畫') -and -not $r.Out.Contains('改裝相容版')) 'quick：代碼 7，不印安裝計畫、不建議相容版'
-    $r = Invoke-Installer @('-Action', 'install', '-GameDir', $GameDir, '-PackageDir', $PkgV1) 'zh' @('1', '', 'Y')
-    Check ($r.Code -eq 7 -and -not $r.Out.Contains('要安裝什麼？')) '互動安裝：先擋，不問要裝什麼'
+    $r = Invoke-Installer @('-Action', 'install', '-GameDir', $GameDir, '-PackageDir', $PkgV1) 'zh' @('Y')
+    Check ($r.Code -eq 7 -and -not $r.Out.Contains('安裝計畫')) '互動安裝：先擋，不出計畫卡'
     $r = & $Menu @('1', '', '0')
-    Check ($r.Code -eq 0 -and $r.Out.Contains('（代碼 7）') -and $r.Out.Contains('不能一起用') -and -not $r.Out.Contains('要安裝什麼？')) '選單 [1]：代碼 7，不問要裝什麼'
+    Check ($r.Code -eq 0 -and $r.Out.Contains('（代碼 7）') -and $r.Out.Contains('不能一起用') -and -not $r.Out.Contains('安裝計畫')) '選單 [1]：代碼 7，不問要裝什麼'
     $r = Invoke-Installer @('-NonInteractive', '-Action', 'install', '-GameDir', $GameDir, '-PackageDir', $PkgV1, '-Modules', 'client-fixes-standard') 'en'
     Check ($r.Code -eq 7 -and $r.Out.Contains('cannot be used together') -and $r.Out.Contains('Do not delete the chadboot folder')) '英文訊息'
     Check ((Get-GameText $LAUNCHER_REL) -ceq $ChadJson -and -not (Test-Path -LiteralPath (GameFile '.mdc-patches'))) '全程沒有寫入'
@@ -1867,10 +1892,291 @@ try {
     Write-TextFile (GameFile $LAUNCHER_REL) $ORIG_JSON.Replace("`t`t`"-Djava.library.path=win64/;.`"`n", "`t`t`"-Djava.library.path=win64/;.`",`n`t`t`"-javaagent:x/NotChadBoot.jar`",`n`t`t`"-javaagent:x/ChadBoot2.jar`",`n`t`t`"-agentpath:chadboot/ChadBoot.jar`"`n")
     $r = Invoke-Install @('client-fixes-standard') $PkgV1
     Check ($r.Code -eq 0 -and -not $r.Out.Contains('Chad Optimizer')) '照裝、不提 Chad Optimizer'
+
+    # ------------------------------------------------------------ 108-111：主選單改版（狀態摘要、語言、代碼 4 的 [R]、全部移除清單）
+    Start-Case '108. 主選單一打開就說狀態與下一步（唯讀）'
+    $PkgOther = New-TestPackage -Dir (Join-Path $TempRoot 'pkg-other') -PackageVersion 'v5.0' -JarSha (Get-Sha $script:JarOther) -AgentText 'agent-other' -ModuleSpecs $ModuleSpecs
+    Reset-GameDir
+    $r = & $Menu @('0')
+    Check ($r.Code -eq 0 -and $r.Out.Contains('狀態：[i] 還沒安裝') -and $r.Out.Contains('建議：按 1 安裝修補') -and -not (Test-Path -LiteralPath (GameFile '.mdc-patches'))) '沒裝：還沒安裝、按 1；不建立 .mdc-patches'
+    Check ($r.Out.Contains('Minidoracat 客戶端修補 v4.0') -and $r.Out.Contains('[L] 語言 / Language：繁體中文')) '標題帶安裝包版本；[L] 顯示目前語言'
+    $null = Invoke-Install @('client-fixes-standard') $PkgV1
+    $r = & $Menu @('0')
+    Check ($r.Out.Contains('狀態：[OK] 已啟用（標準版 v4.0）') -and $r.Out.Contains('建議：直接從 Steam 啟動遊戲') -and -not $r.Out.Contains('說明：')) '已啟用：版本與下一步，沒有說明行'
+    $r = & $Menu @('0') 'en'
+    Check ($r.Out.Contains('Status: [OK] Active (Standard v4.0)') -and $r.Out.Contains('Next: ')) '英文：標籤後空一格'
+    $r = & $Menu @('0') 'zh' $PkgV2
+    Check ($r.Out.Contains('狀態：[!] 有新版 v4.1（目前 v4.0）') -and $r.Out.Contains('建議：按 1 更新')) '安裝包較新：建議更新'
+    $null = Invoke-Install @('client-fixes-standard') $PkgV2
+    $r = & $Menu @('0')
+    Check ($r.Out.Contains('狀態：[i] 已裝的 v4.1 比這個安裝器（v4.0）新')) '已裝的比安裝器新'
+    Write-TextFile (GameFile $LAUNCHER_REL) $ORIG_JSON
+    $r = & $Menu @('0')
+    Check ($r.Out.Contains('狀態：[!] 已安裝，但沒有啟用') -and $r.Out.Contains('說明：遊戲更新或驗證檔案換回了原本的啟動設定') -and $r.Out.Contains('建議：按 1 重新套用')) '啟動設定被換回原版：沒有啟用'
+    $null = Invoke-Install @('client-fixes-standard') $PkgV1
+    Write-TextFile (GameFile $AGENT_REL) 'hand-edited'
+    $r = & $Menu @('0')
+    Check ($r.Out.Contains('狀態：[X] 修補檔缺少或被改過') -and $r.Out.Contains('說明：遊戲可能開不起來') -and (Test-GameFileIs $AGENT_REL 'hand-edited')) '修補檔被改：壞掉，且不動檔案'
+    Reset-GameDir
+    $null = Invoke-Install @('client-fixes-standard') $PkgV1
+    Copy-Item -LiteralPath $script:JarOther -Destination (GameFile 'projectzomboid.jar') -Force
+    $r = & $Menu @('0')
+    Check ($r.Out.Contains('狀態：[!] 遊戲版本和安裝時不同，修補暫停中') -and $r.Out.Contains('說明：遊戲照原版執行，可以照常玩') -and $r.Out.Contains('建議：這個安裝包是給遊戲 42.22.2-test 的：遊戲比它舊就先更新遊戲，比它新就等新版修補') -and -not $r.Out.Contains('{game}')) '遊戲版本變了、安裝包對不上：中性說法，帶出安裝包的遊戲版本'
+    $r = & $Menu @('0') 'zh' $PkgOther
+    Check ($r.Out.Contains('狀態：[!] 遊戲版本和安裝時不同，修補暫停中') -and $r.Out.Contains('建議：按 1 安裝對應這一版遊戲的修補')) '遊戲更新、安裝包對得上：按 1'
+    Reset-GameDir $script:JarOther
+    $null = Invoke-Install @('client-fixes-standard') $PkgOther
+    $r = & $Menu @('0')
+    Check ($r.Out.Contains('狀態：[OK] 已啟用（標準版 v5.0）') -and $r.Out.Contains('說明：這個安裝器（v4.0）比已裝的舊；要更新請用一行指令取得最新的安裝器') -and -not $r.Out.Contains('是給遊戲') -and $r.Out.Contains('建議：直接從 Steam 啟動遊戲')) '安裝包是給別的遊戲版本、而且比已裝的舊：提醒取得最新安裝器，不說「換到那一版」'
+    $PkgNewer = New-TestPackage -Dir (Join-Path $TempRoot 'pkg-v6') -PackageVersion 'v6.0' -JarSha $JarSha -AgentText 'agent-v6' -ModuleSpecs $ModuleSpecs
+    $r = & $Menu @('0') 'zh' $PkgNewer
+    Check ($r.Out.Contains('狀態：[OK] 已啟用（標準版 v5.0）') -and $r.Out.Contains('說明：修補 v6.0 是給遊戲 42.22.2-test 用的；遊戲換到那一版後再貼一次指令') -and -not $r.Out.Contains('比已裝的舊') -and $r.Out.Contains('建議：直接從 Steam 啟動遊戲')) '安裝包是給別的遊戲版本、不比已裝的舊：修補照樣有效、不建議按 1'
+    Reset-GameDir
+    Set-V1Install
+    $r = & $Menu @('0')
+    Check ($r.Out.Contains('狀態：[!] 遊戲資料夾裡有 0.2.x 的舊版安裝') -and $r.Out.Contains('建議：按 1 更新')) '0.2.x：建議更新'
+    Reset-GameDir
+    $null = Invoke-Install @('client-fixes-standard') $PkgV1
+    Set-PendingTransaction
+    $alias = Join-Path $TempRoot 'game-alias'
+    New-Item -ItemType Junction -Path $alias -Target $GameDir | Out-Null
+    $held = [System.IO.File]::Open((Join-Path $alias 'ProjectZomboid64.exe'), [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::None)
+    try { $r = & $Menu @('0') } finally { $held.Dispose(); [System.IO.Directory]::Delete($alias) }
+    Check ($r.Code -eq 0 -and $r.Out.Contains('狀態：[!] 上次的安裝或移除沒有完成') -and $r.Out.Contains('建議：按 4 看細節')) '未完成交易：摘要照樣出來（另一個行程拿著鎖也一樣）'
+    Check ((Test-GameFile '.mdc-patches/journal.json') -and (Test-GameFileIs $AGENT_REL $C_AGENT_V2)) '光開選單不復原交易'
+    Reset-GameDir
+    $null = Invoke-Install @('client-fixes-standard') $PkgV1
+    Remove-Item -LiteralPath (GameFile '.mdc-patches') -Recurse -Force
+    $r = & $Menu @('0')
+    Check ($r.Out.Contains('狀態：[X] 修補檔缺少或被改過') -and $r.Out.Contains('說明：遊戲可能開不起來') -and $r.Out.Contains('建議：按 1 重新安裝，或按 3 全部移除')) '沒有安裝紀錄卻留著本包的啟動參數：壞掉'
+    Reset-GameDir
+    Write-TextFile (GameFile $LAUNCHER_REL) '{ "vmArgs": [ '
+    $r = & $Menu @('0')
+    Check ($r.Code -eq 0 -and $r.Out.Contains('狀態：[!] 讀不到安裝狀態') -and $r.Out.Contains('建議：按 4 看細節')) '啟動設定讀不懂：讀不到安裝狀態，不說「還沒安裝」'
+    Reset-GameDir
+    $null = Invoke-Install @('client-fixes-standard') $PkgV1
+    $env:MDC_PATCHES_TEST_SAC = '1'
+    try { $r = & $Menu @('0') } finally { Remove-Item Env:MDC_PATCHES_TEST_SAC -ErrorAction SilentlyContinue }
+    Check ($r.Out.Contains('狀態：[X] 「智慧型應用程式控制」會讓修補後的遊戲開不起來') -and $r.Out.Contains('建議：按 4 看細節')) '智慧型應用程式控制在強制模式：不報 [OK]'
+    Copy-Item -LiteralPath $script:JarOther -Destination (GameFile 'projectzomboid.jar') -Force
+    $env:MDC_PATCHES_TEST_SAC = '1'
+    try { $r = & $Menu @('0') } finally { Remove-Item Env:MDC_PATCHES_TEST_SAC -ErrorAction SilentlyContinue }
+    Check ($r.Out.Contains('狀態：[X] 「智慧型應用程式控制」會讓修補後的遊戲開不起來') -and -not $r.Out.Contains('可以照常玩')) '遊戲更新、參數還在、智慧型應用程式控制強制：開不起來，不說照常玩'
+    # 按 1 重裝會以代碼 11 被擋：參數還在時，檔案缺損或沒有紀錄也不可建議按 1
+    foreach ($damage in 'agent jar 被改', 'agent jar 遺失', '沒有安裝紀錄') {
+        Reset-GameDir
+        $null = Invoke-Install @('client-fixes-standard') $PkgV1
+        switch ($damage) {
+            'agent jar 被改' { [System.IO.File]::AppendAllText((GameFile $AGENT_REL), 'x') }
+            'agent jar 遺失' { Remove-Item -LiteralPath (GameFile $AGENT_REL) -Force }
+            '沒有安裝紀錄' { Remove-Item -LiteralPath (GameFile '.mdc-patches') -Recurse -Force }
+        }
+        $env:MDC_PATCHES_TEST_SAC = '1'
+        try { $r = & $Menu @('0') } finally { Remove-Item Env:MDC_PATCHES_TEST_SAC -ErrorAction SilentlyContinue }
+        Check ($r.Out.Contains('狀態：[X] 「智慧型應用程式控制」會讓修補後的遊戲開不起來') -and $r.Out.Contains('建議：按 4 看細節') -and -not $r.Out.Contains('建議：按 1')) "參數還在、$damage、智慧型應用程式控制強制：不建議按 1"
+    }
+    Reset-GameDir
+    Write-TextFile (GameFile $LAUNCHER_REL) $ORIG_JSON.Replace('"-XX:+UseZGC"', "`"-XX:+UseZGC`",`n`t`t`t`t`"$($ARG_PREFIX)core,profiler`"")
+    $r = & $Menu @('0')
+    Check ($r.Out.Contains('狀態：[X] 啟動設定裡本包的參數放錯了位置') -and $r.Out.Contains('建議：按 4 看細節') -and -not $r.Out.Contains('建議：按 1')) '沒有紀錄、別的區段有本包參數：放錯位置，不建議按 1'
+
+    Start-Case '109. 語言：偵測對照表、[L] 記住、[A] 清除、-Lang 蓋過'
+    $src = [System.IO.File]::ReadAllText($Installer)
+    $region = [regex]::Match($src, '(?s)#region mdc-lang-detect.*?#endregion mdc-lang-detect').Value
+    Check ($region -and -not ($region -match '[^\x00-\x7F]')) 'mdc-lang-detect 只用 ASCII（一行指令會原樣塞進去）'
+    . ([scriptblock]::Create($region))
+    $ini = Join-Path $TempRoot 'options-test.ini'
+    $bad = @()
+    $rows = 0
+    foreach ($line in [System.IO.File]::ReadAllLines((Join-Path $RepoRoot 'i18n\installer\detect-cases.tsv'))) {
+        if (-not $line -or $line.StartsWith('#')) { continue }
+        $f = $line.Split("`t")
+        if ($f[0] -eq 'env') { continue }
+        $rows++
+        if ($f[0] -eq 'tag') {
+            $got = ConvertTo-MdcLangCode $f[1]
+            if (-not $got) { $got = '-' }
+        } else {
+            if ($f[2] -eq '-') { $p = Join-Path $TempRoot 'no-such-options.ini' } else { Write-TextFile $ini "language=$($f[2])`n"; $p = $ini }
+            $got = Select-MdcLang ($f[1] -split ',') $p
+        }
+        if ($got -cne $f[3]) { $bad += "$line => $got" }
+    }
+    Check ($rows -gt 40 -and $bad.Count -eq 0) "detect-cases.tsv 的 tag／list 列全部相符（$rows 列）$(if ($bad) { '：' + ($bad -join ' | ') })"
+    Reset-GameDir
+    if (Test-Path -LiteralPath $LangFile) { Remove-Item -LiteralPath $LangFile -Force }
+    $env:MDC_PATCHES_TEST_LANGS = 'zh-Hant-TW'
+    try {
+        $r = & $Menu @('L', '0', '0') 'auto'
+        Check ($r.Out.Contains('目前：繁體中文（跟隨系統）') -and $r.Out.Contains(' [1] CH    繁體中文') -and $r.Out.Contains('[12] DE    Deutsch') -and $r.Out.Contains(' [A] ')) '語言清單：12 語、跟隨系統'
+        Check (-not (Test-Path -LiteralPath $LangFile)) '[0] 返回不記住'
+        $r = & $Menu @('L', '13', '2', '0') 'auto'
+        Check ($r.Out.Contains('[X] 清單裡沒有這個選項：13') -and $r.Out -match '\[L\] [^\r\n]*简体中文' -and ([System.IO.File]::ReadAllText($LangFile)).Trim() -ceq 'CN') '13 被拒；選 2 記住 CN、立刻用簡中重畫'
+        $r = & $Menu @('0') 'auto'
+        Check ($r.Out -match '\[L\] [^\r\n]*简体中文') '下次打開沿用記住的語言（勝過系統語言）'
+        $r = & $Menu @('0') 'zh'
+        Check ($r.Out.Contains('[L] 語言 / Language：繁體中文') -and ([System.IO.File]::ReadAllText($LangFile)).Trim() -ceq 'CN') '-Lang 蓋過記住的語言，但不改記住檔'
+        $r = & $Menu @('L', 'en', '0') 'auto'
+        Check ($r.Out.Contains('[L] Language: English') -and ([System.IO.File]::ReadAllText($LangFile)).Trim() -ceq 'EN') '輸入代碼（不分大小寫）也可以'
+        $r = & $Menu @('L', 'A', '0') 'auto'
+        Check ($r.Out.Contains('[L] 語言 / Language：繁體中文') -and -not (Test-Path -LiteralPath $LangFile)) '[A] 刪掉記住的語言，回到跟隨系統'
+        Write-TextFile $LangFile "XX`n"
+        $r = & $Menu @('0') 'auto'
+        Check ($r.Out.Contains('[L] 語言 / Language：繁體中文')) '記住檔內容認不得：當成沒有'
+        $r = & $Menu @('L', 'zh', '0') 'auto'
+        Check (([System.IO.File]::ReadAllText($LangFile)).Trim() -ceq 'CH') '舊代碼 zh 當成 CH'
+        # 記住檔刪不掉、寫不進去（別的程式開著，只允許讀）
+        Write-TextFile $LangFile "EN`n"
+        $held = [System.IO.File]::Open($LangFile, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+        try {
+            $r = & $Menu @('L', 'A', 'L', '0', '0') 'auto'
+            $r2 = & $Menu @('L', '2', 'L', '0', '0') 'auto'
+        } finally { $held.Dispose() }
+        Check ($r.Out.Contains('[L] Language: English') -and $r.Out.Contains('[L] 語言 / Language：繁體中文') -and $r.Out.Contains('目前：繁體中文（跟隨系統）')) '[A] 刪不掉記住檔：這次照樣跟隨系統，再進 [L] 也不說已記住'
+        Check ($r2.Out.Contains('当前：简体中文') -and -not $r2.Out.Contains('（跟随系统）') -and ([System.IO.File]::ReadAllText($LangFile)).Trim() -ceq 'EN') '選語言但記不住：這次照樣算手動選的'
+    } finally {
+        Remove-Item Env:MDC_PATCHES_TEST_LANGS -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $LangFile) { Remove-Item -LiteralPath $LangFile -Force }
+    }
+
+    Start-Case '110. 計畫卡遇到代碼 4：說原因，[R] 重新檢查通過後回到計畫卡、選擇照舊'
+    Reset-GameDir
+    $env:MDC_PATCHES_TEST_RAM_GB = '32'
+    $fakeProc = Start-Process -FilePath $fakeJava -ArgumentList @('/k', "rem `"$GameDir`"") -PassThru -WindowStyle Hidden
+    $psi = New-Object System.Diagnostics.ProcessStartInfo 'powershell.exe'
+    $psi.Arguments = ((@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Installer, '-GameDir', $GameDir, '-PackageDir', $PkgV1, '-Lang', 'zh') | ForEach-Object { '"' + $_ + '"' }) -join ' ')
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.StandardOutputEncoding = [Console]::OutputEncoding
+    $out = New-Object System.Text.StringBuilder
+    $seen = $false
+    try {
+        Start-Sleep -Milliseconds 800
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        foreach ($l in @('1', 'M', 'Y')) { $proc.StandardInput.WriteLine($l) }
+        # 逐行讀到代碼 4 的畫面，才把假 java 關掉、按 R
+        while ($true) {
+            $t = $proc.StandardOutput.ReadLineAsync()
+            if (-not $t.Wait(60000) -or $null -eq $t.Result) { break }
+            [void]$out.AppendLine($t.Result)
+            if ($t.Result.Contains('代碼 4')) { $seen = $true; break }
+        }
+        Stop-Process -Id $fakeProc.Id -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 300
+        foreach ($l in @('R', 'N', '0')) { $proc.StandardInput.WriteLine($l) }
+        $proc.StandardInput.Close()
+        [void]$out.Append($proc.StandardOutput.ReadToEnd())
+        if (-not $proc.WaitForExit(60000)) { $proc.Kill() }
+    } finally {
+        Stop-Process -Id $fakeProc.Id -Force -ErrorAction SilentlyContinue
+        $env:MDC_PATCHES_TEST_RAM_GB = '8'
+    }
+    $script:LastOut = $out.ToString()
+    Write-OutLog 'menu 1 M Y (java) R N' $proc.ExitCode $script:LastOut
+    $o = ConvertTo-FlatText $script:LastOut
+    Check ($seen -and $o.Contains('[X] 沒有安裝：遊戲正在執行') -and $o.Contains('還沒有改任何檔案。') -and $o.Contains('請先存檔並關閉 Project Zomboid') -and $o.Contains('[R] 重新檢查  [0] 回主選單')) '遊戲在跑：說原因、沒改檔、下一步與按鍵'
+    Check (([regex]::Matches($o, [regex]::Escape('記憶體上限：3072 MB（不變）'))).Count -eq 2 -and $o.Contains('已取消') -and -not $o.Contains('[X] 請輸入')) '[R] 通過後回到計畫卡，[M] 的選擇照舊；N 取消直接回主選單'
+    Check ($proc.ExitCode -eq 0 -and -not (Test-Path -LiteralPath (GameFile '.mdc-patches')) -and (Test-JsonIsOriginal)) '全程沒有寫入'
+    $alias = Join-Path $TempRoot 'game-alias'
+    New-Item -ItemType Junction -Path $alias -Target $GameDir | Out-Null
+    $held = [System.IO.File]::Open((Join-Path $alias 'ProjectZomboid64.exe'), [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::None)
+    try {
+        $r2 = Invoke-Installer @('-Action', 'install', '-GameDir', $GameDir, '-PackageDir', $PkgV1) 'zh' @('Y')
+        $r = & $Menu @('1', 'Y', 'R', '0', '0')
+    } finally { $held.Dispose(); [System.IO.Directory]::Delete($alias) }
+    Check ($r2.Code -eq 4 -and $r2.Out.Contains('安裝計畫') -and -not $r2.Out.Contains('[R] 重新檢查')) '-Action install 互動：同一張計畫卡，代碼 4 照舊結束、不出重新檢查畫面'
+    Check ($r.Code -eq 0 -and $r.Out.Contains('[X] 沒有安裝：另一個安裝器正在使用遊戲資料夾') -and $r.Out.Contains('等它完成後再按 R。') -and ([regex]::Matches($r.Out, '代碼 4')).Count -eq 2 -and -not $r.Out.Contains('[X] 請輸入')) '鎖被拿走：另一個安裝器；[R] 還是鎖著就再說一次；[0] 直接回主選單'
+    Check (-not (Test-Path -LiteralPath (GameFile '.mdc-patches')) -and (Test-JsonIsOriginal)) '鎖住時沒有寫入'
+
+    Start-Case '111. 選單 [3] 全部移除：先列會移除與不會動的東西'
+    Reset-GameDir
+    $null = Invoke-Install @('client-fixes-standard') $PkgV1
+    $r = & $Menu @('3', 'N', '', '0')
+    Check ($r.Raw.Contains('會移除：') -and $r.Raw.Contains('  .mdc-patches（修補檔與安裝紀錄）') -and $r.Raw.Contains('  ProjectZomboid64.json 裡本包那一條') -and $r.Raw.Contains('  記憶體上限（維持 3072 MB）') -and $r.Raw.Contains('[Y] 全部移除    [N] 取消')) '清單：會移除、不會動、按鍵'
+    Check ($r.Out.Contains('已取消') -and (Test-ModuleSet @('core', 'client-fixes-standard'))) 'N：已取消、沒動'
+    $r = & $Menu @('3', 'Y', '', '0')
+    Check ($r.Code -eq 0 -and (Test-ModuleSet @()) -and (Test-JsonIsOriginal) -and -not $r.Out.Contains('（代碼')) 'Y：全部移除，啟動設定逐字回原版'
+
+    Start-Case '112. 計畫卡的防呆：沒出卡片不靜默安裝、-MemoryMb、初始堆積、只含 DevProfiler 的包、提示冒號'
+    Reset-GameDir
+    $null = Invoke-Install @('client-fixes-standard') $PkgV2
+    $r = & $Interact @() @('N')
+    Check ($r.Out.Contains('安裝計畫') -and $r.Out.Contains('[!] 這會把已裝的 v4.1 換回較舊的 v4.0')) '已裝的比安裝包新：計畫卡提醒會降版'
+    Reset-GameDir
+    $null = Invoke-Install @('client-fixes-standard') $PkgV1
+    $r = & $Interact @() @('N')
+    Check ($r.Out.Contains('安裝計畫') -and -not $r.Out.Contains('換回較舊')) '同版：計畫卡不提降版'
+    Reset-GameDir $script:JarOther
+    $r = Invoke-Installer @('-Action', 'install', '-GameDir', $GameDir, '-PackageDir', $PkgV1) 'zh' @('Y')
+    Check ($r.Code -eq 5 -and -not $r.Out.Contains('[OK] 已安裝') -and -not (Test-Path -LiteralPath (GameFile '.mdc-patches')) -and (Test-JsonIsOriginal)) '遊戲版本不符：不出卡片、不靜默安裝，代碼 5'
+    Reset-GameDir
+    $r = & $Interact @('-MemoryMb', '6144') @('Y')
+    Check ($r.Code -eq 0 -and $r.Out.Contains('記憶體上限：3072 -> 6144 MB') -and $r.Out.Contains('移除修補時不會改回') -and -not $r.Out.Contains('[M] ') -and @(Get-TopVmArgs) -ccontains '-Xmx6144m') '-MemoryMb：卡片顯示目標值與不會改回、沒有 [M]，寫入的就是目標值'
+    $r = & $Interact @('-MemoryMb', '4096') @('Y')
+    Check ($r.Code -eq 0 -and $r.Out.Contains('記憶體上限：6144 -> 4096 MB') -and @(Get-TopVmArgs) -ccontains '-Xmx4096m') '-MemoryMb 比目前低：卡片照實說要調低'
+    Reset-GameDir
+    Write-TextFile (GameFile $LAUNCHER_REL) $ORIG_JSON.Replace('"-Xmx3072m"', '"-Xmx0m"')
+    $r = & $Interact @('-MemoryMb', '6144') @('Y')
+    Check ($r.Code -eq 0 -and $r.Out.Contains('記憶體上限：0 -> 6144 MB') -and @(Get-TopVmArgs) -ccontains '-Xmx6144m') '-Xmx0m 也算有現值：卡片照實顯示要寫的值'
+    # 舊流程（帶 -Modules，不經計畫卡）：初始堆積擋著時不問、不改
+    $env:MDC_PATCHES_TEST_RAM_GB = '32'
+    try {
+        foreach ($floor in '-XX:InitialHeapSize=10g', '-Xms10g') {
+            Reset-GameDir
+            Write-TextFile (GameFile $LAUNCHER_REL) $ORIG_JSON.Replace('"-Xmx3072m",', "`"$floor`",`n`t`t`"-Xmx3072m`",")
+            $r = & $Interact @('-Modules', 'client-fixes-lowmem') @('Y')
+            Check ($r.Code -eq 0 -and -not $r.Out.Contains($AskZh) -and (Test-ModuleSet @('core', 'client-fixes-lowmem')) -and @(Get-TopVmArgs) -ccontains '-Xmx3072m') "舊流程 $floor：不問記憶體、-Xmx 不變"
+        }
+    } finally { $env:MDC_PATCHES_TEST_RAM_GB = '8' }
+    Reset-GameDir
+    $xms = $ORIG_JSON.Replace('"-Xmx3072m",', "`"-Xms4096m`",`n`t`t`"-Xmx3072m`",")
+    Write-TextFile (GameFile $LAUNCHER_REL) $xms
+    $r = & $Interact @('-MemoryMb', '3500') @('Y')
+    Check ($r.Code -eq 7 -and $r.Out.Contains('-Xms4096m') -and -not $r.Out.Contains('安裝計畫') -and (Get-GameText $LAUNCHER_REL) -ceq $xms -and -not (Test-Path -LiteralPath (GameFile '.mdc-patches'))) '-MemoryMb 會開不起來：代碼 7、不出卡片、不寫'
+    $env:MDC_PATCHES_TEST_RAM_GB = '32'
+    try {
+        Write-TextFile (GameFile $LAUNCHER_REL) $ORIG_JSON.Replace('"-Xmx3072m",', "`"-Xms10g`",`n`t`t`"-Xmx3072m`",")
+        $r = & $Interact @() @('N')
+        Check ($r.Out.Contains('安裝計畫') -and -not $r.Out.Contains('記憶體上限：3072 ->') -and -not $r.Out.Contains('[M] ')) '-Xms 大於建議值：卡片不提議調高'
+        Write-TextFile (GameFile $LAUNCHER_REL) $ORIG_JSON.Replace('"-Xmx3072m",', "`"-XX:InitialHeapSize=1g`",`n`t`t`"-Xmx3072m`",")
+        $r = & $Interact @() @('N')
+        Check ($r.Out.Contains('安裝計畫') -and -not $r.Out.Contains('記憶體上限：3072 ->') -and -not $r.Out.Contains('[M] ')) '-XX:InitialHeapSize：卡片不提議調高'
+    } finally { $env:MDC_PATCHES_TEST_RAM_GB = '8' }
+    Reset-GameDir
+    $PkgProf = New-TestPackage -Dir (Join-Path $TempRoot 'pkg-prof') -PackageVersion 'v4.0' -JarSha $JarSha -AgentText $C_AGENT_V1 -ModuleSpecs @($ModuleSpecs[0], $ModuleSpecs[1])
+    $null = Invoke-Install @('profiler') $PkgProf
+    $r = Invoke-Installer @('-Action', 'install', '-GameDir', $GameDir, '-PackageDir', $PkgProf) 'zh' @('Y')
+    Check ($r.Code -eq 0 -and $r.Out.Contains('安裝計畫') -and (Test-ModuleSet @('core', 'profiler'))) '包裡只有 DevProfiler 而且已裝：按 Y 不是代碼 2'
+    # Read-Host 自己會加「: 」：交給它的提示不可再以冒號結尾
+    $src = [System.IO.File]::ReadAllText($Installer)
+    $fn = [regex]::Match($src, '(?ms)^function Read-Answer\(.*?^}').Value
+    $keys = @([regex]::Matches($src, "Read-(?:Answer|Choice) \(T '([^']+)'") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+    $bad = @()
+    foreach ($code in 'EN', 'CH') {
+        $cat = @{}
+        foreach ($part in 'common', 'win') {
+            $obj = [System.IO.File]::ReadAllText((Join-Path $RepoRoot "i18n\installer\$part\$code.json")) | ConvertFrom-Json
+            foreach ($p in $obj.PSObject.Properties) { $cat[$p.Name] = [string]$p.Value }
+        }
+        $bad += & {
+            function Read-Host([string]$p) { return "${p}: " }
+            . ([scriptblock]::Create($fn))
+            foreach ($k in $keys) {
+                $shown = Read-Answer $cat[$k]
+                if ($shown -match '[:：]\s*:') { "$code $k => $shown" }
+            }
+        }
+    }
+    Check ($fn -and $keys.Count -ge 8 -and $bad.Count -eq 0) "提示交給 Read-Host 後沒有雙冒號（$($keys.Count) 把鍵）$(if ($bad) { '：' + ($bad -join ' | ') })"
+    $r = & $Menu @('L', '0', '4', '', '0')
+    Check (-not $r.Raw.Contains('::') -and -not $r.Raw.Contains('：:')) '選單輸出沒有雙冒號'
 }
 finally {
     Write-Host ''
     Remove-Item Env:MDC_PATCHES_TEST_RAM_GB -ErrorAction SilentlyContinue
+    Remove-Item Env:MDC_PATCHES_TEST_LANGS -ErrorAction SilentlyContinue
+    $env:LOCALAPPDATA = $OrigLocalAppData
     if ($KeepTemp) {
         Write-Host "保留測試沙箱：$TempRoot" -ForegroundColor Yellow
     } else {

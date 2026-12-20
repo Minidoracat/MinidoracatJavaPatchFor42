@@ -1,0 +1,14 @@
+{
+  "boot.download-failed": "Download fehlgeschlagen. Prüfe deine Verbindung\nund füge den Befehl erneut ein.",
+  "boot.download-failed-detail": "Download fehlgeschlagen. Prüfe deine Verbindung\nund füge den Befehl erneut ein. ({detail})",
+  "boot.downloading": "Lade herunter: {file}",
+  "boot.error": "[X] {detail}",
+  "boot.extract-failed": "Das Paket kann nicht entpackt werden.",
+  "boot.ise": "Nutze ein normales Windows-PowerShell-Fenster (nicht ISE)\nund füge den Befehl erneut ein.",
+  "boot.linux-is-mac": "Dies ist macOS. Nutze den macOS-Befehl (install-mac.sh):\n{command}",
+  "boot.linux-no-downloader": "Weder curl noch wget ist installiert, daher ist kein Download\nmöglich. Nutze stattdessen die tar.gz von der Release-Seite.",
+  "boot.linux-no-sha": "Weder sha256sum noch shasum ist installiert; Prüfung nicht\nmöglich. Nutze stattdessen die tar.gz von der Release-Seite.",
+  "boot.mac-no-sha": "shasum fehlt, daher kann der Download nicht geprüft werden.\nNutze stattdessen die zip von der Release-Seite.",
+  "boot.sha-mismatch": "Der Download ist unvollständig oder passt nicht zu diesem Release.\nVersuche es in einigen Minuten erneut.\nSHA-256: {got}\nErwartet: {want}",
+  "boot.tmpdir-failed": "Temporärer Ordner kann nicht erstellt werden."
+}

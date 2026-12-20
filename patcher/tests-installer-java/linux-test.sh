@@ -2,11 +2,11 @@
 # Install-Patches.sh 與 install-online.sh 的 Git Bash / Linux 測試：
 # - 啟動腳本段：default-root、steam-symlink-root、flatpak-root、snap-root、vdf-second-library、
 #   pz-dir-env（兩種層級）、proton-only、native-and-proton、pasted-path、cancel、no-jre、
-#   missing-jar、root、ram-gb、args-passthrough、lang-matrix（5 種）。
+#   missing-jar、root、ram-gb、args-passthrough、lang-matrix（系統語言、--lang 原樣交出、記住的語言）。
 # - bootstrap 段：curl-ok、shasum-fallback、wget-fallback、no-downloader、truncated、download-fail、
 #   half-script、temp-removed、args-forwarded、darwin、stdin-not-tty。
-# 用法（工作目錄建議用 work/lt，測試只清它底下的 linux-test/；後三個參數省略時自動由 deploy-client/linux 合成假套件與 tar.gz）：
-#   bash patcher/tests-installer-java/linux-test.sh <工作資料夾> [<pkg-linux 資料夾> <install-linux.sh> <Linux tar.gz>]
+# 用法（工作目錄建議用 work/lt，測試只清它底下的 linux-test/）：
+#   bash patcher/tests-installer-java/linux-test.sh <工作資料夾> <pkg-linux 資料夾> <install-linux.sh> <Linux tar.gz>
 # 路徑一律用 pwd -P：Git Bash 從父行程繼承到 D:/… 形式的 PWD 時，pwd 會回 D:/…，放進 PATH 會被冒號切開。
 # 輸入用 here-string（<<<）餵給 run_launch，不用管線：管線右邊在子 shell 跑，FAILS 的累加會遺失。
 set -u
@@ -18,8 +18,8 @@ W="$1/linux-test"
 PKG_ARG="${2:-}"
 BOOT_ARG="${3:-}"
 TAR_ARG="${4:-}"
-# 測試者自己設的 PZ_DIR 會讓案例找到真的遊戲並裝進去
-unset PZ_DIR
+# 測試者自己設的 PZ_DIR 會讓案例找到真的遊戲並裝進去；XDG_CONFIG_HOME 會改變記住語言檔的位置
+unset PZ_DIR XDG_CONFIG_HOME
 
 rm -rf "$W"
 mkdir -p "$W"
@@ -45,47 +45,23 @@ begin_case() {
     CASES=$((CASES + 1))
 }
 
-# 準備測試套件目錄與 tar.gz／bootstrap
-if [ -n "$PKG_ARG" ]; then
-    PKG_SRC="$(cd "$PKG_ARG" && pwd -P)"
-else
-    PKG_SRC="$W/synth-pkg-src"
-    mkdir -p "$PKG_SRC"
-    cp "$REPO_ROOT/deploy-client/linux/Install-Patches.sh" "$PKG_SRC/Install-Patches.sh"
-    chmod 644 "$PKG_SRC/Install-Patches.sh"
-    : > "$PKG_SRC/mdc-installer.jar"
-    : > "$PKG_SRC/MinidoracatClientPatches.jar"
-    printf '{"schemaVersion":2,"gameVersion":"42.22.2","packageVersion":"0.3.9"}\n' > "$PKG_SRC/manifest.json"
-fi
+# 測試套件目錄、bootstrap 與 tar.gz 都由建置產生（bootstrap 要先展開 I18N_SH／LANG_SH 標記）
+[ -n "$TAR_ARG" ] || { echo "usage: linux-test.sh <work> <pkg-linux> <install-linux.sh> <Linux tar.gz>"; exit 2; }
+PKG_SRC="$(cd "$PKG_ARG" && pwd -P)"
 
 P="$W/下載 (tar)/pkg"
 mkdir -p "$P"
 cp "$PKG_SRC"/* "$P/"
 P="$(cd "$P" && pwd -P)"
 
-if [ -n "$TAR_ARG" ]; then
-    TAR_DIR="$(cd "$(dirname "$TAR_ARG")" && pwd -P)"
-    TARF="$TAR_DIR/$(basename "$TAR_ARG")"
-else
-    TARF="$W/MinidoracatClientPatches-42.22.2-0.3.9-Linux.tar.gz"
-    (cd "$PKG_SRC" && tar -cf - . | gzip -n) > "$TARF"
-fi
+TAR_DIR="$(cd "$(dirname "$TAR_ARG")" && pwd -P)"
+TARF="$TAR_DIR/$(basename "$TAR_ARG")"
 
 TARNAME="$(basename "$TARF")"
 TARSHA="$(sha256sum "$TARF" | awk '{print $1}')"
 
-if [ -n "$BOOT_ARG" ]; then
-    BOOT_DIR="$(cd "$(dirname "$BOOT_ARG")" && pwd -P)"
-    BOOT="$BOOT_DIR/$(basename "$BOOT_ARG")"
-else
-    BOOT="$W/install-linux.sh"
-    sed \
-        -e 's/@PACKAGE_VERSION@/0.3.9/g' \
-        -e "s/@ZIP_NAME@/$TARNAME/g" \
-        -e "s/@ZIP_SHA256@/$TARSHA/g" \
-        -e 's/@GAME_VERSION@/42.22.2/g' \
-        "$REPO_ROOT/deploy-client/linux/install-online.sh" > "$BOOT"
-fi
+BOOT_DIR="$(cd "$(dirname "$BOOT_ARG")" && pwd -P)"
+BOOT="$BOOT_DIR/$(basename "$BOOT_ARG")"
 
 VER="$(printf '%s' "$TARNAME" | sed -n 's/^MinidoracatClientPatches-[^-]*-\(.*\)-Linux\.tar\.gz$/\1/p')"
 [ -n "$VER" ] || { echo "FAIL: invalid tar.gz name: $TARNAME"; exit 1; }
@@ -153,12 +129,27 @@ expect_args() {
         return
     fi
     printf '%s\n' "$@" > "$W/want.txt"
-    tail -n +2 "$ARGS_OUT" > "$W/got.txt"
+    # 啟動腳本在 --ram-gb 後面固定接 --sys-lang <代碼> --lang-file <路徑>：拿出來給 expect_sys，其餘照原樣比
+    tail -n +2 "$ARGS_OUT" > "$W/got.raw"
+    SYS_GOT="$(sed -n '10p' "$W/got.raw")"
+    LANG_FILE_GOT="$(sed -n '12p' "$W/got.raw")"
+    if [ "$(sed -n '9p;11p' "$W/got.raw" | tr '\n' ' ')" != "--sys-lang --lang-file " ]; then
+        fail "--sys-lang/--lang-file missing after --ram-gb"
+    fi
+    sed '9,12d' "$W/got.raw" > "$W/got.txt"
     if cmp -s "$W/got.txt" "$W/want.txt"; then
         pass_check
     else
         fail "java args differ"
         diff "$W/got.txt" "$W/want.txt" || true
+    fi
+}
+
+expect_sys() { # $1: 啟動腳本偵測到的系統語言（上一個 expect_args 拿到的 --sys-lang）
+    if [ "$SYS_GOT" = "$1" ]; then
+        pass_check
+    else
+        fail "--sys-lang $SYS_GOT != $1"
     fi
 }
 
@@ -201,6 +192,7 @@ case "$RAM" in
     *) [ "$RAM" -gt 0 ] && pass_check || fail "ram-gb <= 0: $RAM" ;;
 esac
 expect_args -jar "$P/mdc-installer.jar" --game-dir "$G1" --package-dir "$P" --ram-gb "$RAM" status --lang en
+[ "$LANG_FILE_GOT" = "$H1/.config/minidoracat-patches/lang" ] && pass_check || fail "lang file path: $LANG_FILE_GOT"
 
 # 2) steam-symlink-root (~/.steam/steam)
 begin_case "steam-symlink-root"
@@ -350,7 +342,7 @@ assert_grep "jre64/bin/java" "$W/out.txt" "missing-jre message missing"
 begin_case "missing-jar"
 P_NOJAR="$W/pkg-nojar"
 mkdir -p "$P_NOJAR"
-cp "$P/Install-Patches.sh" "$P_NOJAR/"
+cp "$P/Install-Patches.sh" "$P"/mdc-*.sh "$P_NOJAR/"
 rm -f "$ARGS_OUT"
 HOME="$H1" LC_ALL='' LC_MESSAGES='' LANG=en_US.UTF-8 LANGUAGE='' \
     bash "$P_NOJAR/Install-Patches.sh" status > "$W/out.txt" 2>&1 < /dev/null
@@ -388,7 +380,7 @@ case "$RAM_PASS" in
     '' | *[!0-9]*) fail "ram-gb not integer: $RAM_PASS" ;;
     *) [ "$RAM_PASS" -gt 0 ] && pass_check || fail "ram-gb <= 0: $RAM_PASS" ;;
 esac
-expect_args -jar "$P/mdc-installer.jar" --game-dir "$G1" --package-dir "$P" --ram-gb "$RAM_PASS" --lang en install --non-interactive --modules "core,client-fixes-standard" --memory-mb 6144
+expect_args -jar "$P/mdc-installer.jar" --game-dir "$G1" --package-dir "$P" --ram-gb "$RAM_PASS" install --non-interactive --modules "core,client-fixes-standard" --memory-mb 6144
 
 rm -f "$ARGS_OUT"
 FAKE_JAVA_EXIT=7 HOME="$H1" LC_ALL='' LC_MESSAGES='' LANG=en_US.UTF-8 LANGUAGE='' \
@@ -406,28 +398,49 @@ check_lang_matrix() {
     local got=$?
     [ "$got" -eq 0 ] && pass_check || { fail "lang-matrix exit $got != 0"; cat "$W/out.txt"; }
 }
-# 16a: LANG=zh_TW.UTF-8 -> --lang zh
+check_lang_matrix_fail() { # 同上，但遊戲沒有能跑的 Java → 3
+    local lc_all="$1" lc_msg="$2" lang="$3" language="$4"
+    shift 4
+    HOME="$H1" LC_ALL="$lc_all" LC_MESSAGES="$lc_msg" LANG="$lang" LANGUAGE="$language" \
+        bash "$P/Install-Patches.sh" "$@" > "$W/out.txt" 2>&1 < /dev/null
+    local got=$?
+    [ "$got" -eq 3 ] && pass_check || { fail "lang-matrix exit $got != 3"; cat "$W/out.txt"; }
+}
+# 16a: LANG=zh_TW.UTF-8 -> --sys-lang CH；使用者的參數原樣交出，不再補 --lang
 check_lang_matrix "" "" "zh_TW.UTF-8" "" status
-expect_args -jar "$P/mdc-installer.jar" --game-dir "$G1" --package-dir "$P" --ram-gb "$RAM" --lang zh status
-# 16b: LANG=en_US.UTF-8 -> --lang en
+expect_args -jar "$P/mdc-installer.jar" --game-dir "$G1" --package-dir "$P" --ram-gb "$RAM" status
+expect_sys CH
+# 16b: LANG=en_US.UTF-8 -> EN；LANG=ja_JP -> JP（12 語）
 check_lang_matrix "" "" "en_US.UTF-8" "" status
-expect_args -jar "$P/mdc-installer.jar" --game-dir "$G1" --package-dir "$P" --ram-gb "$RAM" --lang en status
-# 16c: LC_ALL=C overrides LANG=zh_TW -> en
+expect_args -jar "$P/mdc-installer.jar" --game-dir "$G1" --package-dir "$P" --ram-gb "$RAM" status
+expect_sys EN
+check_lang_matrix "" "" "ja_JP.UTF-8" "" status
+expect_args -jar "$P/mdc-installer.jar" --game-dir "$G1" --package-dir "$P" --ram-gb "$RAM" status
+expect_sys JP
+# 16c: LC_ALL=C overrides LANG=zh_TW -> EN
 check_lang_matrix "C" "" "zh_TW.UTF-8" "" status
-expect_args -jar "$P/mdc-installer.jar" --game-dir "$G1" --package-dir "$P" --ram-gb "$RAM" --lang en status
-# 16d: LANGUAGE=zh_TW:en -> zh
+expect_args -jar "$P/mdc-installer.jar" --game-dir "$G1" --package-dir "$P" --ram-gb "$RAM" status
+expect_sys EN
+# 16d: LANGUAGE 排在 LANG 前面
 check_lang_matrix "" "" "en_US.UTF-8" "zh_TW:en" status
-expect_args -jar "$P/mdc-installer.jar" --game-dir "$G1" --package-dir "$P" --ram-gb "$RAM" --lang zh status
-# 16e: user passes --lang en / --lang zh -> no duplicate --lang appended
+expect_args -jar "$P/mdc-installer.jar" --game-dir "$G1" --package-dir "$P" --ram-gb "$RAM" status
+expect_sys CH
+# 16e: 使用者給的 --lang 原樣交給 Java（Java 做 --lang ＞ 記住檔 ＞ --sys-lang）
 check_lang_matrix "" "" "zh_TW.UTF-8" "" status --lang en
 expect_args -jar "$P/mdc-installer.jar" --game-dir "$G1" --package-dir "$P" --ram-gb "$RAM" status --lang en
-check_lang_matrix "" "" "en_US.UTF-8" "" --lang zh status
-expect_args -jar "$P/mdc-installer.jar" --game-dir "$G1" --package-dir "$P" --ram-gb "$RAM" --lang zh status
-# 16f: --lang auto 換成和沒指定時同一套環境規則的結果，Java 不再自己猜
+expect_sys CH
+# 16f: --lang auto 也原樣交出；C 語系不看 LANGUAGE
 check_lang_matrix "C" "" "" "zh_TW:en" status --lang auto
-expect_args -jar "$P/mdc-installer.jar" --game-dir "$G1" --package-dir "$P" --ram-gb "$RAM" status --lang zh
-check_lang_matrix "" "" "en_US.UTF-8" "" --lang auto status
-expect_args -jar "$P/mdc-installer.jar" --game-dir "$G1" --package-dir "$P" --ram-gb "$RAM" --lang en status
+expect_args -jar "$P/mdc-installer.jar" --game-dir "$G1" --package-dir "$P" --ram-gb "$RAM" status --lang auto
+expect_sys EN
+# 16i: 記住的語言（[L] 寫的檔）決定啟動腳本自己的訊息，--lang 又比它優先
+mkdir -p "$H1/.config/minidoracat-patches"
+echo CH > "$H1/.config/minidoracat-patches/lang"
+PZ_DIR="$BROKEN_MISSING" check_lang_matrix_fail "" "" "en_US.UTF-8" "" status
+assert_grep "遊戲裡找不到能執行的 Java" "$W/out.txt" "remembered CH should switch the launcher's messages"
+PZ_DIR="$BROKEN_MISSING" check_lang_matrix_fail "" "" "en_US.UTF-8" "" status --lang en
+assert_grep "No working Java" "$W/out.txt" "--lang en should win over the remembered language"
+rm -f "$H1/.config/minidoracat-patches/lang"
 # 16g: 字元集不是 UTF-8 時 Java 拿到 LC_ALL=C.UTF-8（C／POSIX 下非 ASCII 的遊戲路徑會讓 Java 丟 InvalidPathException）；已是 UTF-8 就不動
 check_lang_matrix "C" "" "" "" status
 [ "$(cat "$ARGS_OUT.lc" 2> /dev/null)" = "C.UTF-8" ] && pass_check || fail "LC_ALL for java under C: '$(cat "$ARGS_OUT.lc" 2> /dev/null)'"
@@ -493,15 +506,16 @@ boot_run() { # $1: 預期退出碼 (any=不檢查), $2: PATH, $3: LANG, $4: LC_A
     fi
 }
 
-last_args() {
-    tail -n +10 "$ARGS_OUT" | tr '\n' ' '
+last_args() { # --ram-gb 之後跳過 --sys-lang／--lang-file 兩對
+    tail -n +14 "$ARGS_OUT" | tr '\n' ' '
 }
 
 # 17) curl-ok + 語言輸出 + 無 x 位可跑 + 24) temp-removed + 27) stdin-not-tty
 begin_case "curl-ok-temp-removed-stdin-not-tty"
 boot_run 0 "$FB_CURL:$COREBIN" "en_US.UTF-8" "" "" -c "$(cat "$BOOT")"
 assert_grep "$URL" "$CURL_OUT" "bootstrap URL mismatch"
-[ "$(last_args)" = "--lang en menu " ] && pass_check || fail "no args should pass --lang en menu, got: $(last_args)"
+[ "$(last_args)" = "menu " ] && pass_check || fail "no args should pass menu, got: $(last_args)"
+[ "$(sed -n 11p "$ARGS_OUT")" = EN ] && pass_check || fail "bootstrap --sys-lang should be EN"
 PKGDIR="$(sed -n '/^--package-dir$/{n;p;}' "$ARGS_OUT")"
 [ -n "$PKGDIR" ] && [ ! -e "$PKGDIR" ] && pass_check || fail "temporary package folder left behind: $PKGDIR"
 assert_grep "^Downloading $TARNAME" "$W/out.txt" "English downloading banner missing"
@@ -511,7 +525,8 @@ assert_not_grep '/dev/tty' "$W/out.txt" "stdin-not-tty should not emit /dev/tty 
 boot_run 0 "$FB_CURL:$COREBIN" "zh_TW.UTF-8" "" "" -c "$(cat "$BOOT")"
 assert_grep "^下載中：$TARNAME" "$W/out.txt" "Chinese downloading banner missing"
 assert_not_grep 'Downloading' "$W/out.txt" "English text leaked into Chinese run"
-[ "$(last_args)" = "--lang zh menu " ] && pass_check || fail "zh env should pass --lang zh menu, got: $(last_args)"
+[ "$(last_args)" = "menu " ] && pass_check || fail "zh env should pass menu, got: $(last_args)"
+[ "$(sed -n 11p "$ARGS_OUT")" = CH ] && pass_check || fail "bootstrap --sys-lang should be CH"
 
 boot_run 0 "$FB_CURL:$COREBIN" "zh_TW.UTF-8" "C" "" -c "$(cat "$BOOT")"
 assert_grep "^Downloading $TARNAME" "$W/out.txt" "LC_ALL=C should override LANG=zh_TW"
@@ -565,7 +580,7 @@ boot_run 0 "$FB_CURL:$COREBIN" "en_US.UTF-8" "" "" -c "$(cat "$BOOT")" --lang zh
 assert_grep "^下載中：$TARNAME" "$W/out.txt" "--lang zh should override English locale"
 
 boot_run 0 "$FB_CURL:$COREBIN" "en_US.UTF-8" "" "" "$BOOT" uninstall --all
-[ "$(last_args)" = "--lang en uninstall --all " ] && pass_check || fail "file invocation args mismatch: $(last_args)"
+[ "$(last_args)" = "uninstall --all " ] && pass_check || fail "file invocation args mismatch: $(last_args)"
 
 FAKE_JAVA_EXIT=7 boot_run 7 "$FB_CURL:$COREBIN" "en_US.UTF-8" "" "" -c "$(cat "$BOOT")"
 

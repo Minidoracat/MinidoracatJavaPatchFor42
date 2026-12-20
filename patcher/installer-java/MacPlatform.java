@@ -13,21 +13,7 @@ final class MacPlatform implements Platform {
     /** 遊戲原版 Info.plist 的 -Xmx3072m（patcher/tests-installer-java/Info.plist.42.22.2）；--memory-mb 不得低於它。 */
     static final int VANILLA_MEMORY_MB = 3072;
 
-    private static final Nouns NOUNS = new Nouns(
-            "macOS",
-            "Info.plist",
-            "JVMOptions",
-            "Return",
-            "這台 Mac",
-            "整台 Mac",
-            "Mac",
-            "Contents/Java",
-            "Contents/Java",
-            "Contents/Java",
-            "Contents/Java/" + PatchInstaller.DIR_REL,
-            "Contents/Java/" + PatchInstaller.DIR_REL,
-            "MOD 多的伺服器不夠用，連線幾分鐘後會閃退（console 出現 OutOfMemoryError）。",
-            "On a server with many mods that is not enough, and the game closes a few minutes after joining (OutOfMemoryError in the console).");
+    private static final Nouns NOUNS = new Nouns("Info.plist", "JVMOptions", "Return", "Contents/Java/" + PatchInstaller.DIR_REL);
 
     private final Path app, contents, root, plistPath;
 
@@ -39,7 +25,7 @@ final class MacPlatform implements Platform {
     }
 
     /** 接受 .app 本身，或放著 Project Zomboid.app 的遊戲資料夾。 */
-    static MacPlatform resolve(String arg, boolean zh) {
+    static MacPlatform resolve(String arg, Msg msg) {
         Path p = Path.of(arg).toAbsolutePath().normalize();
         if (!p.getFileName().toString().endsWith(".app") && Files.isDirectory(p.resolve("Project Zomboid.app"))) {
             p = p.resolve("Project Zomboid.app");
@@ -47,9 +33,7 @@ final class MacPlatform implements Platform {
         Path c = p.resolve("Contents");
         if (!Files.isRegularFile(c.resolve("Java/projectzomboid.jar")) || !Files.isRegularFile(c.resolve("Info.plist"))
                 || !Files.isRegularFile(c.resolve("MacOS/JavaAppLauncher"))) {
-            throw new PatchInstaller.Fail(PatchInstaller.GAMEDIR, zh
-                    ? "不是 Project Zomboid 的遊戲 app（找不到 Contents/Java/projectzomboid.jar、Contents/Info.plist 或 Contents/MacOS/JavaAppLauncher）：" + p
-                    : "Not a Project Zomboid game app (Contents/Java/projectzomboid.jar, Contents/Info.plist or Contents/MacOS/JavaAppLauncher is missing): " + p);
+            throw new PatchInstaller.Fail(PatchInstaller.GAMEDIR, msg.t("nix.mac.not-app", "path", p));
         }
         return new MacPlatform(p);
     }
@@ -80,23 +64,19 @@ final class MacPlatform implements Platform {
     }
 
     @Override
-    public void checkInstallGate(LaunchConfig config, boolean zh, String restoreHint) throws IOException {
+    public void checkInstallGate(LaunchConfig config, Msg msg, String restoreHint) throws IOException {
         InfoPlist p = (InfoPlist) config;
         if (!WORKDIR.equals(p.workingDirectory)) {
-            throw new PatchInstaller.Fail(PatchInstaller.CONFLICT, (zh
-                    ? "Info.plist 的 WorkingDirectory 不是 " + WORKDIR + "（目前：" + p.workingDirectory + "），修補的相對路徑會找不到。"
-                    : "WorkingDirectory in Info.plist is not " + WORKDIR + " (now: " + p.workingDirectory + "), so the patch's relative path would not resolve. ")
-                    + restoreHint);
+            throw new PatchInstaller.Fail(PatchInstaller.CONFLICT,
+                    msg.t("nix.mac.workdir", "expected", WORKDIR, "now", p.workingDirectory, "hint", restoreHint));
         }
         List<String> jars = new ArrayList<>();
         try (DirectoryStream<Path> ds = Files.newDirectoryStream(root, "*.jar")) {
             for (Path j : ds) if (!j.getFileName().toString().equals("projectzomboid.jar")) jars.add(j.getFileName().toString());
         }
         if (p.hasClassPath || !jars.isEmpty()) {
-            throw new PatchInstaller.Fail(PatchInstaller.CONFLICT, (zh
-                    ? "遊戲的 classpath 不是原本的形狀（Info.plist 有 JVMClassPath，或 Contents/Java 裡多了 jar：" + String.join(", ", jars) + "），別的 jar 裡的 class 可能先被載入，修補無法確認遊戲版本。"
-                    : "The game's classpath is not the original (Info.plist has JVMClassPath, or Contents/Java has extra jars: " + String.join(", ", jars) + "); classes from another jar may load first, so the patches cannot check the game version. ")
-                    + restoreHint);
+            throw new PatchInstaller.Fail(PatchInstaller.CONFLICT,
+                    msg.t("nix.mac.classpath", "jars", String.join(", ", jars), "hint", restoreHint));
         }
     }
 
@@ -121,10 +101,8 @@ final class MacPlatform implements Platform {
     }
 
     @Override
-    public PatchInstaller.Fail writeFail(IOException e, boolean zh) {
-        return new PatchInstaller.Fail(PatchInstaller.WRITE, zh
-                ? "寫不進遊戲 app（" + e + "）。macOS 可能擋下了終端機修改其他 app：請到「系統設定 → 隱私權與安全性 → App 管理」允許「終端機」後再試。"
-                : "Cannot write into the game app (" + e + "). macOS may block Terminal from changing other apps: allow Terminal under System Settings > Privacy & Security > App Management, then try again.");
+    public PatchInstaller.Fail writeFail(IOException e, Msg msg) {
+        return new PatchInstaller.Fail(PatchInstaller.WRITE, msg.t("nix.mac.write-failed", "error", e));
     }
 
     @Override
