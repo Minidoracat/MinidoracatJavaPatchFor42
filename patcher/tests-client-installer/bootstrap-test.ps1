@@ -30,8 +30,19 @@ function powershell.exe {
     $global:LASTEXITCODE = $script:FakeExit
 }
 function Reset { $script:Uri = $null; $script:PsArgs = $null; $script:Seen = $null; $script:Mode = 'ok'; $script:FakeExit = 0; $global:LASTEXITCODE = 99 }
+# Write-Host pieces written with -NoNewline join their line as on screen (the [X] mark is colored on its own);
 # Out-String -Width: Windows PowerShell 5.1 would otherwise wrap long lines
-function Run([scriptblock]$sb) { & $sb 6>&1 | Out-String -Width 4096 }
+function Run([scriptblock]$sb) {
+    $b = New-Object System.Text.StringBuilder
+    foreach ($o in (& $sb 6>&1)) {
+        $d = $o.MessageData
+        if ($d -is [System.Management.Automation.HostInformationMessage]) {
+            [void]$b.Append($d.Message)
+            if (-not $d.NoNewLine) { [void]$b.AppendLine() }
+        } else { [void]$b.Append(($o | Out-String -Width 4096)) }
+    }
+    $b.ToString()
+}
 function TempLeft { @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Filter 'mdc-client-patches-*' -ErrorAction SilentlyContinue).Count }
 
 $mp0 = $env:PSModulePath

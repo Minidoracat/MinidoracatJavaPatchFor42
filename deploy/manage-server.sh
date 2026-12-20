@@ -436,15 +436,41 @@ srv_next_text() {
 
 # ---- 畫面 ------------------------------------------------------------------------------------------
 
-srv_bold() { if [ "$COLOR" = 1 ]; then printf '\033[1m%s\033[0m\n' "$1"; else printf '%s\n' "$1"; fi; }
-srv_dim() { if [ "$COLOR" = 1 ]; then printf '\033[2m%s\033[0m\n' "$1"; else printf '%s\n' "$1"; fi; }
-srv_prompt() { if [ "$COLOR" = 1 ]; then printf '\033[2m%s\033[0m ' "$1"; else printf '%s ' "$1"; fi; }
+# 三個平台同一張顏色表（Windows 的 $UI_COLOR）：36 標題與按鍵、32 建議的按鍵與 [OK]、33 [!]、31 [X]、90 SHA-256。
+# 不用淡色字（\033[2m）：Git Bash 等終端機上幾乎看不見
+srv_paint() {  # srv_paint 色碼 文字：印一行
+    if [ "$COLOR" = 1 ]; then printf '\033[%sm%s\033[0m\n' "$1" "$2"; else printf '%s\n' "$2"; fi
+}
+srv_title() { srv_paint 36 "$1"; }
+srv_prompt() { printf '%s ' "$1"; }
+
+# srv_keys 文字 [建議的按鍵]：印一行選項，[1]、[Y] 這類按鍵（1–2 個英數字，12 語都寫在字串裡）上青色，建議的那個上綠色
+srv_keys() {
+    local s="$1" out="" k c re='\[[0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ]{1,2}\]'
+    if [ "$COLOR" = 1 ]; then
+        while [[ $s =~ $re ]]; do
+            k="${BASH_REMATCH[0]}"
+            c=36
+            [ "$k" != "[${2:-}]" ] || c=32
+            out+="${s%%"$k"*}"$'\033['"${c}m$k"$'\033[0m'
+            s="${s#*"$k"}"
+        done
+    fi
+    printf '%s\n' "$out$s"
+}
+
+srv_next_key() {  # 「下一步」對應的主選單按鍵（上綠色）；不需要按鍵的回空字串
+    case "$NEXT" in
+        install | update | repair) echo 1 ;;
+        launch | legacy | scan-failed) echo 3 ;;
+    esac
+}
 
 srv_render_menu() {
-    local m name
+    local m name next
     srv_scan
     echo
-    srv_bold "$(t 'server.title')"
+    srv_title "$(t 'server.title')"
     t 'server.menu.server' path "$SF"
     srv_mark m "$DISK_MARK"
     t 'server.menu.disk' state "$m $(srv_disk_text)"
@@ -452,13 +478,14 @@ srv_render_menu() {
     t 'server.menu.launch' state "$m $(srv_launch_text)"
     t 'server.menu.next' next "$(srv_next_text)"
     echo
-    t 'server.item-1'
-    t 'server.item-2'
-    t 'server.item-3'
+    next="$(srv_next_key)"
+    srv_keys "$(t 'server.item-1')" "$next"
+    srv_keys "$(t 'server.item-2')" "$next"
+    srv_keys "$(t 'server.item-3')" "$next"
     name="$(srv_lang_name "$CUR_LANG")"
-    t 'server.item-l' name "$name"
-    t 'server.item-0'
-    srv_dim "$(t 'server.footer')"
+    srv_keys "$(t 'server.item-l' name "$name")" "$next"
+    srv_keys "$(t 'server.item-0')" "$next"
+    t 'server.footer'
 }
 
 srv_menu() {
@@ -481,8 +508,8 @@ srv_menu() {
 
 srv_confirm() {  # 印計畫後問 Y；回 0＝繼續
     local ans
-    t 'server.key-y'
-    t 'server.key-n'
+    srv_keys "$(t 'server.key-y')"
+    srv_keys "$(t 'server.key-n')"
     srv_prompt "$(t 'server.confirm.prompt')"
     IFS= read -r ans || return 1
     case "${ans//[[:space:]]/}" in y | Y) return 0 ;; esac
@@ -614,7 +641,7 @@ srv_status() {  # 唯讀
     srv_scan
     srv_run_scan
     echo
-    srv_bold "$(t 'server.status.title')"
+    srv_title "$(t 'server.status.title')"
     t 'server.status.disk'
     if [ -z "$GAME_SHA" ]; then
         say "  " X "$(t 'server.status.jar-missing' path "$JAR")"
@@ -669,7 +696,7 @@ srv_status() {  # 唯讀
 
 srv_details() {
     echo
-    srv_bold "$(t 'server.detail.title')"
+    srv_title "$(t 'server.detail.title')"
     t 'server.detail.serverfiles'
     printf '    %s\n' "$SF"
     t 'server.detail.game-jar'
@@ -678,10 +705,10 @@ srv_details() {
     srv_detail_path "$DEST/mdc-javapatch-agent.jar"
     t 'server.detail.manifest'
     srv_detail_path "$INST_AMF"
-    [ ! -r "$INST_AMF" ] || printf '    version %s  agent %s\n    jar %s\n' "${INST_VER:--}" "${INST_AGENT:--}" "${INST_BASE:--}"
+    [ ! -r "$INST_AMF" ] || srv_paint 90 "$(printf '    version %s  agent %s\n    jar %s' "${INST_VER:--}" "${INST_AGENT:--}" "${INST_BASE:--}")"
     t 'server.detail.package'
     srv_detail_path "$HERE/mdc-javapatch-agent.jar"
-    [ ! -r "$PKG_AMF" ] || printf '    version %s  agent %s\n    jar %s\n' "${PKG_VER:--}" "${PKG_AGENT:--}" "${PKG_BASE:--}"
+    [ ! -r "$PKG_AMF" ] || srv_paint 90 "$(printf '    version %s  agent %s\n    jar %s' "${PKG_VER:--}" "${PKG_AGENT:--}" "${PKG_BASE:--}")"
     t 'server.detail.launcher'
     srv_detail_path "$LAUNCHER"
     if [ -n "$CORE" ]; then srv_detail_path "$CORE"; fi
@@ -697,7 +724,7 @@ srv_detail_path() {
     local sha
     printf '    %s\n' "$1"
     sha="$(sha_of "$1")"
-    if [ -n "$sha" ]; then printf '    sha256 %s\n' "$sha"; else printf '    %s\n' "$(t 'server.detail.missing')"; fi
+    if [ -n "$sha" ]; then srv_paint 90 "    sha256 $sha"; else printf '    %s\n' "$(t 'server.detail.missing')"; fi
 }
 
 srv_status_screen() {
@@ -705,8 +732,8 @@ srv_status_screen() {
     srv_status
     while :; do
         echo
-        t 'server.status.key-d'
-        t 'server.status.key-0'
+        srv_keys "$(t 'server.status.key-d')"
+        srv_keys "$(t 'server.status.key-0')"
         srv_prompt "$(t 'server.prompt')"
         IFS= read -r choice || return 0
         case "${choice//[[:space:]]/}" in
@@ -720,17 +747,17 @@ srv_status_screen() {
 srv_lang_screen() {
     local i=0 c n choice name cur
     echo
-    srv_bold "$(t 'lang.title')"
+    srv_title "$(t 'lang.title')"
     cur="$(srv_lang_name "$CUR_LANG")"
     if [ "$LANG_MODE" = auto ]; then t 'lang.current-auto' name "$cur"; else t 'lang.current' name "$cur"; fi
     echo
     for c in $CODES; do
         i=$((i + 1))
         name="$(srv_lang_name "$c")"
-        printf '%4s %-5s %s\n' "[$i]" "$c" "$name"
+        srv_keys "$(printf '%4s %-5s %s' "[$i]" "$c" "$name")"
     done
-    printf ' %s\n' "$(t 'lang.auto')"
-    printf ' %s\n' "$(t 'lang.back')"
+    srv_keys " $(t 'lang.auto')"
+    srv_keys " $(t 'lang.back')"
     srv_prompt "$(t 'lang.prompt')"
     IFS= read -r choice || return 0
     choice="${choice//[[:space:]]/}"

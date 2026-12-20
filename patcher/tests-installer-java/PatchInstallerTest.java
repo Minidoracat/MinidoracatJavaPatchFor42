@@ -1053,6 +1053,9 @@ public final class PatchInstallerTest {
         expectIn(0, "0\n", "menu");
         has("Status: [!] Cannot read the install record or launch settings");
         has("Next: Press 4 for details");
+        nextColor = true;
+        expectIn(0, "0\n", "menu");
+        eq(out.contains("\u001b[32m[4]\u001b[0m") && out.contains("\u001b[36m[1]\u001b[0m"), true, "suggested [4] green, [1] cyan");
 
         // 計畫卡：預選調高記憶體，[Y] 不再多問；三步進度與完成畫面
         fresh();
@@ -1321,7 +1324,7 @@ public final class PatchInstallerTest {
         expect(2, "status", "--lang", "xx");
         expect(0, "status", "--lang", "ptbr");
 
-        // 顏色只加在標記上：拿掉跳脫碼後和無色逐字相同
+        // 顏色只是輔助：拿掉跳脫碼後和無色逐字相同
         fresh();
         expectIn(0, "1\nY\n\n0\n", "menu", "--ram-gb", "32");
         String plain = out;
@@ -1330,10 +1333,22 @@ public final class PatchInstallerTest {
         nextColor = true;
         expectIn(0, "1\nY\n\n0\n", "menu", "--ram-gb", "32");
         eq(out.contains("\u001b[32m[OK]\u001b[0m"), true, "[OK] is green");
+        // 沒安裝時建議「按 1」：[1] 綠色、其他按鍵青色；計畫卡的 [Y] 綠色
+        eq(out.contains("\u001b[32m[1]\u001b[0m") && out.contains("\u001b[36m[2]\u001b[0m"), true, "suggested key green, other keys cyan");
+        eq(out.contains("\u001b[32m[Y]\u001b[0m") && out.contains("\u001b[36m[N]\u001b[0m"), true, "plan card [Y] green");
+        // 裝好之後的主選單建議「直接玩」：沒有按鍵是綠色
+        eq(out.substring(out.lastIndexOf("\u001b[32m[OK]")).contains("\u001b[36m[1]\u001b[0m"), true, "after install [1] is cyan");
         eq(out.replaceAll("\u001b\\[[0-9;]*m", ""), plain, "color changes nothing but escapes");
+        expect(0, "status");
+        String plainStatus = out;
         nextColor = true;
         expect(0, "status");
-        eq(out.contains("\u001b["), false, "old screens stay uncolored");
+        eq(out.contains("\u001b[90m(core)\u001b[0m"), true, "status: module id gray");
+        eq(out.replaceAll("\u001b\\[[0-9;]*m", ""), plainStatus, "status: color changes nothing but escapes");
+        // 名稱裡剛好有代號與結果字：上色的是後面真正的代號與結果，名稱照原色
+        eq(PatchInstaller.styledText("  [Installed] Test (solo) OK build (solo) 0.1.0 - OK", "[Installed]", "32", "(solo)", "90", "OK", "32"),
+                "  \u001b[32m[Installed]\u001b[0m Test (solo) OK build \u001b[90m(solo)\u001b[0m 0.1.0 - \u001b[32mOK\u001b[0m", "styled spans found from the end");
+        eq(PatchInstaller.styledText("a b", "x", "32", "", "90", "b", null), "a b", "missing, empty or uncolored spans print as is");
     }
 
     static void expectIn(int code, String input, String... args) {

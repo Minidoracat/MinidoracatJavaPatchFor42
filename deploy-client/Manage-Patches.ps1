@@ -231,17 +231,63 @@ function Format-Wrapped([string]$m, [string]$prefix = '') {
     foreach ($ch in $prefix.ToCharArray()) { $w += $(if ([int]$ch -ge 0x1100) { 2 } else { 1 }) }
     return ($m -replace "`r?`n", ("`n" + (' ' * $w)))
 }
+# 三個平台同一張顏色表（Java 與 manage-server.sh 用註解裡的 ANSI 碼）。用一般亮度不用亮色：亮黃、亮青在白底終端機幾乎看不見
+$UI_COLOR = @{
+    Title = 'DarkCyan'    # 36 標題
+    Key = 'DarkCyan'      # 36 選項按鍵 [1] [Y]
+    Next = 'DarkGreen'    # 32 建議的那個按鍵
+    Ok = 'DarkGreen'      # 32 [OK]、[已安裝]、正常
+    Warn = 'DarkYellow'   # 33 [!]、沒有啟用
+    Bad = 'DarkRed'       # 31 [X]、異常
+    Info = 'DarkCyan'     # 36 [i]
+    Detail = 'DarkGray'   # 90 SHA256、模組代號、互斥組
+}
 function Write-Color([string]$m, [string]$color) {
     if ($env:NO_COLOR) { Write-Host $m } else { Write-Host $m -ForegroundColor $color }
 }
-function Write-Head([string]$m) { Write-Host ''; Write-Color (Format-Wrapped $m) Cyan }
+function Write-Head([string]$m) { Write-Host ''; Write-Color (Format-Wrapped $m) $UI_COLOR.Title }
 function Write-Info([string]$m) { Write-Host (Format-Wrapped $m) }
-function Write-Good([string]$m) { Write-Color (Format-Wrapped $m) Green }
-# 警告與錯誤用和新畫面同一套標記（程式常數，不翻）
-function Write-Warn2([string]$m) { Write-Color "[!] $(Format-Wrapped $m '[!] ')" Yellow }
-function Write-Bad([string]$m) { Write-Color "[X] $(Format-Wrapped $m '[X] ')" Red }
+function Write-Good([string]$m) { Write-Color (Format-Wrapped $m) $UI_COLOR.Ok }
+# 警告與錯誤用和新畫面同一套標記（程式常數，不翻）；只上標記，文字用一般顏色
+function Write-Warn2([string]$m) { Write-Mark '[!]' $m }
+function Write-Bad([string]$m) { Write-Mark '[X]' $m }
+# 片段上色：@(片段, 顏色, …) 照片段在行內的先後給。從行尾往前找（名稱在前、代號與結果在後，名稱裡剛好有同樣的字也不會被標到），
+# 找不到、空的片段或沒給顏色的略過，其餘照印
+function Write-Styled([string]$m, [object[]]$spans) {
+    $m = Format-Wrapped $m
+    if ($env:NO_COLOR) { Write-Host $m; return }
+    $hits = New-Object System.Collections.ArrayList
+    $end = $m.Length
+    for ($i = $spans.Count - 2; $i -ge 0; $i -= 2) {
+        $s = [string]$spans[$i]
+        if (-not $s -or -not $spans[$i + 1]) { continue }
+        $k = $m.Substring(0, $end).LastIndexOf($s, [StringComparison]::Ordinal)
+        if ($k -lt 0) { continue }
+        $hits.Insert(0, @($k, $s, $spans[$i + 1]))
+        $end = $k
+    }
+    $at = 0
+    foreach ($h in $hits) {
+        Write-Host $m.Substring($at, $h[0] - $at) -NoNewline
+        Write-Host $h[1] -ForegroundColor $h[2] -NoNewline
+        $at = $h[0] + $h[1].Length
+    }
+    Write-Host $m.Substring($at)
+}
+# 選項：[1]、[Y] 這類按鍵（1–2 個英數字，12 語都寫在字串裡）上青色；$next 那個按鍵上綠色
+function Write-Option([string]$m, [string]$next = '') {
+    $m = Format-Wrapped $m
+    if ($env:NO_COLOR) { Write-Host $m; return }
+    $at = 0
+    foreach ($k in [regex]::Matches($m, '\[[0-9A-Z]{1,2}\]')) {
+        Write-Host $m.Substring($at, $k.Index - $at) -NoNewline
+        Write-Host $k.Value -ForegroundColor $(if ($k.Value -ceq "[$next]") { $UI_COLOR.Next } else { $UI_COLOR.Key }) -NoNewline
+        $at = $k.Index + $k.Length
+    }
+    Write-Host $m.Substring($at)
+}
 # 新畫面的四種標記（程式常數，不翻）：[OK] 完成、[!] 注意、[X] 沒做到、[i] 說明
-$MARK_COLOR = @{ '[OK]' = 'Green'; '[!]' = 'Yellow'; '[X]' = 'Red'; '[i]' = 'Cyan' }
+$MARK_COLOR = @{ '[OK]' = $UI_COLOR.Ok; '[!]' = $UI_COLOR.Warn; '[X]' = $UI_COLOR.Bad; '[i]' = $UI_COLOR.Info }
 function Write-Mark([string]$mark, [string]$m, [string]$prefix = '') {
     $m = Format-Wrapped $m "$prefix$mark "
     if ($env:NO_COLOR) { Write-Host "$prefix$mark $m"; return }
@@ -2179,7 +2225,7 @@ function Invoke-Uninstall {
             Write-Info (T 'removeall.keep')
             Write-Info ('  ' + (T 'removeall.keep-game'))
             if ($launcher.Xmx) { Write-Info ('  ' + (T 'removeall.keep-memory' @{ mb = (Get-HeapMb $launcher.Xmx) })) }
-            Write-Info ((T 'removeall.key-y') + '    ' + (T 'removeall.key-n'))
+            Write-Option ((T 'removeall.key-y') + '    ' + (T 'removeall.key-n'))
             $ans = Read-Answer (T 'removeall.prompt')
             if ($ans -notmatch '^[Yy]') { Write-Info (T 'win.install.cancelled'); return }
         } elseif ($Interactive) {
@@ -2224,7 +2270,7 @@ function Invoke-Status {
     $jarSha = $null
     if (Test-Path -LiteralPath $jarPath -PathType Leaf) {
         $jarSha = Get-Sha256 $jarPath
-        Write-Info (T 'win.status.game-jar-sha256' @{ jarsha = $jarSha })
+        Write-Styled (T 'win.status.game-jar-sha256' @{ jarsha = $jarSha }) @($jarSha, $UI_COLOR.Detail)
     } else {
         Write-Warn2 (T 'win.status.projectzomboid-jar-not-found')
     }
@@ -2245,7 +2291,7 @@ function Invoke-Status {
         }
     } elseif (Test-LegacyState $state) {
         Write-Info (T 'win.status.package-version-old-loose-class' @{ packageversion = $(Get-Prop $state 'packageVersion' (T 'win.install.not-specified')) })
-        foreach ($m in (ConvertTo-Array (Get-Prop $state 'modules'))) { Write-Info "    [$(T 'win.status.old')] $(Get-ModuleName $m (Get-Prop $m 'id') $Manifest) ($(Get-Prop $m 'id')) $(Get-Prop $m 'version' '')" }
+        foreach ($m in (ConvertTo-Array (Get-Prop $state 'modules'))) { Write-Styled "    [$(T 'win.status.old')] $(Get-ModuleName $m (Get-Prop $m 'id') $Manifest) ($(Get-Prop $m 'id')) $(Get-Prop $m 'version' '')" @("($(Get-Prop $m 'id'))", $UI_COLOR.Detail) }
         Write-Warn2 (T 'win.status.this-is-old-0-2')
     } else {
         Write-Info (T 'win.status.package-version' @{ packageversion = $(Get-Prop $state 'packageVersion' (T 'win.install.not-specified')) })
@@ -2259,8 +2305,11 @@ function Invoke-Status {
         $expected = Get-AgentArg $ids
         $argOk = @($launcher.Ours).Count -eq 1 -and @($launcher.Ours)[0] -ceq $expected
         $mark = if ($filesOk -and $jarOk -and $argOk) { T 'win.status.ok' } elseif (-not $filesOk) { T 'win.status.problem-patch-file-missing-or' } else { T 'win.status.not-active' }
+        $markColor = if ($filesOk -and $jarOk -and $argOk) { $UI_COLOR.Ok } elseif (-not $filesOk) { $UI_COLOR.Bad } else { $UI_COLOR.Warn }
         foreach ($m in (ConvertTo-Array (Get-Prop $state 'modules'))) {
-            Write-Info (T 'win.status.installed' @{ name = $(Get-ModuleName $m (Get-Prop $m 'id') $Manifest); id = $(Get-Prop $m 'id'); version = $(Get-Prop $m 'version' ''); mark = $mark })
+            $id = Get-Prop $m 'id'
+            $line = T 'win.status.installed' @{ name = $(Get-ModuleName $m $id $Manifest); id = $id; version = $(Get-Prop $m 'version' ''); mark = $mark }
+            Write-Styled $line @(([regex]::Match($line, '\[[^\]]+\]')).Value, $UI_COLOR.Ok, "($id)", $UI_COLOR.Detail, $mark, $markColor)
         }
         if (-not $filesOk) {
             Write-Warn2 (T 'win.status.or-is-missing-or-does' @{ agentrel = $AGENT_REL; loaderrel = $LOADER_REL })
@@ -2273,7 +2322,7 @@ function Invoke-Status {
         } elseif (-not $argOk -and $launcher.Editable) {
             Write-Warn2 ((T 'win.status.launch-option-does-not-match') + (@($launcher.Ours) -join ' '))
         } elseif ($argOk -and $filesOk -and $jarOk) {
-            Write-Info (T 'win.status.active-yes' @{ expected = $expected })
+            Write-Styled (T 'win.status.active-yes' @{ expected = $expected }) @($expected, $UI_COLOR.Detail)
         }
         if (@($launcher.Ours).Count -gt 0 -and (Get-SmartAppControlState) -eq 1) {
             Write-Warn2 ((Get-AppControlBlockedText) + (T 'win.status.to-make-game-start-again' @{ removeallhint = $(Get-RemoveAllHint) }))
@@ -2311,7 +2360,7 @@ function Invoke-Status {
             $tag = if ($installed -contains $id) { T 'win.status.installed-2' } else { T 'win.status.available' }
             $grp = Get-Prop $m 'exclusiveGroup'
             $grpTxt = if ($grp) { T 'win.status.group-pick-one' @{ grp = $grp } } else { '' }
-            Write-Info "    [$tag] $(Get-ModuleName $m $id) ($id) $(Get-Prop $m 'version' '')$grpTxt"
+            Write-Styled "    [$tag] $(Get-ModuleName $m $id) ($id) $(Get-Prop $m 'version' '')$grpTxt" @("[$tag]", $(if ($installed -contains $id) { $UI_COLOR.Ok }), "($id)", $UI_COLOR.Detail, $grpTxt, $UI_COLOR.Detail)
         }
         if ($jarSha) {
             if ($jarSha -ne (Get-Prop $Manifest 'jarSha256' '').ToLowerInvariant()) {
@@ -2368,10 +2417,10 @@ function Invoke-Memory {
             Write-Warn2 (T 'win.memory.pz-optimization-was-detected-it')
         }
         $opts = @('0')
-        if ($rec) { Write-Info (T 'win.memory.1-use-recommended-mb' @{ rec = $rec }); $opts += '1' }
-        Write-Info (T 'win.memory.2-enter-custom-value')
-        Write-Info (T 'win.memory.3-restore-default-mb' @{ vanillamemorymb = $VANILLA_MEMORY_MB })
-        Write-Info (T 'win.memory.0-back')
+        if ($rec) { Write-Option (T 'win.memory.1-use-recommended-mb' @{ rec = $rec }); $opts += '1' }
+        Write-Option (T 'win.memory.2-enter-custom-value')
+        Write-Option (T 'win.memory.3-restore-default-mb' @{ vanillamemorymb = $VANILLA_MEMORY_MB })
+        Write-Option (T 'win.memory.0-back')
         $opts += '2', '3'
         $c = Read-Choice (T 'win.memory.type-number-and-press-enter') $opts
         if ($c -eq '0') { return }
@@ -2437,9 +2486,9 @@ function Select-UninstallModules([string[]]$installed) {
     Write-Head (T 'win.uninstall-modules.which-patches-do-you-want')
     $names = @{ 'core' = (T 'win.uninstall-modules.core-components'); 'client-fixes-standard' = (T 'win.uninstall-modules.client-fixes-standard'); 'client-fixes-lowmem' = (T 'win.uninstall-modules.client-fixes-low-memory'); 'client-fixes-compat' = (T 'win.uninstall-modules.client-fixes-compatible'); 'profiler' = (T 'win.uninstall-modules.devprofiler-developer-tool') }
     $i = 0
-    foreach ($id in $installed) { $i++; $label = if ($names.ContainsKey($id)) { $names[$id] } else { $id }; Write-Info "  [$i] $label" }
-    Write-Info (T 'win.uninstall-modules.remove-everything')
-    Write-Info (T 'win.memory.0-back')
+    foreach ($id in $installed) { $i++; $label = if ($names.ContainsKey($id)) { $names[$id] } else { $id }; Write-Option "  [$i] $label" }
+    Write-Option (T 'win.uninstall-modules.remove-everything')
+    Write-Option (T 'win.memory.0-back')
     while ($true) {
         $ans = (Read-Answer (T 'win.uninstall-modules.type-or-number-and-press')).Trim()
         if ($ans -eq '0') { return @() }
@@ -2564,12 +2613,21 @@ function Join-Label([string]$label, [string]$text) {
     return "$label$text"
 }
 
+# 「建議」那一行對應的主選單按鍵（上綠色）；直接啟動遊戲、取得新安裝器、等新版這類沒有按鍵的不標
+function Get-NextKey([string]$next) {
+    foreach ($k in 'status.next-install', 'status.next-update', 'status.next-reapply', 'status.next-reinstall', 'status.next-repair') { if ($next -ceq (T $k)) { return '1' } }
+    if ($next -ceq (T 'status.next-details')) { return '4' }
+    return ''
+}
+
+# 印摘要，回傳建議的按鍵
 function Write-MenuSummary($Manifest, [string]$GameRoot) {
     $s = Get-MenuSummary $Manifest $GameRoot
     $label = T 'menu.label-status'
     Write-Mark $s.Mark $s.Sum $(if ($label -match '[\x00-\x7F]$') { "$label " } else { $label })
     if ($s.Why) { Write-Indented (Join-Label (T 'menu.label-why') $s.Why) }
     Write-Info (Join-Label (T 'menu.label-next') $s.Next)
+    return (Get-NextKey $s.Next)
 }
 
 # ---------------------------------------------------------------- 主選單 [L]：語言
@@ -2588,10 +2646,10 @@ function Invoke-LanguageMenu {
         Write-Info ''
         for ($i = 0; $i -lt $LANG_CODES.Count; $i++) {
             # 只對齊 ASCII 的編號與代碼欄，母語名稱放最後
-            Write-Info ("[$($i + 1)]".PadLeft(4) + ' ' + $LANG_CODES[$i].PadRight(6) + (T $LANG_NAME_KEY[$LANG_CODES[$i]]))
+            Write-Option ("[$($i + 1)]".PadLeft(4) + ' ' + $LANG_CODES[$i].PadRight(6) + (T $LANG_NAME_KEY[$LANG_CODES[$i]]))
         }
-        Write-Info (' ' + (T 'lang.auto'))
-        Write-Info (' ' + (T 'lang.back'))
+        Write-Option (' ' + (T 'lang.auto'))
+        Write-Option (' ' + (T 'lang.back'))
         $raw = (Read-Answer (T 'lang.prompt')).Trim()
         $ans = $raw.ToUpperInvariant()
         if ($ans -eq '0') { return }
@@ -2636,7 +2694,7 @@ function Wait-GameClosed([string]$GameRoot, [string]$detail) {
         Write-Mark '[X]' (T 'win.plan.not-installed' @{ reason = $what })
         Write-Info (T 'err.nothing-changed')
         Write-Indented $next
-        Write-Info ((T 'err.key-retry') + '  ' + (T 'err.key-back'))
+        Write-Option ((T 'err.key-retry') + '  ' + (T 'err.key-back'))
         Write-Info (T 'err.code' @{ code = $EXIT_RUNNING })
         while ($true) {
             $ans = (Read-Answer (T 'err.prompt-retry')).Trim()
@@ -2733,10 +2791,10 @@ function Invoke-PlanCard {
             if ($addProfiler -or $profilerKept) { Write-Info (T 'plan.devprof') }
             Write-Indented (T 'plan.changes' @{ launcher = $LAUNCHER_REL })
             Write-Info (T 'plan.untouched')
-            Write-Info ((T 'plan.key-y') + $(if ($variants.Count -gt 1) { '    ' + (T 'plan.key-v') }))
-            if ($canRaise) { Write-Info $(if ($mb) { T 'plan.key-m-keep' @{ current = $cur } } else { T 'plan.key-m-raise' @{ to = $rec } }) }
-            if ($hasProfiler -and $variant -and -not $profilerKept) { Write-Info $(if ($addProfiler) { T 'plan.key-d-drop' } else { T 'plan.key-d-add' }) }
-            Write-Info (T 'plan.key-n')
+            Write-Option ((T 'plan.key-y') + $(if ($variants.Count -gt 1) { '    ' + (T 'plan.key-v') })) 'Y'
+            if ($canRaise) { Write-Option $(if ($mb) { T 'plan.key-m-keep' @{ current = $cur } } else { T 'plan.key-m-raise' @{ to = $rec } }) }
+            if ($hasProfiler -and $variant -and -not $profilerKept) { Write-Option $(if ($addProfiler) { T 'plan.key-d-drop' } else { T 'plan.key-d-add' }) }
+            Write-Option (T 'plan.key-n')
             $ans = (Read-Answer (T 'plan.prompt')).Trim().ToUpperInvariant()
         }
         if ($ans -eq 'Y') {
@@ -2762,7 +2820,7 @@ function Invoke-PlanCard {
             for ($i = 0; $i -lt $variants.Count; $i++) {
                 $mark = ''
                 if ($variants[$i] -eq $variant) { $suggested = "$($i + 1)"; $mark = ' ' + (T 'variant.suggested') }
-                Write-Info ("  [$($i + 1)] " + (T "module.name.$($variants[$i])") + $mark)
+                Write-Option ("  [$($i + 1)] " + (T "module.name.$($variants[$i])") + $mark)
             }
             $pick = Read-Choice (T 'variant.prompt') @(1..$variants.Count | ForEach-Object { "$_" }) $suggested
             if ($variants[[int]$pick - 1] -ne $variant) { $variant = $variants[[int]$pick - 1]; $why = $null }
@@ -2788,15 +2846,15 @@ function Invoke-Menu {
         Write-Head $title.TrimEnd()
         Write-Info (T 'menu.game' @{ path = $GameRoot })
         # 光是開選單不會動任何檔案；未完成的交易只在摘要裡說，復原等到真的要安裝／卸載／調整記憶體時才做
-        Write-MenuSummary $Manifest $GameRoot
+        $next = Write-MenuSummary $Manifest $GameRoot
         Write-Info ''
-        Write-Info (T 'menu.item-1')
-        Write-Info (T 'menu.item-2')
-        Write-Info (T 'menu.item-3')
-        Write-Info (T 'menu.item-4')
-        Write-Info (Get-MemoryMenuLine $GameRoot $ramGb)
-        Write-Info (T 'menu.item-l' @{ name = (T $LANG_NAME_KEY[$script:UiLang]) })
-        Write-Info (T 'menu.item-0')
+        Write-Option (T 'menu.item-1') $next
+        Write-Option (T 'menu.item-2') $next
+        Write-Option (T 'menu.item-3') $next
+        Write-Option (T 'menu.item-4') $next
+        Write-Option (Get-MemoryMenuLine $GameRoot $ramGb) $next
+        Write-Option (T 'menu.item-l' @{ name = (T $LANG_NAME_KEY[$script:UiLang]) }) $next
+        Write-Option (T 'menu.item-0') $next
         $c = Read-Choice (T 'menu.prompt') @('0', '1', '2', '3', '4', '5', 'L')
         if ($c -eq 'L') {
             # 選完語言直接重畫選單，不需要「按 Enter 回主選單」
@@ -2916,8 +2974,8 @@ try {
     Write-Host ''
     Write-Bad $_.Exception.Message
     if ($code -eq $EXIT_INTERNAL) {
-        Write-Host $_.ScriptStackTrace -ForegroundColor DarkGray
+        Write-Color $_.ScriptStackTrace $UI_COLOR.Detail
     }
-    Write-Host (T 'win.main.exit-code' @{ code = $code }) -ForegroundColor DarkGray
+    Write-Color (T 'win.main.exit-code' @{ code = $code }) $UI_COLOR.Detail
     exit $code
 }

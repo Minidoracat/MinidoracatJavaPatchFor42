@@ -115,6 +115,8 @@ echo "== 輸出格式 =="
 check "續行對齊到標記後面" "  [OK] a
        b" "$(ms say "  " OK $'a\nb')"
 check "有顏色時標記上色" $'\033[32m[OK]\033[0m' "$(ms bash -c 'source "$1"; COLOR=1; srv_mark m OK; printf %s "$m"' _ "$P/manage-server.sh")"
+check "沒顏色時選項照字印" "[1] a [Y] b" "$(ms srv_keys "[1] a [Y] b" 1)"
+check "按鍵上青色、建議的上綠色、其他括號不動" $'\033[32m[1]\033[0m a \033[36m[Y]\033[0m b [ok] [abc]' "$(ms bash -c 'source "$1"; COLOR=1; srv_keys "[1] a [Y] b [ok] [abc]" 1' _ "$P/manage-server.sh")"
 
 echo "== 磁碟狀態 =="
 scan() ( source "$P/manage-server.sh"; srv_scan; echo "$DISK $NEXT" )
@@ -203,6 +205,9 @@ check "找不到 start-server.sh" "no-launcher " "$(launch)"
 printf '#!/bin/bash\nexec "%s" "$@"\n' "$GATE" >"$SF/start-server.sh"
 bash "$P/install.sh" >/dev/null 2>&1
 check "啟動閘不在時下一步是看啟動方式" "active launch" "$(mv "$GATE" "$GATE.bak"; scan; mv "$GATE.bak" "$GATE")"
+check "下一步是看啟動方式時 [3] 上綠色、[1] 青色" "1 1" "$(mv "$GATE" "$GATE.bak"
+    m="$( ( source "$P/manage-server.sh"; srv_load_lang EN; COLOR=1; srv_render_menu ) 2>&1)"; mv "$GATE.bak" "$GATE"
+    echo "$(grep -c $'\033\\[32m\\[3\\]' <<<"$m") $(grep -c $'\033\\[36m\\[1\\]' <<<"$m")")"
 
 echo "== 這次開服 =="
 run() ( source "$P/manage-server.sh"; srv_scan; srv_run_scan; echo "$RUN $RUN_PID" )
@@ -289,6 +294,9 @@ printf '3\nD\n0\n0\n' | menu; check "狀態與詳細資料後離開" 0 $?
 has "主選單顯示下一步" "$O" "Next:   Enter 1 to install"
 has "狀態畫面" "$O" "Server patch status"
 has "詳細資料印出遊戲 jar 的 SHA-256" "$O" "sha256 $(sha "$SF/java/projectzomboid.jar")"
+printf '0\n' | ( source "$P/manage-server.sh"; srv_apply_lang; COLOR=1; srv_menu ) >"$O" 2>&1
+has "有顏色時建議的 [1] 上綠色" "$O" $'\033[32m[1]\033[0m Install or update'
+check "不用淡色字" 0 "$(grep -c $'\033\\[2m' "$O")"
 printf '1\nn\n0\n' | menu
 has "取消安裝" "$O" "Cancelled. Nothing was changed."
 check "取消後沒有安裝" 0 "$([ -d "$SF/mdc-javapatch" ] && echo 1 || echo 0)"

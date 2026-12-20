@@ -28,6 +28,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -139,7 +141,7 @@ public final class PatchInstaller {
 
     private void head(String m) {
         out.println();
-        out.println("== " + wrapped(m, "== "));
+        out.println(paint(C_TITLE, "== " + wrapped(m, "== ")));
     }
 
     private void good(String m) {
@@ -164,11 +166,50 @@ public final class PatchInstaller {
         return m.replace("\n", System.lineSeparator() + " ".repeat(w));
     }
 
-    private static final Map<String, String> MARK_COLOR = Map.of("[OK]", "32", "[!]", "33", "[X]", "31", "[i]", "36");
+    // 三個平台同一張顏色表（Windows 的 $UI_COLOR）。一般亮度不用亮色：亮黃、亮青在白底終端機幾乎看不見
+    static final String C_TITLE = "36", C_KEY = "36", C_NEXT = "32", C_OK = "32", C_WARN = "33", C_BAD = "31", C_DETAIL = "90";
+    private static final Map<String, String> MARK_COLOR = Map.of("[OK]", C_OK, "[!]", C_WARN, "[X]", C_BAD, "[i]", "36");
+    private static final Pattern KEY = Pattern.compile("\\[[0-9A-Z]{1,2}\\]");
+
+    private String paint(String code, String s) {
+        return color ? "\u001b[" + code + "m" + s + "\u001b[0m" : s;
+    }
 
     /** 標記（程式常數，不翻）：[OK] 完成、[!] 注意、[X] 沒做到、[i] 說明；只有標記上色。 */
     private void mark(String prefix, String mark, String text) {
-        out.println(prefix + (color ? "\u001b[" + MARK_COLOR.get(mark) + "m" + mark + "\u001b[0m" : mark) + " " + wrapped(text, prefix + mark + " "));
+        out.println(prefix + paint(MARK_COLOR.get(mark), mark) + " " + wrapped(text, prefix + mark + " "));
+    }
+
+    /** 選項：[1]、[Y] 這類按鍵（1–2 個英數字，12 語都寫在字串裡）上青色；next 那個按鍵上綠色。 */
+    private void option(String m, String next) {
+        String s = wrapped(m, "");
+        out.println(color ? KEY.matcher(s).replaceAll(k -> Matcher.quoteReplacement(paint(k.group().equals("[" + next + "]") ? C_NEXT : C_KEY, k.group()))) : s);
+    }
+
+    private void option(String m) {
+        option(m, "");
+    }
+
+    private void styled(String m, String... spans) {
+        String s = wrapped(m, "");
+        out.println(color ? styledText(s, spans) : s);
+    }
+
+    /**
+     * 片段上色：片段, 色碼, …，照片段在行內的先後給。從行尾往前找（名稱在前、代號與結果在後，名稱裡剛好有同樣的字也不會被標到）；
+     * 找不到、空的片段或沒給色碼的略過，其餘照印。
+     */
+    static String styledText(String s, String... spans) {
+        StringBuilder b = new StringBuilder();
+        int end = s.length();
+        for (int k = spans.length - 2; k >= 0; k -= 2) {
+            String p = spans[k];
+            int i = p == null || p.isEmpty() || spans[k + 1] == null ? -1 : s.lastIndexOf(p, end - p.length());
+            if (i < 0) continue;
+            b.insert(0, "\u001b[" + spans[k + 1] + "m" + p + "\u001b[0m" + s.substring(i + p.length(), end));
+            end = i;
+        }
+        return b.insert(0, s.substring(0, end)).toString();
     }
 
     private void mark(String mark, String text) {
@@ -1091,7 +1132,7 @@ public final class PatchInstaller {
             int xi = config.problem == null ? xmxIndex(config) : -1;
             if (xi >= 0) info("  " + T("removeall.keep-memory", "mb", xmxMb(config.options.get(xi))));
             info("");
-            info(T("removeall.key-y") + "    " + T("removeall.key-n"));
+            option(T("removeall.key-y") + "    " + T("removeall.key-n"));
             if (!confirm(T("removeall.prompt"))) {
                 info(T("nix.cancelled"));
                 return;
@@ -1132,7 +1173,7 @@ public final class PatchInstaller {
         if (config.problem != null) warn(T("nix.status.config-format", "config", cfg, "detail", config.problem));
         Path jar = root.resolve("projectzomboid.jar");
         String jarSha = sha256(jar);
-        info("  " + T("nix.status.jar-sha", "sha", jarSha));
+        styled("  " + T("nix.status.jar-sha", "sha", jarSha), jarSha, C_DETAIL);
         int xi = config.problem == null ? xmxIndex(config) : -1;
         info("  " + (xi >= 0 ? T("nix.status.memory", "mb", xmxMb(config.options.get(xi))) : T("nix.status.memory-unknown")));
         Map<String, Object> state = readState();
@@ -1153,7 +1194,9 @@ public final class PatchInstaller {
             String mark = !fileOk ? T("nix.status.mark-broken")
                     : config.problem != null ? T("nix.status.mark-unknown", "config", cfg)
                     : jarOk && argOk ? T("nix.status.mark-ok") : T("nix.status.mark-off");
-            for (String id : ids) info("    [" + T("nix.status.installed") + "] " + label(id) + " (" + id + ") — " + mark);
+            String markColor = !fileOk ? C_BAD : config.problem == null && jarOk && argOk ? C_OK : C_WARN;
+            String tag = "[" + T("nix.status.installed") + "]";
+            for (String id : ids) styled("    " + tag + " " + label(id) + " (" + id + ") — " + mark, tag, C_OK, "(" + id + ")", C_DETAIL, mark, markColor);
             if (!fileOk) warn(T("nix.status.agent-bad", "agent", AGENT_REL, "config", cfg));
             if (!jarOk) warn(T("nix.status.game-updated"));
             if (ours.isEmpty() && config.problem == null) {
@@ -1161,7 +1204,7 @@ public final class PatchInstaller {
             } else if (!argOk && config.problem == null) {
                 warn(T("nix.status.option-mismatch", "detail", String.join(" ", ours)));
             } else if (argOk && fileOk && jarOk) {
-                info("  " + T("nix.status.active", "option", expected));
+                styled("  " + T("nix.status.active", "option", expected), expected, C_DETAIL);
             }
         }
         List<String> loose = looseClasses(jarPackages(jar));
@@ -1188,7 +1231,8 @@ public final class PatchInstaller {
             info("  " + T("nix.status.offers", "version", Json.str(manifest, "packageVersion", "?"), "game", Json.str(manifest, "gameVersion", "?")));
             for (Map<String, Object> m : manifestModules()) {
                 String id = (String) m.get("id");
-                info("    [" + (ids.contains(id) ? T("nix.status.installed") : T("nix.status.available")) + "] " + label(id) + " (" + id + ") " + Json.str(m, "version", ""));
+                String tag = "[" + (ids.contains(id) ? T("nix.status.installed") : T("nix.status.available")) + "]";
+                styled("    " + tag + " " + label(id) + " (" + id + ") " + Json.str(m, "version", ""), tag, ids.contains(id) ? C_OK : null, "(" + id + ")", C_DETAIL);
             }
             if (!jarSha.equals(Json.str(manifest, "jarSha256"))) warn(T("nix.status.jar-mismatch"));
         }
@@ -1220,9 +1264,9 @@ public final class PatchInstaller {
 
     private List<String> selectUninstall(List<String> installed) {
         head(T("nix.uninstall.select-title"));
-        for (int k = 0; k < installed.size(); k++) info("  [" + (k + 1) + "] " + label(installed.get(k)));
-        info("  " + T("nix.uninstall.select-all"));
-        info("  " + T("nix.back"));
+        for (int k = 0; k < installed.size(); k++) option("  [" + (k + 1) + "] " + label(installed.get(k)));
+        option("  " + T("nix.uninstall.select-all"));
+        option("  " + T("nix.back"));
         while (true) {
             String a = ask(T("nix.uninstall.select-prompt", "key", n().enterKey()));
             if (a == null || a.equals("0")) return new ArrayList<>();
@@ -1252,13 +1296,14 @@ public final class PatchInstaller {
             if (s.why() != null) lines(labelPrefix(T("menu.label-why")), s.why(), "  ");
             info(labelPrefix(T("menu.label-next")) + s.next());
             info("");
-            info(T("menu.item-1"));
-            info(T("menu.item-2"));
-            info(T("menu.item-3"));
-            info(T("menu.item-4"));
-            info(memoryLine());
-            info(T("menu.item-l", "name", langName(msg.code)));
-            info(T("menu.item-0"));
+            String next = nextKey(s.next());
+            option(T("menu.item-1"), next);
+            option(T("menu.item-2"), next);
+            option(T("menu.item-3"), next);
+            option(T("menu.item-4"), next);
+            option(memoryLine(), next);
+            option(T("menu.item-l", "name", langName(msg.code)), next);
+            option(T("menu.item-0"), next);
             String c = choice(T("menu.prompt"), List.of("0", "1", "2", "3", "4", "5", "L"), null);
             if (c.equals("L")) {
                 // 選完語言直接重畫選單，不必再按 Enter
@@ -1301,6 +1346,14 @@ public final class PatchInstaller {
 
     // ------------------------------------------------------------------ 主選單摘要（契約 §6）
     record Summary(String mark, String sum, String next, String why) {}
+
+    /** 「建議」那一行對應的主選單按鍵（上綠色）；直接啟動遊戲、取得新安裝器、等新版這類沒有按鍵的回空字串。 */
+    private String nextKey(String next) {
+        for (String k : List.of("status.next-install", "status.next-update", "status.next-reapply", "status.next-reinstall", "status.next-repair")) {
+            if (next.equals(T(k))) return "1";
+        }
+        return next.equals(T("status.next-details")) ? "4" : "";
+    }
 
     /** 和 status() 同一套判斷（修補檔、遊戲 jar、啟動參數）；只讀：不拿鎖、不建 .mdc-patches。Mac/Linux 沒有交易紀錄，沒有 pending。 */
     private Summary summary() {
@@ -1426,9 +1479,9 @@ public final class PatchInstaller {
             info(langExplicit || !langForgotten && savedLang() != null ? T("lang.current", "name", name) : T("lang.current-auto", "name", name));
             info("");
             // 只對齊 ASCII 的編號與代碼欄，母語名稱放最後
-            for (int k = 0; k < Msg.CODES.size(); k++) info(String.format("%4s %-6s", "[" + (k + 1) + "]", Msg.CODES.get(k)) + langName(Msg.CODES.get(k)));
-            info(" " + T("lang.auto"));
-            info(" " + T("lang.back"));
+            for (int k = 0; k < Msg.CODES.size(); k++) option(String.format("%4s %-6s", "[" + (k + 1) + "]", Msg.CODES.get(k)) + langName(Msg.CODES.get(k)));
+            option(" " + T("lang.auto"));
+            option(" " + T("lang.back"));
             String a = ask(T("lang.prompt"));
             if (a == null || a.equals("0")) return;
             if (a.equalsIgnoreCase("A")) {
@@ -1560,10 +1613,10 @@ public final class PatchInstaller {
             lines("", T("plan.changes", "launcher", n().configName()), "  ");
             info(T("plan.untouched"));
             info("");
-            info(T("plan.key-y") + (variants.size() > 1 ? "    " + T("plan.key-v") : ""));
-            if (canRaise) info(mb > 0 ? T("plan.key-m-keep", "current", cur) : T("plan.key-m-raise", "to", rec));
-            if (hasProfiler && variant != null && !profilerKept) info(addProfiler ? T("plan.key-d-drop") : T("plan.key-d-add"));
-            info(T("plan.key-n"));
+            option(T("plan.key-y") + (variants.size() > 1 ? "    " + T("plan.key-v") : ""), "Y");
+            if (canRaise) option(mb > 0 ? T("plan.key-m-keep", "current", cur) : T("plan.key-m-raise", "to", rec));
+            if (hasProfiler && variant != null && !profilerKept) option(addProfiler ? T("plan.key-d-drop") : T("plan.key-d-add"));
+            option(T("plan.key-n"));
             String r = ask(T("plan.prompt"));
             if (r == null) return true;
             String a = r.toUpperCase(Locale.ROOT);
@@ -1586,7 +1639,7 @@ public final class PatchInstaller {
                     nums.add(num);
                     boolean cur0 = variants.get(k).equals(variant);
                     if (cur0) suggested = num;
-                    info("  [" + num + "] " + T("module.name." + variants.get(k)) + (cur0 ? " " + T("variant.suggested") : ""));
+                    option("  [" + num + "] " + T("module.name." + variants.get(k)) + (cur0 ? " " + T("variant.suggested") : ""));
                 }
                 String pick = choice(T("variant.prompt"), nums, suggested);
                 if (pick.equals("0")) return true; // EOF
@@ -1639,7 +1692,7 @@ public final class PatchInstaller {
             info("");
             lines("", next, "");
             info("");
-            info(T("err.key-retry") + "      " + T("err.key-back"));
+            option(T("err.key-retry") + "      " + T("err.key-back"));
             info(T("err.code", "code", RUNNING));
             while (true) {
                 String a = ask(T("err.prompt-retry"));
@@ -1704,12 +1757,12 @@ public final class PatchInstaller {
             info("  " + T("nix.memory.own-setting", "vanilla", vanillaMb));
             List<String> opts = new ArrayList<>(List.of("0"));
             if (rec > 0) {
-                info("  " + T("nix.memory.opt-rec", "rec", rec));
+                option("  " + T("nix.memory.opt-rec", "rec", rec));
                 opts.add("1");
             }
-            info("  " + T("nix.memory.opt-custom"));
-            info("  " + T("nix.memory.opt-default", "vanilla", vanillaMb));
-            info("  " + T("nix.back"));
+            option("  " + T("nix.memory.opt-custom"));
+            option("  " + T("nix.memory.opt-default", "vanilla", vanillaMb));
+            option("  " + T("nix.back"));
             opts.add("2");
             opts.add("3");
             String c = choice(T("nix.type-number", "key", n().enterKey()), opts, null);

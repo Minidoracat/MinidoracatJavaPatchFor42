@@ -151,13 +151,35 @@ function Write-OutLog([string]$what, [int]$code, [string]$out) {
 }
 # 預設 -Lang zh：中文斷言不受 Windows 顯示語言影響；英文案例明確傳 'en'。
 # InputLines：互動案例依序餵給 Read-Host 的回答（stdin 讀完後 Read-Host 回 null，安裝器會以錯誤結束，不會卡住）。
-function Invoke-Installer([string[]]$Arguments, [string]$Lang = 'zh', [string[]]$InputLines) {
+# -Color：經 color-wrap.ps1 跑，Write-Host 指定了顏色的片段記成 <顏色>文字</>（沒指定的是主控台預設色，照字印）。
+# 執行者環境的 NO_COLOR 不算數：加 -NoColor 才設
+$COLOR_WRAP = @'
+$inst, $rest = $args
+$def = $Host.UI.RawUI.ForegroundColor
+& $inst @rest 6>&1 | ForEach-Object {
+    $d = $_.MessageData
+    if ($d -is [System.Management.Automation.HostInformationMessage]) {
+        $t = if ($null -ne $d.ForegroundColor -and $d.ForegroundColor -ne $def) { "<$($d.ForegroundColor)>$($d.Message)</>" } else { $d.Message }
+        if ($d.NoNewLine) { [Console]::Out.Write($t) } else { [Console]::Out.WriteLine($t) }
+    } else { [Console]::Out.WriteLine([string]$_) }
+}
+exit $LASTEXITCODE
+'@
+function Invoke-Installer([string[]]$Arguments, [string]$Lang = 'zh', [string[]]$InputLines, [switch]$Color, [switch]$NoColor) {
     # 參數驗證失敗會寫 stderr；Windows PowerShell 在 Stop 下會把 2>&1 的 stderr 當終止錯誤
     $ErrorActionPreference = 'Continue'
     $full = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Installer) + $Arguments + @('-Lang', $Lang)
+    $savedNoColor = $env:NO_COLOR
+    if ($Color) {
+        $wrap = Join-Path $TempRoot 'color-wrap.ps1'
+        [System.IO.File]::WriteAllText($wrap, $COLOR_WRAP, (New-Object System.Text.UTF8Encoding($true)))
+        $full = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $wrap, $Installer) + $Arguments + @('-Lang', $Lang)
+        $env:NO_COLOR = $(if ($NoColor) { '1' } else { $null })
+    }
     if ($InputLines) { $out = ($InputLines | & powershell.exe @full 2>&1 | Out-String) }
     else { $out = (& powershell.exe @full 2>&1 | Out-String) }
     $code = $LASTEXITCODE
+    $env:NO_COLOR = $savedNoColor
     $script:LastOut = $out
     Write-OutLog "$($Arguments -join ' ') -Lang $Lang" $code $out
     Write-Host "  > Manage-Patches.ps1 $($Arguments -join ' ') -Lang $Lang  => exit $code" -ForegroundColor DarkGray
@@ -2171,6 +2193,39 @@ try {
     Check ($fn -and $keys.Count -ge 8 -and $bad.Count -eq 0) "提示交給 Read-Host 後沒有雙冒號（$($keys.Count) 把鍵）$(if ($bad) { '：' + ($bad -join ' | ') })"
     $r = & $Menu @('L', '0', '4', '', '0')
     Check (-not $r.Raw.Contains('::') -and -not $r.Raw.Contains('：:')) '選單輸出沒有雙冒號'
+
+    Start-Case '113. 顏色：按鍵青色、建議的按鍵綠色、警告只上標記、狀態頁結果上色與代號變灰'
+    $Untag = { param([string]$s) ($s -replace '<[A-Za-z]+>|</>', '') -replace '\r', '' }
+    $Bright = '<(Cyan|Green|Yellow|Red)>'
+    Reset-GameDir
+    $plain = Invoke-Installer @('-GameDir', $GameDir, '-PackageDir', $PkgV1) 'zh' @('1', 'N', '0') -Color -NoColor
+    Check ($plain.Code -eq 0 -and $plain.Raw -notmatch '<[A-Za-z]+>') '設了 NO_COLOR：完全不指定顏色'
+    $r = Invoke-Installer @('-GameDir', $GameDir, '-PackageDir', $PkgV1) 'zh' @('1', 'N', '0') -Color
+    Check ($r.Raw.Contains('<DarkGreen>[1]</> 安裝或更新修補') -and $r.Raw.Contains('<DarkCyan>[2]</>') -and $r.Raw.Contains('<DarkCyan>[i]</>')) '沒安裝：主選單建議的 [1] 綠色、其他按鍵青色'
+    Check ($r.Raw.Contains('<DarkGreen>[Y]</>') -and $r.Raw.Contains('<DarkCyan>[N]</>') -and $r.Raw -notmatch $Bright) '計畫卡的 [Y] 綠色；不用亮色'
+    Check ($r.Code -eq $plain.Code -and (& $Untag $r.Raw) -ceq (& $Untag $plain.Raw)) '拿掉顏色後和無色輸出逐字相同'
+    Write-TextFile (GameFile $LAUNCHER_REL) '{ "vmArgs": [ '
+    $r = Invoke-Installer @('-GameDir', $GameDir, '-PackageDir', $PkgV1) 'zh' @('0') -Color
+    Check ($r.Raw.Contains('<DarkGreen>[4]</> 查看安裝狀態') -and $r.Raw.Contains('<DarkCyan>[1]</>')) '建議按 4 看細節：[4] 綠色、[1] 青色'
+    Reset-GameDir
+    # 名稱裡剛好有代號與結果字：從行尾往前找，上色的是後面真正的代號與結果
+    $src = [System.IO.File]::ReadAllText($Installer)
+    $fns = ('Format-Wrapped', 'Write-Styled' | ForEach-Object { [regex]::Match($src, "(?ms)^function $_\(.*?^}").Value }) -join "`n"
+    $savedNoColor = $env:NO_COLOR
+    $env:NO_COLOR = $null
+    $styled = (& {
+        . ([scriptblock]::Create($fns))
+        Write-Styled '  [已安裝] 測試 (solo) 正常版 (solo) 0.1.0 — 正常' @('[已安裝]', 'DarkGreen', '(solo)', 'DarkGray', '正常', 'DarkGreen')
+    } 6>&1 | ForEach-Object { $d = $_.MessageData; if ($d.ForegroundColor -and $d.ForegroundColor -ne $Host.UI.RawUI.ForegroundColor) { "<$($d.ForegroundColor)>$($d.Message)</>" } else { $d.Message } }) -join ''
+    $env:NO_COLOR = $savedNoColor
+    Check ($styled -ceq '  <DarkGreen>[已安裝]</> 測試 (solo) 正常版 <DarkGray>(solo)</> 0.1.0 — <DarkGreen>正常</>') "狀態列的名稱裡有同樣的字也不會被標到（$styled）"
+    $null = Invoke-Install @('client-fixes-standard') $PkgV1
+    Copy-Item -LiteralPath $script:JarOther -Destination (GameFile 'projectzomboid.jar') -Force
+    $r = Invoke-Installer @('-NonInteractive', '-Action', 'status', '-GameDir', $GameDir, '-PackageDir', $PkgV1) 'zh' -Color
+    Check ($r.Raw.Contains('<DarkGreen>[已安裝]</>') -and $r.Raw.Contains('<DarkGray>(core)</>') -and $r.Raw.Contains('<DarkYellow>沒有啟用</>') -and $r.Raw.Contains("<DarkGray>$(Get-Sha $script:JarOther)</>")) 'status：已安裝綠色、沒有啟用黃色、代號與 SHA256 灰色'
+    Check ($r.Raw.Contains('<DarkYellow>[!]</> 遊戲和安裝修補時不是同一版') -and $r.Raw -notmatch $Bright) 'status：警告只上 [!]，文字用一般顏色'
+    $r = Invoke-Installer @('-GameDir', $GameDir, '-PackageDir', $PkgV1) 'zh' @('0') -Color
+    Check ($r.Raw.Contains('<DarkCyan>[1]</> 安裝或更新修補') -and $r.Raw -notmatch '<DarkGreen>\[') '安裝包不是給現在的遊戲（建議等新版）：沒有按鍵標綠色'
 }
 finally {
     Write-Host ''

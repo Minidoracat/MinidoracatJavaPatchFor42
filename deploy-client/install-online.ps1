@@ -33,7 +33,7 @@
     Write-Host "Minidoracat Client Patches $version (Project Zomboid @GAME_VERSION@)"
     if ($Host.Name -eq 'Windows PowerShell ISE Host') {
         # the installer is a console program that asks questions; the ISE cannot run those
-        Write-Host (T 'boot.ise') -ForegroundColor Red
+        Write-Host (T 'boot.ise')
         return
     }
     $dir = Join-Path ([IO.Path]::GetTempPath()) ('mdc-client-patches-' + [Guid]::NewGuid().ToString('N'))
@@ -64,7 +64,10 @@
         $code = $LASTEXITCODE
     } catch {
         Write-Host ''
-        Write-Host (T 'boot.error' @{ detail = $_.Exception.Message }) -ForegroundColor Red
+        # like the installer: color only the mark (boot.error is "[X] {detail}" in all 12 languages), none with NO_COLOR
+        $m = T 'boot.error' @{ detail = $_.Exception.Message }
+        if ($env:NO_COLOR) { Write-Host $m }
+        else { Write-Host '[X]' -ForegroundColor DarkRed -NoNewline; Write-Host $m.Substring(3) }
     } finally {
         $env:PSModulePath = $oldModulePath
         Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
