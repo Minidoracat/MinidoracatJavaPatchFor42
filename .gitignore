@@ -19,5 +19,7 @@ native-observer/out/
 private/
 .agents/
 __pycache__/
+# wrangler pages deploy（中國鏡像）留下的快取
+.wrangler/
 # scripts/tis_forum_html.py 的輸出，隨時可重新產生
 docs/report/forum-html/

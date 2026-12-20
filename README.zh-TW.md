@@ -47,6 +47,8 @@ irm https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/dow
 bash -c "$(curl -fsSL https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/download/install-linux.sh)"
 ```
 
+**中國大陸打不開 GitHub**：把上面指令裡的 `https://github.com/Minidoracat/MinidoracatJavaPatchFor42` 換成 `https://mdc-javapatch.pages.dev`，其餘照舊；簡體中文的說明頁在 <https://mdc-javapatch.pages.dev>。鏡像由作者維護，指令與安裝包都轉自本 repo 的 Releases，細節見[完整安裝說明](docs/client.md)。
+
 選單會用電腦的語言顯示（12 種語言，按 `L` 可以換，選過會記住）。輸入 `1`（安裝或更新），安裝器會列出一張安裝計畫：建議的版本，以及把遊戲記憶體上限調到建議值；沒問題就輸入 `Y` 開始安裝，要改版本或記憶體按畫面上的字母。手上的安裝包比已裝的舊時，安裝計畫會先提醒。要全部移除，貼同一行，選 `3`。繁體中文與英文以外的翻譯由機器產生，意思有出入時以英文或繁體中文為準。
 
 - 遊戲更新前不必先移除：遊戲一更新，修補就自動停用、照原版執行。遊戲更新或 Steam 驗證檔案讓修補停用時，再貼一次這一行（遊戲換了新版本時，要等對應的新包發布）。

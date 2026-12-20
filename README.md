@@ -49,6 +49,8 @@ irm https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/dow
 bash -c "$(curl -fsSL https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/download/install-linux.sh)"
 ```
 
+**If GitHub does not open in mainland China**: in the lines above, replace `https://github.com/Minidoracat/MinidoracatJavaPatchFor42` with `https://mdc-javapatch.pages.dev` and keep the rest; the Simplified Chinese help page is <https://mdc-javapatch.pages.dev>. The author runs this mirror, and its scripts and packages come from this repo's Releases (details in the [install guide](docs/client.en.md)).
+
 The menu uses your computer's language (12 languages; press `L` to switch, and your choice is remembered). Choose `1` (install or update) and the installer shows an install plan: the recommended variant and the game's memory limit raised to the recommended value. Type `Y` to install, or press the letters on screen to change the variant or the memory limit. If the package you run is older than what is installed, the plan says so before you confirm. To remove everything, paste the same line and choose `3`. Languages other than English and Traditional Chinese are machine-translated; if a translation reads wrong, English and Traditional Chinese are authoritative.
 
 - You do not need to uninstall before a game update: when the game changes, the patches switch themselves off and the game runs vanilla. When a game update or Steam's file check has turned them off, paste the line again (for a new game version, once a package for it is released).

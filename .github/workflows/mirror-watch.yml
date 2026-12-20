@@ -1,0 +1,129 @@
+# 每 30 分鐘檢查中國大陸鏡像（mirror/_worker.js，Cloudflare Pages 專案 mdc-javapatch）：
+# 三支一行指令腳本要等於 GitHub 最新版只換掉 Releases 網址的結果（逐位元組）、腳本裡的安裝包拿得到、說明頁打得開。
+# 隔一分鐘重查仍有問題才開 mirror-down issue（兩輪都不健康即可，不要求同一個問題；已開著就不重複開）。
+# 只有正式網址每一項都實際驗過、全部正常才自動關；GitHub 本身取不到時記成「沒辦法確認」，不開也不關。
+# workflow 本身不因鏡像壞掉而失敗。
+# 它從 GitHub 的機器檢查，看不到大陸端被擋；GitHub 會停用 60 天沒有 repo 活動的排程 workflow，停用時到 Actions 頁重新啟用。
+name: mirror-watch
+
+on:
+  schedule:
+    - cron: "11,41 * * * *"
+  workflow_dispatch:
+    inputs:
+      mirrors:
+        description: "要檢查的網址（空白分隔，留空＝正式網址）；試射開 issue 用 https://example.invalid"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: mirror-watch
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check mirrors and open or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          INPUT_MIRRORS: ${{ inputs.mirrors }}
+        run: |
+          set -fu +e  # 檢查本身的失敗只記成問題；gh 的失敗各自 exit 1，免得重複開 issue
+          GH="https://github.com/$GH_REPO"
+          DEFAULT="https://mdc-javapatch.pages.dev"
+          TITLE="中國鏡像打不開"
+          read -r -a m <<< "${INPUT_MIRRORS:-}"  # 只填空白也算留空
+          MIRRORS="${m[*]:-$DEFAULT}"
+          # Windows 玩家的 irm 帶 PowerShell 的 User-Agent；Mac／Linux 玩家的指令是 curl 預設 UA，所以其他請求不改 UA，
+          # Cloudflare 哪天開始擋其中一種才看得出來
+          PS_UA="Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.19041.1"
+          T=$(mktemp -d)
+
+          fetch() {  # fetch <網址> <存檔> [UA]：成功不印；失敗印 curl 的錯誤（含 HTTP 碼）與回應內文的開頭
+            local err
+            rm -f "$2"  # 連不上時別印到上一個請求留下的內文
+            err=$(curl -sSL --fail-with-body --max-time 20 ${3:+-A "$3"} -o "$2" "$1" 2>&1) && return 0
+            echo "${err#curl: } $(head -c 60 "$2" 2>/dev/null)" | tr -d '\r\n'; echo
+            return 1
+          }
+
+          status() {  # status <網址> [curl 參數…]：印最終的 HTTP 碼（不跟轉址）；連不上時印 curl 的錯誤
+            local url=$1 code; shift
+            code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "$@" "$url" 2>"$T/err") \
+              || code="無回應（$(tr -d '\r\n' < "$T/err")）"
+            echo "$code"
+          }
+
+          check() {  # 每個問題印一行 PROBLEM，沒辦法確認的印 UNVERIFIED；正常時不印
+            local base=$1 s ua err ver pkg code
+            for s in install-windows.ps1 install-mac.sh install-linux.sh; do
+              ua=; [ "$s" = install-windows.ps1 ] && ua=$PS_UA
+              err=$(fetch "$base/releases/latest/download/$s" "$T/got" "$ua") || { echo "PROBLEM $base 的 $s 下載失敗：$err"; continue; }
+              if err=$(fetch "$GH/releases/latest/download/$s" "$T/want"); then
+                # 檔案逐位元組比對；網址當字面字串換（點號跳脫）
+                sed "s#${GH//./\\.}/releases#$base/releases#g" "$T/want" > "$T/want.mirror"
+                cmp -s "$T/got" "$T/want.mirror" || echo "PROBLEM $base 的 $s 和 GitHub 最新版不同（只該差在網址）"
+              else
+                echo "UNVERIFIED GitHub 的 $s 取不到，沒有比對 $base 的版本：$err"
+              fi
+              grep -qi 'github\.com/' "$T/got" && echo "PROBLEM $base 的 $s 還有 GitHub 網址"
+              ver=$(sed -nE "s/^ *\\\$?(version|VERSION) ?= ?'([0-9.]+)'.*/\2/p" "$T/got" | head -n 1)
+              pkg=$(sed -nE "s/^ *\\\$?(zipName|ZIP|ARCHIVE) ?= ?'([^']+)'.*/\2/p" "$T/got" | head -n 1)
+              if [ -z "$ver" ] || [ -z "$pkg" ]; then echo "PROBLEM $base 的 $s 找不到版本或安裝包檔名"; continue; fi
+              code=$(status "$base/releases/download/client-v$ver/$pkg" -I ${ua:+-A "$ua"})
+              [ "$code" = 200 ] || echo "PROBLEM $base/releases/download/client-v$ver/$pkg 回 $code"
+            done
+            if err=$(fetch "$base/" "$T/page"); then
+              for s in install-windows.ps1 install-mac.sh install-linux.sh; do
+                grep -qF "/releases/latest/download/$s" "$T/page" || echo "PROBLEM $base/ 說明頁沒有 $s 的指令"
+              done
+            else
+              echo "PROBLEM $base/ 說明頁打不開：$err"
+            fi
+            # 不進 worker 的路徑要回 404：mirror/404.html 不見時 Pages 對任何路徑都回首頁（200）
+            code=$(status "$base/releases")
+            [ "$code" = 404 ] || echo "PROBLEM $base/releases 回 $code（應為 404：mirror/404.html 不可刪）"
+          }
+
+          check_all() { for base in $MIRRORS; do check "$base"; done; }
+          has_problem() { printf '%s\n' "$1" | grep -q '^PROBLEM '; }
+
+          out=$(check_all)
+          if has_problem "$out"; then
+            echo "first pass:"; echo "$out"
+            sleep 60
+            out=$(check_all)
+          fi
+          problems=$(printf '%s\n' "$out" | sed -n 's/^PROBLEM //p')
+          unverified=$(printf '%s\n' "$out" | sed -n 's/^UNVERIFIED //p')
+
+          # 用 REST 列 issue：gh issue list --label 走搜尋索引，剛開的 issue 可能查不到而重複開；label 還不存在時回空。
+          # 只認這個 workflow 開的標題，別的 issue 掛了同一個 label 也不會被自動關
+          open=$(gh api "repos/$GH_REPO/issues?labels=mirror-down&state=open&per_page=100" \
+            --jq "[.[] | select(.title == \"$TITLE\")][0].number // empty") || exit 1
+          if [ -n "$problems" ]; then
+            echo "still failing:"; echo "$problems"
+            if [ -z "$open" ]; then
+              gh label create mirror-down --color B60205 --description "中國鏡像打不開（mirror-watch 自動開關）" --force || exit 1
+              printf '%s\n\n%s\n\n%s\n' \
+                "mirror-watch 隔一分鐘查了兩次，中國鏡像仍有問題：" \
+                "$(printf '%s\n' "$problems" | sed 's/^/- /')" \
+                "檢查紀錄：$RUN_URL。部署方式見 mirror/_worker.js 檔頭；恢復後這個 issue 會自動關閉。" > body.md
+              gh issue create --title "$TITLE" --label mirror-down --body-file body.md || exit 1
+            fi
+          elif [ -n "$unverified" ]; then
+            echo "not verified, issue left as is:"; echo "$unverified"
+          elif [ "$MIRRORS" != "$DEFAULT" ]; then
+            echo "checked $MIRRORS only; the issue is closed only by a check of $DEFAULT"
+          elif [ -n "$open" ]; then
+            gh issue close "$open" --comment "鏡像已恢復正常：$RUN_URL" || exit 1
+          else
+            echo "all mirrors ok"
+          fi

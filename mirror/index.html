@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Minidoracat 客户端修补（中国大陆镜像）</title>
+<style>
+  body { font: 16px/1.8 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif; margin: 2em auto; padding: 0 1em; max-width: 46em; color: #1c1b19; }
+  pre { padding: .6em .8em; border: 1px solid #8888; border-radius: 6px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; }
+  .dim { color: #6b665c; font-size: 14px; }
+</style>
+<body>
+<h1>Minidoracat 客户端修补</h1>
+<p>给 Project Zomboid B42 客户端的修补包。本页是中国大陆镜像，由作者维护；指令和安装包都转自 GitHub Releases，安装包会校验 SHA-256。校验只保护安装包：运行下面的指令，代表信任本项目、GitHub 和作者维护的这个镜像。</p>
+
+<p>先关闭游戏。<b>Windows</b>：打开 PowerShell（按 Windows 键，输入 PowerShell，按 Enter），粘贴下面这一行，按 Enter：</p>
+<pre>irm https://mdc-javapatch.pages.dev/releases/latest/download/install-windows.ps1 | iex</pre>
+
+<p><b>macOS</b>：打开「终端」（应用程序 › 实用工具），粘贴下面这一行，按 Return：</p>
+<pre>/bin/bash -c "$(curl -fsSL https://mdc-javapatch.pages.dev/releases/latest/download/install-mac.sh)"</pre>
+
+<p><b>Linux</b>（原生 Steam 客户端）：打开终端，粘贴下面这一行，按 Enter（不要加 sudo）：</p>
+<pre>bash -c "$(curl -fsSL https://mdc-javapatch.pages.dev/releases/latest/download/install-linux.sh)"</pre>
+
+<p>菜单出现后输入 1（安装或更新），看过安装计划再输入 Y 开始安装。要全部移除：粘贴同一行，选 3。游戏更新后修补会自动停用、按原版运行；等对应的新版发布后再粘贴一次。</p>
+
+<p class="dim">想先看脚本内容：<a href="/releases/latest/download/install-windows.ps1">install-windows.ps1</a> · <a href="/releases/latest/download/install-mac.sh">install-mac.sh</a> · <a href="/releases/latest/download/install-linux.sh">install-linux.sh</a><br>
+项目主页（GitHub，可能打不开）：https://github.com/Minidoracat/MinidoracatJavaPatchFor42</p>
+</body>
+</html>

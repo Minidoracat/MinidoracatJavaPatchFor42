@@ -17,6 +17,8 @@ irm https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/dow
 
 要直接執行某個動作而不開選單，改用 `& ([scriptblock]::Create((irm <上面的網址>))) status` 這種寫法，最後的參數原樣交給安裝器（例如 `status`、`uninstall -All`；只加 `-Lang EN` 會用英文開選單，代碼還有 `CH`、`CN`、`JP`、`KO`、`RU`、`ES`、`PTBR`、`TR`、`FR`、`PL`、`DE`）。這行指令執行的是本 repo 發布頁上的 `install-windows.ps1`，用它就是信任這個 repo 和 GitHub；比對 SHA-256 只能擋下載損壞或版本不同步，擋不了 repo 被盜用。想先看內容可以只執行 `irm <那個網址>`。要裝舊版，把網址裡的 `releases/latest/download` 換成 `releases/download/client-v<包版本>`（0.3.5 起才有這個檔；0.3.5 不帶參數時會直接安裝，不開選單）。
 
+**中國大陸打不開 GitHub（鏡像）**：把這頁指令裡的 `https://github.com/Minidoracat/MinidoracatJavaPatchFor42` 換成 `https://mdc-javapatch.pages.dev`，其餘照舊（macOS、Linux 與舊版的網址也一樣）；簡體中文的說明頁在 <https://mdc-javapatch.pages.dev>。鏡像是作者在 Cloudflare Pages 上維護的轉送站：三支腳本與安裝包都轉自本 repo 的 Releases，腳本只把 GitHub 的網址換成鏡像網址、其餘逐位元組相同，安裝包照樣比對腳本內建的 SHA-256。用鏡像時，除了本 repo 與 GitHub，還要信任作者的 Cloudflare 帳號。發布頁本身沒有鏡像，不貼指令的下載方式仍要連 GitHub。
+
 不想貼指令：從 [Releases](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases) 下載 `MinidoracatClientPatches-<遊戲版本>-<包版本>.zip`，並與 `SHA256SUMS.txt` 比對（`Get-FileHash .\MinidoracatClientPatches-*.zip`）。
 
 1. 關閉遊戲，把整個 zip 解壓縮到任何資料夾（桌面、下載都可以，不必放進遊戲目錄）。安裝程式會自己透過 Steam

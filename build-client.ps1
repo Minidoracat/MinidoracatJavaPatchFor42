@@ -1555,6 +1555,12 @@ if (Test-Path -LiteralPath $zipDist) { Remove-Item -LiteralPath $zipDist -Force 
 Compress-Archive -Path "$pkg\*" -DestinationPath $zipDist
 $zipSha = (Get-FileHash -LiteralPath $zipDist -Algorithm SHA256).Hash.ToLowerInvariant()
 # Windows PowerShell 5.1 的 irm 把下載內容當 Latin-1：模板與插進去的偵測段都要是 ASCII；文字由 export-ps 寫成 \uXXXX，執行時 T 還原
+# 中國鏡像（mirror/_worker.js）只改寫 Releases 網址的前綴、用最後一行判斷腳本完整：別的 GitHub 網址鏡像改不到，走鏡像的玩家會連不上
+function Assert-MirrorReady([string]$Name, [string]$Text, [string]$LastLine) {
+    $rel = 'https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases'
+    if (-not $Text.Contains($rel) -or $Text.Replace($rel, '') -match '(?i)github') { throw "${Name}：GitHub 網址只能是 $rel 開頭（mirror/_worker.js 只改寫這個前綴）" }
+    if (-not $Text.TrimEnd().EndsWith($LastLine)) { throw "${Name}：最後一行要是 $LastLine（mirror/_worker.js 用它判斷腳本沒被截斷）" }
+}
 $bootWin = [System.IO.File]::ReadAllText("$R\deploy-client\install-online.ps1").Replace("`r`n", "`n")
 if ($bootWin -match '[^\x00-\x7F]') { throw 'install-online.ps1 要是純 ASCII：玩家看得到的文字放 i18n/installer/boot' }
 $bootWin = Expand-Marker $bootWin 'I18N_PS' { Get-I18nExport 'export-ps' @('boot.') }
@@ -1565,6 +1571,7 @@ $bootWin = Expand-Marker $bootWin 'LANG_DETECT' {
 }
 $bootWin = $bootWin.Replace('@PACKAGE_VERSION@', $PACKAGE_VERSION).Replace('@ZIP_NAME@', $zipName).Replace('@ZIP_SHA256@', $zipSha).Replace('@GAME_VERSION@', $GAME_VERSION)
 if ($bootWin -match '@[A-Z0-9_]+@' -or $zipSha -notmatch '^[0-9a-f]{64}$') { throw 'install-windows.ps1：佔位符沒填完，或 zip 的 SHA 格式不對' }
+Assert-MirrorReady 'install-windows.ps1' $bootWin '} @args'
 $bootWinDist = Join-Path $DIST 'install-windows.ps1'
 Write-Utf8 $bootWinDist $bootWin
 if (@([System.IO.File]::ReadAllBytes($bootWinDist) | Where-Object { $_ -ge 0x80 -or $_ -eq 13 }).Count) { throw 'install-windows.ps1 必須是純 ASCII、LF' }
@@ -1588,6 +1595,7 @@ $bootstrap = Expand-Marker ([System.IO.File]::ReadAllText("$R\deploy-client\mac\
 $bootstrap = Expand-Marker $bootstrap 'LANG_SH' { [System.IO.File]::ReadAllText("$R\deploy-client\sh\lang.sh").TrimEnd("`n") }
 $bootstrap = $bootstrap.Replace('@PACKAGE_VERSION@', $PACKAGE_VERSION).Replace('@ZIP_NAME@', $zipNameMac).Replace('@ZIP_SHA256@', $zipMacSha).Replace('@GAME_VERSION@', $GAME_VERSION)
 if ($bootstrap -match '@[A-Z0-9_]+@' -or $bootstrap.Contains("`r") -or $zipMacSha -notmatch '^[0-9a-f]{64}$') { throw 'install-mac.sh：佔位符沒填完、有 CR，或 zip 的 SHA 格式不對' }
+Assert-MirrorReady 'install-mac.sh' $bootstrap 'main "$@"'
 $bootstrapDist = Join-Path $DIST 'install-mac.sh'
 Write-Utf8 $bootstrapDist $bootstrap
 & $BASH -n $bootstrapDist
@@ -1608,6 +1616,7 @@ $bootLinux = Expand-Marker ([System.IO.File]::ReadAllText("$R\deploy-client\linu
 $bootLinux = Expand-Marker $bootLinux 'LANG_SH' { [System.IO.File]::ReadAllText("$R\deploy-client\sh\lang.sh").TrimEnd("`n") }
 $bootLinux = $bootLinux.Replace('@PACKAGE_VERSION@', $PACKAGE_VERSION).Replace('@ZIP_NAME@', $tarNameLinux).Replace('@ZIP_SHA256@', $tarLinuxSha).Replace('@GAME_VERSION@', $GAME_VERSION)
 if ($bootLinux -match '@[A-Z0-9_]+@' -or $bootLinux.Contains("`r") -or $tarLinuxSha -notmatch '^[0-9a-f]{64}$') { throw 'install-linux.sh：佔位符沒填完、有 CR，或 tar.gz 的 SHA 格式不對' }
+Assert-MirrorReady 'install-linux.sh' $bootLinux 'main "$@"'
 $bootLinuxDist = Join-Path $DIST 'install-linux.sh'
 Write-Utf8 $bootLinuxDist $bootLinux
 & $BASH -n $bootLinuxDist

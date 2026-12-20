@@ -48,6 +48,14 @@ first, run just `irm <that URL>`. For an older version, replace `releases/latest
 `releases/download/client-v<package version>` (the file exists from 0.3.5 on; 0.3.5 installs right away instead of
 opening the menu).
 
+**If GitHub does not open in mainland China (mirror)**: replace `https://github.com/Minidoracat/MinidoracatJavaPatchFor42`
+in the commands on this page with `https://mdc-javapatch.pages.dev` and keep the rest (the macOS, Linux and older-version
+URLs work the same way); the Simplified Chinese help page is <https://mdc-javapatch.pages.dev>. The author runs the mirror
+as a relay on Cloudflare Pages: the three scripts and the packages come from this repo's Releases, the scripts differ
+from the originals only in the GitHub URLs, which point to the mirror, and the packages are still checked against the
+SHA-256 built into the script. Using the mirror means trusting the author's Cloudflare account on top of this repo and
+GitHub. The release page itself is not mirrored, so the download without the command still needs GitHub.
+
 Without the command: download `MinidoracatClientPatches-<game version>-<package version>.zip` from
 [Releases](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases) and check it against `SHA256SUMS.txt`
 (`Get-FileHash .\MinidoracatClientPatches-*.zip`).
