@@ -944,20 +944,31 @@ function Get-LooseClasses([string]$gameRoot, $jarPackages) {
     return @($found | Sort-Object)
 }
 
-# PZ_Optimization（42.22 起是 Java agent：pzopt/agent/pzopt-agent.jar 換掉 pzopt/overrides/ 底下的 class）。
-# 它換的 class（X.class／X$*.class，大小寫不分）落在本包要修補的 class 上＝衝突：兩個一起載入時本包整包不啟用或部分換不上。
-# agent jar 不在（卸載殘留）就不算。回傳帶 pzopt/overrides/ 前綴的路徑。
+# PZ_Optimization（42.22 起是 Java agent：pzopt/agent/pzopt-agent.jar）換掉 pzopt/overrides/ 底下的 class，並把 pzopt/branches/
+# 底下的改寫併進原版 class（它的 branches 設定預設開、玩家可以關；有檔案就當它會換，寧可多擋）。
+# 這些 class（X.class／X$*.class，大小寫不分）落在本包要修補的 class 上＝衝突：兩個一起載入時本包整包不啟用或部分換不上。
+# agent jar 不在（卸載殘留）就不算；不跟著連結走。兩個資料夾都有的 class 只列一次。回傳遊戲根相對路徑（pzopt/…）。
 function Get-PzoptOverlaps([string]$gameRoot, $patched) {
     $rootFull = [System.IO.Path]::GetFullPath($gameRoot).TrimEnd('\')
-    $dir = Join-Path $rootFull 'pzopt\overrides'
-    if (-not (Test-Path -LiteralPath (Join-Path $rootFull 'pzopt\agent\pzopt-agent.jar') -PathType Leaf) -or
-        -not (Test-Path -LiteralPath $dir -PathType Container)) { return @() }
-    $found = @()
-    foreach ($f in @(Get-ChildItem -LiteralPath $dir -Recurse -File -Filter '*.class' -Force -ErrorAction SilentlyContinue)) {
-        $cls = $f.FullName.Substring($dir.Length + 1).Replace('\', '/') -replace '\.class$', ''
-        if ($patched.ContainsKey($cls.Split('$')[0])) { $found += "pzopt/overrides/$cls.class" }
+    if (-not (Test-Path -LiteralPath (Join-Path $rootFull 'pzopt\agent\pzopt-agent.jar') -PathType Leaf)) { return @() }
+    $found = @{}
+    foreach ($sub in @('overrides', 'branches')) {
+        $dir = Join-Path $rootFull "pzopt\$sub"
+        # Windows PowerShell 5.1 的 -Recurse 會走進 junction，所以自己一層一層走
+        $queue = New-Object System.Collections.Queue
+        $queue.Enqueue((Get-Item -LiteralPath $dir -Force -ErrorAction SilentlyContinue))
+        while ($queue.Count -gt 0) {
+            $item = $queue.Dequeue()
+            if (-not $item -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { continue }
+            if ($item.PSIsContainer) {
+                foreach ($child in @(Get-ChildItem -LiteralPath $item.FullName -Force -ErrorAction SilentlyContinue)) { $queue.Enqueue($child) }
+            } elseif ($item.Extension -eq '.class') {
+                $cls = $item.FullName.Substring($dir.Length + 1).Replace('\', '/') -replace '\.class$', ''
+                if ($patched.ContainsKey($cls.Split('$')[0]) -and -not $found.ContainsKey($cls)) { $found[$cls] = "pzopt/$sub/$cls.class" }
+            }
+        }
     }
-    return @($found | Sort-Object)
+    return @($found.Values | Sort-Object)
 }
 
 # Chad Optimizer（Workshop 3850632691）是 Java agent，啟動參數 -javaagent:chadboot/ChadBoot.jar（三個平台同一條）。它有大量
@@ -1689,7 +1700,7 @@ function Get-InstallPlan($manifest, [string]$packageDir, [string]$gameRoot, [str
         }
     }
     foreach ($p in @(Get-PzoptOverlaps $gameRoot $patched)) {
-        $outer = ($p.Substring('pzopt/overrides/'.Length) -replace '\.class$', '').Split('$')[0]
+        $outer = ($p -replace '^pzopt/[^/]+/|\.class$', '').Split('$')[0]
         $conflicts += @{ Path = $p; Text = (T 'win.install-plan.pz-optimization-also-replaces-class' @{ p = ${p}; outer = $outer }) }
     }
 
@@ -1712,7 +1723,7 @@ function Write-OtherAgentsNote([string[]]$agents) {
     if (@($agents).Count -eq 0) { return }
     Write-Info ((T 'win.other-agents-note.launch-settings-also-load-other') + (@($agents) -join ' '))
     if (@($agents | Where-Object { $_ -match 'pzopt-agent\.jar' }).Count -gt 0) {
-        Write-Info (T 'win.other-agents-note.pz-optimization-compatible-version-works')
+        Write-Info (T 'win.other-agents-note.pz-optimization-checked-before-install')
     }
     Write-Info (T 'win.other-agents-note.changing-same-class-as-another')
 }

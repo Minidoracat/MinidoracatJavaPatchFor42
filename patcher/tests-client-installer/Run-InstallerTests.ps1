@@ -1724,9 +1724,9 @@ try {
         Check ($mem.Count -ge 4 -and -not (($mem -join '') -match '[\u3000-\u9fff\uff00-\uffef]')) '記憶體相關行沒有中文字'
     } finally { $env:MDC_PATCHES_TEST_RAM_GB = '8' }
 
-    # ------------------------------------------------------------ 94-99：PZ_Optimization 的 agent 形態（pzopt/agent/pzopt-agent.jar＋pzopt/overrides/）
+    # ------------------------------------------------------------ 94-99：PZ_Optimization 的 agent 形態（pzopt/agent/pzopt-agent.jar＋pzopt/overrides/、pzopt/branches/）
     $PzoptArg = '-javaagent:pzopt/agent/pzopt-agent.jar'
-    $SetPzopt = { param([string]$cls) Write-TextFile (GameFile 'pzopt/agent/pzopt-agent.jar') 'pzopt-agent'; Write-TextFile (GameFile "pzopt/overrides/$cls.class") 'pzopt-override' }
+    $SetPzopt = { param([string]$cls, [string]$sub = 'overrides') Write-TextFile (GameFile 'pzopt/agent/pzopt-agent.jar') 'pzopt-agent'; Write-TextFile (GameFile "pzopt/$sub/$cls.class") 'pzopt-override' }
 
     Start-Case '94. pzopt/overrides 換了完整版要修補的 class：完整版拒裝、指向相容版、什麼都不寫'
     Reset-GameDir
@@ -1744,7 +1744,7 @@ try {
     Check ($r.Code -eq 0 -and (Test-ModuleSet @('core', 'client-fixes-compat'))) '結束代碼 0，裝的是相容版'
     $args95 = @(Get-TopVmArgs)
     Check ($args95[0].StartsWith($ARG_PREFIX) -and @($args95 | Where-Object { $_ -ceq $PzoptArg }).Count -eq 1) '自己那條排第一，pzopt 那條原樣保留'
-    Check ($r.Out.Contains('PZ_Optimization：相容版可以和它一起用')) '說明相容版可以和 PZ_Optimization 一起用'
+    Check ($r.Out.Contains('相容版也一樣') -and -not $r.Out.Contains('可以和它一起用')) '說明 PZ_Optimization 逐版核對，不說相容版一定能一起用'
     Check (Test-GameFileIs 'pzopt/overrides/zombie/iso/IsoChunk.class' 'pzopt-override') 'pzopt 的檔案沒被動'
 
     Start-Case '96. quick 與互動選單遇到 pzopt：直接改裝相容版'
@@ -1778,6 +1778,56 @@ try {
     $r = Invoke-Install @('profiler') $PkgV1
     Check ($r.Code -eq 7 -and $r.Out.Contains('pzopt/overrides/se/krka/kahlua/integration/LuaCaller.class')) '結束代碼 7，列出 pzopt 的檔案'
     Check (-not (Test-Path -LiteralPath (GameFile '.mdc-patches')) -and (Test-JsonIsOriginal)) '沒有寫入任何東西'
+
+    Start-Case '99a. 只在 pzopt/branches、內部類、大小寫不同：完整版拒裝、指向相容版；兩個資料夾都有的只列一次'
+    foreach ($cls in @('zombie/iso/IsoChunk', 'zombie/iso/IsoChunk$Inner', 'zombie/iso/isochunk')) {
+        Reset-GameDir
+        & $SetPzopt $cls 'branches'
+        $r = Invoke-Install @('client-fixes-standard') $PkgV1
+        Check ($r.Code -eq 7 -and $r.Out.Contains("pzopt/branches/$cls.class") -and $r.Out -match 'client-fixes-compat') "branches 的 ${cls}：代碼 7、指向相容版"
+        Check (-not (Test-Path -LiteralPath (GameFile '.mdc-patches')) -and (Test-JsonIsOriginal)) '沒有寫入任何東西'
+    }
+    & $SetPzopt 'zombie/iso/IsoChunk'
+    $r = Invoke-Install @('client-fixes-standard') $PkgV1
+    Check ($r.Code -eq 7 -and $r.Out.Contains('pzopt/overrides/zombie/iso/IsoChunk.class') -and -not $r.Out.Contains('pzopt/branches/zombie/iso/')) '兩個資料夾都有：只列 overrides 那份'
+    $r = & $Quick @('Y')
+    Check ($r.Code -eq 0 -and (Test-ModuleSet @('core', 'client-fixes-compat'))) 'quick 裝到相容版'
+
+    Start-Case '99b. PZ_Optimization 也換相容版要的 class：完整版、相容版都拒裝，安裝、quick、status 都不建議相容版'
+    foreach ($sub in @('overrides', 'branches')) {
+        Reset-GameDir
+        & $SetPzopt 'zombie/vehicles/BaseVehicle' $sub
+        foreach ($variant in @('client-fixes-standard', 'client-fixes-compat')) {
+            $r = Invoke-Install @($variant) $PkgV1
+            Check ($r.Code -eq 7 -and $r.Out.Contains("pzopt/$sub/zombie/vehicles/BaseVehicle.class") -and -not $r.Out.Contains('請改裝相容版')) "$sub／${variant}：代碼 7、不建議相容版"
+        }
+        $r = & $Quick @('Y')
+        Check ($r.Code -eq 7 -and -not $r.Out.Contains('請改裝相容版')) "$sub／quick：代碼 7、不建議相容版"
+        Check (-not (Test-Path -LiteralPath (GameFile '.mdc-patches')) -and (Test-JsonIsOriginal)) '沒有寫入任何東西'
+        Reset-GameDir
+        $r = Invoke-Install @('client-fixes-compat') $PkgV1
+        & $SetPzopt 'zombie/vehicles/BaseVehicle' $sub
+        $r = Invoke-Status $PkgV1
+        Check ($r.Code -eq 0 -and $r.Out.Contains("pzopt/$sub/zombie/vehicles/BaseVehicle.class") -and $r.Out.Contains('請先移除 PZ_Optimization') -and -not $r.Out.Contains('改裝相容版')) "$sub／status：請玩家移除，不建議相容版"
+    }
+
+    Start-Case '99c. branches 沒撞到、agent jar 不在、branches 是連結：不擋'
+    Reset-GameDir
+    & $SetPzopt 'zombie/iso/IsoCell' 'branches'
+    $r = Invoke-Install @('client-fixes-standard') $PkgV1
+    Check ($r.Code -eq 0) '沒撞到照裝'
+    Reset-GameDir
+    Write-TextFile (GameFile 'pzopt/branches/zombie/iso/IsoChunk.class') 'pzopt-override'
+    $r = Invoke-Install @('client-fixes-standard') $PkgV1
+    Check ($r.Code -eq 0) 'agent jar 不在照裝'
+    Reset-GameDir
+    & $SetPzopt 'zombie/iso/IsoCell'
+    Write-TextFile (GameFile 'elsewhere/zombie/iso/IsoChunk.class') 'pzopt-override'
+    New-Item -ItemType Junction -Path (GameFile 'pzopt/branches') -Target (GameFile 'elsewhere') | Out-Null
+    try {
+        $r = Invoke-Install @('client-fixes-standard') $PkgV1
+        Check ($r.Code -eq 0) '不跟著連結走'
+    } finally { [System.IO.Directory]::Delete((GameFile 'pzopt/branches')) }
 
     Start-Case '100. 沒有安裝紀錄但啟動設定還留著本包參數：status 警告遊戲可能開不起來'
     Reset-GameDir

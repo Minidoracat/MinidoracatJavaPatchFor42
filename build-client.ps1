@@ -126,7 +126,7 @@ $recipes = @(
     @{ id='profiler'; mode='client-profiler'; name='DevProfiler 效能分析工具（模組開發者用）'; nameEn='DevProfiler performance tool (for mod developers)'; version=$coreVersion; requires=@('core') },
     @{ id='client-fixes-standard'; mode='client'; name='客戶端修復・標準版（記憶體 32GB 以上）'; nameEn='Client fixes - standard (32 GB RAM or more)'; version="v3.14($sourceRef)"; requires=@('core'); group='client-fixes' },
     @{ id='client-fixes-lowmem'; mode='client-lowmem'; name='客戶端修復・省記憶體版（記憶體不到 32GB）'; nameEn='Client fixes - low memory (less than 32 GB RAM)'; version="v3.14-lowmem($sourceRef)"; requires=@('core'); group='client-fixes' },
-    # 相容版：只裝 PZ_Optimization 這類 MOD 不替換的 class（PatchConfig.clientCompat），helper 只帶這幾刀用到的
+    # 相容版：只裝 42.22 版 PZ_Optimization 不替換的 class（PatchConfig.clientCompat），helper 只帶這幾刀用到的；它 2026-12-18 起的版本連這版都會撞到
     @{ id='client-fixes-compat'; mode='client-compat'; name='客戶端修復・相容版（只含車輛、地圖標記與搬屍體修補）'; nameEn='Client fixes - compatible (vehicle, map marker, corpse carrying only)'; version="v3.13-compat($sourceRef)"; requires=@('core'); group='client-fixes';
        helpers=@('zombie/mdc/PatchInfo.class', 'zombie/mdc/VehicleAnimGate.class', 'zombie/mdc/VehicleAnimGate$PoseState.class',
                  'zombie/mdc/VehicleClampGuard.class', 'zombie/vehicles/MdcVehicleSinkGuard.class',
@@ -556,12 +556,12 @@ $modulesEn = @"
   -Dmdc.itemModelNullGuard=off, -Dmdc.heldModelNullGuard=off,
   -Dmdc.surfaceOffsetGuard=off, -Dmdc.mapSymbolMemo=off, -Dmdc.corpseItemBuffer=off and -Dmdc.heldItemEquipGuard=off turn them off; -Dmdc.agent=off turns the whole package off (add them to vmArgs in
   ProjectZomboid64.json).
-- Client fixes, compatible version: only the fixes in classes that mods such as
-  PZ_Optimization leave alone: the vehicle fixes (unchanged pose skip, teleport, vehicle
+- Client fixes, compatible version: fewer fixes in fewer game classes, so it is less
+  likely to clash with a mod that replaces game classes: the vehicle fixes (unchanged pose skip, teleport, vehicle
   under the floor), the
   shared map marker speed-up and the loaded-corpse fix. The texture, room-disconnect,
   room-table, floor blood, item-without-model, stacked furniture, leftover equip and chunk-streaming fixes are not in it. Choose it only when
-  you use such a mod.
+  a full version clashes with such a mod; the installer checks and tells you.
 - DevProfiler: performance tool for mod developers; its interface is the separate mod
   MinidoracatDevProfilerFor42. "installed" means the files verified; "hook observed" means
   this game session actually reached the hook.
@@ -616,9 +616,9 @@ $modulesZh = @"
   -Dmdc.metaGridLock=off、-Dmdc.bloodSplatIndex=off、
   -Dmdc.itemModelNullGuard=off、-Dmdc.heldModelNullGuard=off、-Dmdc.surfaceOffsetGuard=off、-Dmdc.mapSymbolMemo=off、-Dmdc.corpseItemBuffer=off、-Dmdc.heldItemEquipGuard=off 可分別關閉；-Dmdc.agent=off 關掉整包
   （加在 ProjectZomboid64.json 的 vmArgs）。
-- 客戶端修復・相容版：只含 PZ_Optimization 這類 MOD 不替換的 class 裡的修補：車輛修補
+- 客戶端修復・相容版：修補比較少、改的遊戲 class 也比較少，和替換遊戲 class 的 MOD 撞到的機會較低：車輛修補
   （靜止姿勢跳過、開車瞬移、車掉到地板下）、分享地圖標記加速與屍體物品緩衝的修補；沒有貼圖、自建房斷線、房間表、地上血跡、沒有模型的物品、疊高家具、殘留裝備封包與串流紀錄這幾項。
-  只在和這類 MOD 一起用時選它。
+  完整版和這類 MOD 撞到時才選它；安裝器會核對並告訴你。
 - DevProfiler：效能分析工具，介面需另在遊戲 MOD 管理器啟用 MinidoracatDevProfilerFor42。
   installed 只代表檔案驗證通過；hook observed 才代表本次 JVM 走到該掛點。
 - 舊版的自建房間 XL 樹修補已移除：42.22.2 官方已修好。
@@ -714,14 +714,16 @@ package; the installer warns when it finds them. When one of them replaces a cla
 package patches, the installer stops with code 7 and changes nothing.
 - Do not delete just the files it lists. That mod's other files still need them, and the
   game closes when you join a server.
-- To keep that mod, install the compatible version (vehicle, map marker and corpse-carrying fixes only). The installer
-  recommends it when another mod is in the way.
-- PZ_Optimization for 42.22 is a Java agent (pzopt\agent\pzopt-agent.jar, replacing
-  the classes in pzopt\overrides). The installer checks those too. The compatible
-  version works next to it in either launch order; with 0.3.7 or older, PZ_Optimization
-  ran stock, so update. If you installed a full version first and PZ_Optimization
-  later, this package switches itself off; the status check tells you to install the
-  compatible version.
+- If only the full versions clash with that mod, the installer recommends the compatible
+  version (vehicle, map marker and corpse-carrying fixes only). If that one clashes too, keep
+  one of the two.
+- PZ_Optimization has been a Java agent since 42.22 (pzopt\agent\pzopt-agent.jar, changing
+  the classes in pzopt\overrides and pzopt\branches). The installer checks both folders.
+  Its versions since 2026-12-18 also replace a class every module here needs, so
+  nothing from this package can be installed next to them, not even the compatible
+  version. Next to a version that does not clash, either launch order works. If you
+  installed this package first and PZ_Optimization later, this package may switch itself
+  off or apply only in part; the status check tells you what to do.
 - For the full version, remove that mod with its own uninstaller first
   (PZ_Optimization: Uninstall-PZ-Optimization.cmd in the game folder), then install.
 - With PZ_Optimization's "Warm-start cache (Java AOT)" option on, the game loads classes
@@ -847,10 +849,11 @@ $fixListZh
 有些 MOD（例如 PZ_Optimization）會把 .class 檔放進遊戲資料夾。42.22 起這類檔案本身就會讓遊戲丟 SecurityException
 （有沒有裝本包都一樣），安裝器看到時會提醒。它替換的 class 正好是本包要修補的時，安裝器會以 code 7 停止，不改任何檔案。
 - 不要只刪除它列出的檔案。那個 MOD 的其他檔案還需要它們，刪掉後遊戲會在進服時直接關閉。
-- 要保留那個 MOD，就裝相容版（只含車輛、地圖標記與搬屍體的修補）；有別的 MOD 擋著時，安裝器會建議你選它。
-- 42.22 版的 PZ_Optimization 是 Java agent（pzopt\agent\pzopt-agent.jar，換掉 pzopt\overrides 裡的 class），
-  安裝器一樣會檢查。相容版可以和它一起用，啟動順序誰前誰後都可以；0.3.7 以前的本包會讓它以原版執行，請更新。
-  先裝完整版、之後才裝 PZ_Optimization 時，本包會自己停用，查狀態時會提醒你改裝相容版。
+- 只有完整版和那個 MOD 撞到時，安裝器會建議相容版（只含車輛、地圖標記與搬屍體的修補）；連相容版都撞到，就只能二選一。
+- PZ_Optimization 從 42.22 起是 Java agent（pzopt\agent\pzopt-agent.jar，改掉 pzopt\overrides 和 pzopt\branches
+  裡的 class），兩個資料夾安裝器都會檢查。它 2026-12-18 起的版本連本包每個模組都要用的 class 都換，
+  所以本包任何版本都裝不上，相容版也一樣。沒有撞到的版本，啟動順序誰前誰後都可以。
+  先裝本包、之後才裝 PZ_Optimization 時，本包可能整包不啟用或只套上一部分，查狀態時會告訴你怎麼處理。
 - 要完整版，先用那個 MOD 自己的卸載器把它移除（PZ_Optimization：遊戲資料夾裡的
   Uninstall-PZ-Optimization.cmd），再安裝本包。
 - PZ_Optimization 的「Warm-start cache (Java AOT)」選項開著時，遊戲會先從它自己的 jar 載入 class，
@@ -1042,8 +1045,9 @@ Some mods put .class files into the game. Since 42.22 such files make the game t
 SecurityException on their own, with or without this package; the installer warns when
 it finds them. When one of them replaces a class this package patches, the installer
 stops with code 7 and changes nothing. Do not delete just the files it lists: that mod's
-other files still need them. To keep that mod, install the compatible version (vehicle,
-map marker and corpse-carrying fixes only); the installer recommends it when another mod is in the way.
+other files still need them. If only the full versions clash with that mod, the installer
+recommends the compatible version (vehicle, map marker and corpse-carrying fixes only). If
+that one clashes too, keep one of the two: PZ_Optimization versions since 2026-12-18 do.
 Chad Optimizer (Workshop 3850632691, -javaagent:chadboot/ChadBoot.jar) cannot be used with
 this package, not even the compatible version: it changes the same game classes first, so
 most fixes do not take effect. The installer stops when the launch settings have it. To use
@@ -1154,8 +1158,8 @@ Steam 更新或「驗證遊戲檔案的完整性」也可能把 Info.plist 換�
 【和其他替換遊戲 class 的 MOD 一起用】
 有些 MOD 會把 .class 檔放進遊戲裡。42.22 起這類檔案本身就會讓遊戲丟 SecurityException（有沒有裝本包都一樣），
 安裝器看到時會提醒。它替換的 class 正好是本包要修補的時，安裝器會以 code 7 停止，不改任何檔案。
-不要只刪除它列出的檔案，那個 MOD 的其他檔案還需要它們。要保留那個 MOD，就裝相容版（只含車輛、地圖標記與搬屍體的修補）；
-有別的 MOD 擋著時，安裝器會建議你選它。
+不要只刪除它列出的檔案，那個 MOD 的其他檔案還需要它們。只有完整版和那個 MOD 撞到時，安裝器會建議相容版
+（只含車輛、地圖標記與搬屍體的修補）；連相容版都撞到，就只能二選一：2026-12-18 起的 PZ_Optimization 就是這樣。
 Chad Optimizer（Workshop 3850632691，-javaagent:chadboot/ChadBoot.jar）不能和本包一起用，相容版也一樣：
 它會先改掉同一批遊戲 class，本包多數修補不會生效。啟動設定裡有它時安裝器會停下。要用本包，先移除它
 （它遊戲內選單的移除（UNINSTALL））；不要手動刪 chadboot 資料夾。
@@ -1341,8 +1345,9 @@ Some mods put .class files into the game. Since 42.22 such files make the game t
 SecurityException on their own, with or without this package; the installer warns when
 it finds them. When one of them replaces a class this package patches, the installer
 stops with code 7 and changes nothing. Do not delete just the files it lists: that mod's
-other files still need them. To keep that mod, install the compatible version (vehicle,
-map marker and corpse-carrying fixes only); the installer recommends it when another mod is in the way.
+other files still need them. If only the full versions clash with that mod, the installer
+recommends the compatible version (vehicle, map marker and corpse-carrying fixes only). If
+that one clashes too, keep one of the two: PZ_Optimization versions since 2026-12-18 do.
 Chad Optimizer (Workshop 3850632691, -javaagent:chadboot/ChadBoot.jar) cannot be used with
 this package, not even the compatible version: it changes the same game classes first, so
 most fixes do not take effect. The installer stops when the launch settings have it. To use
@@ -1467,8 +1472,8 @@ Steam 更新或「驗證遊戲檔案的完整性」也可能把 ProjectZomboid64
 【和其他替換遊戲 class 的 MOD 一起用】
 有些 MOD 會把 .class 檔放進遊戲裡。42.22 起這類檔案本身就會讓遊戲丟 SecurityException（有沒有裝本包都一樣），
 安裝器看到時會提醒。它替換的 class 正好是本包要修補的時，安裝器會以 code 7 停止，不改任何檔案。
-不要只刪除它列出的檔案，那個 MOD 的其他檔案還需要它們。要保留那個 MOD，就裝相容版（只含車輛、地圖標記與搬屍體的修補）；
-有別的 MOD 擋著時，安裝器會建議你選它。
+不要只刪除它列出的檔案，那個 MOD 的其他檔案還需要它們。只有完整版和那個 MOD 撞到時，安裝器會建議相容版
+（只含車輛、地圖標記與搬屍體的修補）；連相容版都撞到，就只能二選一：2026-12-18 起的 PZ_Optimization 就是這樣。
 Chad Optimizer（Workshop 3850632691，-javaagent:chadboot/ChadBoot.jar）不能和本包一起用，相容版也一樣：
 它會先改掉同一批遊戲 class，本包多數修補不會生效。啟動設定裡有它時安裝器會停下。要用本包，先移除它
 （它遊戲內選單的移除（UNINSTALL））；不要手動刪 chadboot 資料夾。

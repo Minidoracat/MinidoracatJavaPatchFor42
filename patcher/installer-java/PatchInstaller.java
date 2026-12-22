@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -624,20 +625,27 @@ public final class PatchInstaller {
         return found;
     }
 
-    /** PZ_Optimization（42.22 起是 Java agent）換掉的 class：agent jar 在場時 pzopt/overrides/ 底下的 .class（遊戲根相對、正斜線）；agent jar 不在就當沒有。 */
-    private List<String> pzoptOverrides() throws IOException {
-        Path d = root.resolve(PZOPT_OVERRIDES);
-        if (!Files.isRegularFile(root.resolve("pzopt/agent/pzopt-agent.jar"), LinkOption.NOFOLLOW_LINKS) || !Files.isDirectory(d, LinkOption.NOFOLLOW_LINKS)) return List.of();
-        List<String> found = new ArrayList<>();
-        try (Stream<Path> s = Files.walk(d)) {
-            s.filter(f -> f.toString().endsWith(".class") && Files.isRegularFile(f, LinkOption.NOFOLLOW_LINKS))
-                    .forEach(f -> found.add(root.relativize(f).toString().replace('\\', '/')));
+    /**
+     * PZ_Optimization（42.22 起是 Java agent）會換的 class：agent jar 在場時 pzopt/overrides/（整個換掉）與 pzopt/branches/（把改寫併進原版 class；
+     * 它的 branches 設定預設開、玩家可以關，有檔案就當它會換）底下的 .class。鍵是小寫的 class 檔相對路徑，值是遊戲根相對路徑；
+     * 兩個資料夾都有的只列一次，不跟著連結走，agent jar 不在（卸載殘留）就當沒有。
+     */
+    private Map<String, String> pzoptClasses() throws IOException {
+        Map<String, String> found = new TreeMap<>();
+        if (!Files.isRegularFile(root.resolve("pzopt/agent/pzopt-agent.jar"), LinkOption.NOFOLLOW_LINKS)) return found;
+        for (String sub : List.of("overrides", "branches")) {
+            Path d = root.resolve(PZOPT + sub);
+            if (!Files.isDirectory(d, LinkOption.NOFOLLOW_LINKS)) continue;
+            try (Stream<Path> s = Files.walk(d)) {
+                s.filter(f -> f.toString().toLowerCase(Locale.ROOT).endsWith(".class") && Files.isRegularFile(f, LinkOption.NOFOLLOW_LINKS))
+                        .forEach(f -> found.putIfAbsent(d.relativize(f).toString().replace('\\', '/').toLowerCase(Locale.ROOT),
+                                root.relativize(f).toString().replace('\\', '/')));
+            }
         }
-        found.sort(null);
         return found;
     }
 
-    static final String PZOPT_OVERRIDES = "pzopt/overrides/";
+    static final String PZOPT = "pzopt/";
 
     /** 蓋到這些模組要換的 class（X.class、X$*.class，大小寫不分）或落在 zombie/mdc/ 的外來 class，加上 PZ_Optimization 也換的這類 class。 */
     private List<String> conflicts(List<String> loose, List<String> targetIds) throws IOException {
@@ -653,10 +661,9 @@ public final class PatchInstaller {
             String outer = lower.substring(0, lower.length() - ".class".length()).split("\\$")[0];
             if (lower.startsWith("zombie/mdc/") || patched.contains(outer)) r.add(f);
         }
-        for (String f : pzoptOverrides()) {
-            String lower = f.substring(PZOPT_OVERRIDES.length()).toLowerCase(Locale.ROOT);
+        pzoptClasses().forEach((lower, f) -> {
             if (patched.contains(lower.substring(0, lower.length() - ".class".length()).split("\\$")[0])) r.add(f);
-        }
+        });
         return r;
     }
 
@@ -934,7 +941,7 @@ public final class PatchInstaller {
             if (chad != null) warn(chadText(chad, false));
             if (!conflicts.isEmpty()) {
                 head(T("nix.conflict.title"));
-                for (String c : conflicts) bad(c.startsWith(PZOPT_OVERRIDES) ? T("nix.conflict.pzopt", "path", c) : T("nix.conflict.foreign", "path", c));
+                for (String c : conflicts) bad(c.startsWith(PZOPT) ? T("nix.conflict.pzopt", "path", c) : T("nix.conflict.foreign", "path", c));
                 String why = mac() ? T("nix.mac.conflict-why") : T("nix.linux.conflict-why");
                 if (compatFits(installed, req, loose)) {
                     throw new Fail(CONFLICT, T("nix.conflict.compat", "why", why, "module", COMPAT));
@@ -1553,7 +1560,7 @@ public final class PatchInstaller {
             List<String> clash = compatAdvice(List.of(variant));
             if (!clash.isEmpty()) {
                 variant = COMPAT;
-                why = T("plan.variant-why-clash", "mod", clash.get(0).startsWith(PZOPT_OVERRIDES) ? "PZ_Optimization" : clash.get(0));
+                why = T("plan.variant-why-clash", "mod", clash.get(0).startsWith(PZOPT) ? "PZ_Optimization" : clash.get(0));
             }
         }
         // 已裝的 DevProfiler 安裝時一律保留（安裝是「加裝」），[D] 只給還沒裝的時候；包裡只有它就直接裝它

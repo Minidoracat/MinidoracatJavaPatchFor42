@@ -94,26 +94,31 @@ package (the one that only came with `uninstall.bat`).
 | `core` | Shared Lua bridge, installation fingerprint check and startup status; installed automatically |
 | `client-fixes-standard` | Texture leak fixes, 4 GiB texture wait limit, chunk streaming log, player-built room disconnect fixes (two), vehicle animation speed-ups, vehicle teleport fix, vehicle-under-the-floor fix, floor blood speed-up, fix for ground items without a model, fix for errors when placing or removing things on a tile with furniture stacked too high, shared map marker speed-up, fix for the errors when picking up a corpse carrying a lot of items and for storing it in single player, fix for your own weapon going back into your inventory when a zombie climbs through a window (32 GB RAM or more) |
 | `client-fixes-lowmem` | The same fixes with the vanilla 64 MiB texture limit; excludes the other variants |
-| `client-fixes-compat` | Only the vehicle fixes (vehicle animation speed-up, the teleport fix, vehicle under the floor), the shared map marker speed-up and the fix for corpses carrying a lot of items, for use next to mods that replace the other classes (for example PZ_Optimization); excludes the other variants |
+| `client-fixes-compat` | Only the vehicle fixes (vehicle animation speed-up, the teleport fix, vehicle under the floor), the shared map marker speed-up and the fix for corpses carrying a lot of items. It patches fewer classes, so it is less likely to clash with a mod that replaces game classes (it still can; the installer checks); excludes the other variants |
 | `profiler` | DevProfiler for mod developers (Java → Lua call timing, CSV/JFR export); its UI is the separate mod `MinidoracatDevProfilerFor42` |
 
 <a id="mods-that-replace-game-classes"></a>
 
 **Mods that replace game classes.** Some mods replace game classes: they put `.class` files into the game folder, or,
 like PZ_Optimization from 42.22 on, use a Java agent (launch option `-javaagent:pzopt/agent/pzopt-agent.jar`, which
-replaces the classes under `pzopt/overrides/`). If one of them replaces a class this package patches, our patch for
+replaces the classes under `pzopt/overrides/` and, by default, merges the changes under `pzopt/branches/` into the
+game's classes). If one of them replaces a class this package patches, our patch for
 that class would not take effect, so the installer stops with code 7 and changes nothing. Do not delete just the files
 it lists: the rest of that mod still needs them, and the game closes when you join a server
-([issue #1](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/1)). Either keep that mod and install
-`client-fixes-compat` (the installer recommends it), or remove that mod with its own uninstaller (PZ_Optimization:
-`Uninstall-PZ-Optimization.cmd` in the game folder) and install a full variant. The compatible version works next to
-the PZ_Optimization agent; both installers put their own agent first, and either order works (from 0.3.8; both orders
-tested at the Java class-loading level with PZ_Optimization revision 3d39148846, and the order with this package first
-also run in single-player in the game). Up to 0.3.7, this package
+([issue #1](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/1)). **PZ_Optimization releases since
+2026-12-18 (42.23.0, from release `4ac50dc2`; checked up to `2585ec6a` of 2026-12-21) also replace `Core`, which every
+module of this package needs, so no variant can be installed next to them, not even the compatible one**: keep one of
+the two. That mod is updated often, so go by what the installer finds on your PC. When the compatible variant does not
+clash, you can keep that mod and install `client-fixes-compat` (the installer recommends it); when it does, the only way
+is to remove that mod with its own uninstaller (PZ_Optimization: `Uninstall-PZ-Optimization.cmd` in the game folder) and
+install a full variant. With PZ_Optimization versions the compatible variant does not clash with, either agent may come
+first; both installers put their own first (from 0.3.8; both orders tested at the Java class-loading level with its
+42.22.2 revision 3d39148846, and the order with this package first also run in single-player in the game). Up to 0.3.7, this package
 placed before it made PZ_Optimization run entirely stock (its `agent.log` says
 `already loaded … zombie.ai.State … the game runs stock`), so update to 0.3.8. If you installed a full variant first
-and PZ_Optimization after it, this package switches itself off and the game runs unpatched; the installer's status
-check tells you to install the compatible version. While PZ_Optimization's "Warm-start cache (Java AOT)" option is on,
+and PZ_Optimization after it, this package switches itself off and the game runs unpatched, or only part of it applies;
+the installer's status check warns you and, depending on what it finds, tells you to install the compatible version or
+to remove one of the two. While PZ_Optimization's "Warm-start cache (Java AOT)" option is on,
 the game loads classes from that cache and the installer refuses to install; turn it off first (it takes effect at the
 next start, so start the game once more to the main menu and close it). Also, from 42.22 on, a `.class` file in the
 same package as an official class makes Java throw `SecurityException` by itself (the installer warns about these),
@@ -173,7 +178,7 @@ The installer runs with the Java that comes with the game (`projectzomboid/jre64
 **Linux manual install.** If you do not want the installer, the native Linux Steam launcher can also load the Java agent from the release package directly (the manual steps were tested with 0.3.8 on x86-64 Linux and Project Zomboid 42.22.2, using the `-macOS.zip` then). Quit the game before starting.
 
 1. Download `MinidoracatClientPatches-<game version>-<package version>-Linux.tar.gz` and `SHA256SUMS.txt` from the [latest release](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest). Run `sha256sum MinidoracatClientPatches-<game version>-<package version>-Linux.tar.gz` and compare it with the file's entry in `SHA256SUMS.txt`, then unpack it with `tar -xzf` in a new folder. In Steam, choose **Manage → Browse local files**, open the lowercase `projectzomboid` folder containing `ProjectZomboid64.json`, and compare `sha256sum projectzomboid.jar` there with `jq -r .jarSha256 manifest.json` in the unpacked folder. Continue only if the two hashes match.
-2. In the unpacked folder, use `jq` to generate the installation record for the modules you will load. For less than 32 GB of RAM, use `client-fixes-lowmem` in **both** the command and the launcher option below. For the vehicle, map marker and corpse-carrying fixes only, or if you run PZ_Optimization or another mod that replaces game classes, use `client-fixes-compat` in both places; the manual install skips the installer's conflict check, and with `client-fixes-standard` next to PZ_Optimization, a dozen or so classes are not patched and the main menu shows `CHECK FAILED` (see [Mods that replace game classes](#mods-that-replace-game-classes)).
+2. In the unpacked folder, use `jq` to generate the installation record for the modules you will load. For less than 32 GB of RAM, use `client-fixes-lowmem` in **both** the command and the launcher option below. For the vehicle, map marker and corpse-carrying fixes only, or if you run another mod that replaces game classes and the compatible variant does not clash with it, use `client-fixes-compat` in both places; the manual install skips the installer's conflict check: a class both sides replace is not patched and the main menu shows `CHECK FAILED`, or the whole package stays off. PZ_Optimization releases since 2026-12-18 clash even with the compatible variant (see [Mods that replace game classes](#mods-that-replace-game-classes)).
 
    ```sh
    jq -e --arg variant client-fixes-standard '{

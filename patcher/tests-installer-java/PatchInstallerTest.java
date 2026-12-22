@@ -389,6 +389,53 @@ public final class PatchInstallerTest {
         expect(7, "install", "--non-interactive", "--modules", "profiler");
         has("pzopt/overrides/se/krka/kahlua/integration/LuaCaller.class");
         vanilla();
+        // 只在 pzopt/branches/（42.23.0 起的 PZ_Optimization 把一部分改寫放這裡）、內部類、大小寫不同：一樣算衝突；相容版沒撞到就建議它
+        for (String cls : List.of("zombie/iso/IsoChunk", "zombie/iso/IsoChunk$Inner", "zombie/iso/isochunk")) {
+            fresh();
+            pzopt("branches", cls);
+            expect(7, "install", "--non-interactive", "--modules", STD);
+            has("pzopt/branches/" + cls + ".class");
+            has("--modules " + COMPAT);
+            vanilla();
+        }
+        expectIn(0, "N\nY\n", "quick", "--ram-gb", "32");
+        eq(List.of("core", COMPAT), PatchInstaller.moduleIds(state()), "pzopt branches: quick falls back to compat");
+        // 兩個資料夾都有同一個 class：只列一次
+        fresh();
+        pzopt("overrides", "zombie/iso/IsoChunk");
+        pzopt("branches", "zombie/iso/IsoChunk");
+        expect(7, "install", "--non-interactive", "--modules", STD);
+        has("pzopt/overrides/zombie/iso/IsoChunk.class");
+        eq(out.contains("pzopt/branches/zombie/iso/IsoChunk.class"), false, "pzopt: same class listed once");
+        // 相容版也撞到：完整版、相容版都拒裝、什麼都不寫，而且不建議相容版（安裝、quick、選單、status）
+        for (String sub : List.of("overrides", "branches")) {
+            fresh();
+            pzopt(sub, "zombie/vehicles/BaseVehicle");
+            for (String variant : List.of(STD, COMPAT)) {
+                expect(7, "install", "--non-interactive", "--modules", variant);
+                has("pzopt/" + sub + "/zombie/vehicles/BaseVehicle.class");
+                eq(out.contains("--modules " + COMPAT), false, "pzopt " + sub + ": compat also conflicts, not recommended for " + variant);
+                vanilla();
+            }
+            expectIn(7, "N\nY\n", "quick", "--ram-gb", "32");
+            eq(out.contains("--modules " + COMPAT), false, "pzopt " + sub + ": quick does not recommend compat");
+            vanilla();
+            fresh();
+            expect(0, "install", "--non-interactive", "--modules", COMPAT);
+            pzopt(sub, "zombie/vehicles/BaseVehicle");
+            expect(0, "status");
+            has("pzopt/" + sub + "/zombie/vehicles/BaseVehicle.class");
+            has("Remove PZ_Optimization first");
+            eq(out.contains("install the compatible version instead"), false, "pzopt " + sub + ": status does not recommend compat");
+        }
+        // branches 沒撞到、agent jar 不在：不擋
+        fresh();
+        pzopt("branches", "zombie/iso/IsoCell");
+        expect(0, "install", "--non-interactive", "--modules", STD);
+        fresh();
+        pzopt("branches", "zombie/iso/IsoChunk");
+        Files.delete(root.resolve("pzopt/agent/pzopt-agent.jar"));
+        expect(0, "install", "--non-interactive", "--modules", STD);
 
         // Chad Optimizer：啟動設定有 -javaagent:chadboot/ChadBoot.jar 就擋（相容版也擋、quick／互動安裝／選單先擋）；只剩 chadboot/ChadBoot.jar 警告後照裝
         String chadArg = "-javaagent:chadboot/ChadBoot.jar";
@@ -901,7 +948,12 @@ public final class PatchInstallerTest {
 
     /** 放 PZ_Optimization agent 形態的檔案：agent jar＋pzopt/overrides/ 底下的 cls.class（內容 1 byte）。 */
     static void pzopt(String cls) throws IOException {
-        Path agent = root.resolve("pzopt/agent/pzopt-agent.jar"), over = root.resolve("pzopt/overrides/" + cls + ".class");
+        pzopt("overrides", cls);
+    }
+
+    /** 同上，sub 選 overrides（整個換掉）或 branches（併進原版 class 的改寫）。 */
+    static void pzopt(String sub, String cls) throws IOException {
+        Path agent = root.resolve("pzopt/agent/pzopt-agent.jar"), over = root.resolve("pzopt/" + sub + "/" + cls + ".class");
         Files.createDirectories(agent.getParent());
         Files.createDirectories(over.getParent());
         Files.write(agent, new byte[] {1});
