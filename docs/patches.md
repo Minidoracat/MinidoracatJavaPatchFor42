@@ -3135,6 +3135,8 @@ kill switch：`-Dmdc.animalSpawnGuard=0`（1＋2）、`-Dmdc.animalCellSave=0`�
 
 SmokeCheck 釘三條存在理由（`IsoGameCharacter` 建構子內 `getAddList`、四個建構子各含兩項檢查、`AnimalCell.save` 的 FileOutputStream 早於序列化）、四個建構子 `tailCallOk` 且真指令恰 +2×RETURN、`checkStages`／`unload`／`worker.save` 同形改道、`AnimalCell.save()` 全 jar 恰 2 個呼叫點。`AnimalSpawnGuardTest`（on／off）：unsafe／safe 兩分支撤出、0,0,0 與正常建構不碰、grow／addBaby 只吞建構失敗的 NPE。`MdcAnimalCellSaveTest` 用真 `AnimalCell→AnimalChunk→VirtualAnimal→IsoAnimal` 序列化鏈：off 重現原版例外外拋＋檔案 0 bytes，on 例外不外拋、舊檔逐位元保留、健康 cell 正常覆寫。完整 build 與兩輪安裝往返通過。**真 `IsoAnimal` 建構子在測試 JVM 建不起來，建構子 TailCall 只有結構驗證，沒有執行驗證。**
 
+**緩衝裝不下（2026-12-22）**：`SliceY.SliceBuffer` 固定 10,485,760 bytes，一個 cell 的動物全部寫進去，太多就丟 `BufferOverflowException`。原版 42.23.0 專用伺服器實跑兩輪（不裝本補丁，只載自動化測試探針，放老鼠）：7,304／7,294 隻時檔案 8,838,247／8,830,559 bytes；9,801／9,694 隻時存檔丟例外、檔案變 0 bytes，重啟後原有動物 0 隻。本刀遇到時保留舊檔、印 `serialize failed … BufferOverflowException`，但**不加大緩衝**：數量降下來之前，那個 cell 的新變動存不進去，重啟會退回最後一次成功的存檔。正式服 2026-12 就因為沒人管的老鼠牧場發生過（一個檔 10,468,656 bytes）。`scripts/animal-save-watch.py` 在檔案達 8 MiB 時先警告。
+
 線上驗收：`[AnimalSpawnGuard] ctor failed`／`skip grow` 出現時對照座標與 reason；`this.adef is null`、`AnimalData.getBreed` NPE、`AnimalCell.load> Exception` 新增檔案不再出現；`[AnimalCellSave] serialize failed`
 應為 0，出現代表仍有其他壞動物進到存檔，舊檔已保住。
 
@@ -3627,7 +3629,7 @@ room fade skipped`（每次啟動至多一行）。標準版與省記憶體版�
 
 **手術**：
 - `VirtualAnimal.save` 內唯一的 `IsoAnimal.save` 改道 `MdcAnimalSave.save`（與 W49 共用）。原版寫完後，若屠體仍掛鉤、參照無效、且帶著載入時還原的 `attachBackToHook` 座標，就在 buffer 內把該筆尾端 `[0][petTimer][wild][onlineID]` 改成 `[1][x][y][z][petTimer][wild][onlineID]`，與原版正常掛鉤時的格式相同。只作用在 apop；網路封包照原版，屠體掛回後的快照本來就帶 1。
-- 所有檢查（旗標、尾端三個欄位與屠體現值相符、剩餘容量）都在改寫之前；不符時拋 `IOException`，由 W37 保留舊檔並標回重試，絕不提交已知錯誤的 onHook=0。`SliceY.SliceBuffer` 固定 10 MiB，本案 cell 是 124 KB，容量不足只是理論路徑。
+- 所有檢查（旗標、尾端三個欄位與屠體現值相符、剩餘容量）都在改寫之前；不符時拋 `IOException`，由 W37 保留舊檔並標回重試，絕不提交已知錯誤的 onHook=0。`SliceY.SliceBuffer` 固定 10 MiB，本案 cell 是 124 KB，離上限很遠；一個 cell 有八千多隻動物時真的會裝不下（2az「緩衝裝不下」），那時同樣由 W37 保留舊檔。
 - 依賴 W37：W37 關閉時原版先開檔（截斷）才序列化，拋例外會留下截斷的檔案，所以本刀一併停用。
 - 座標缺席（兩軸同時為 0，與原版 `reattachBackToHook` 的判斷相同）時照原版寫出並計 `noCoords`。正常流程不會發生：`load` 讀到 1 時一定還原座標，只有掛回成功才清座標。只有一軸為 0 的座標仍是有效座標，照常保住。
 - 鉤子確實不存在（鉤子格已載入、格上沒有 `IsoButcherHook`）：`reattachBackToHook` 每個 RETURN 前的 `afterReattach` 只觀測，每隻屠體記一行 `hook missing`。原版此時會把屠體存成活體；本刀讓牠繼續掛著，要不要轉成屍體等觀測數據再定。
