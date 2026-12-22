@@ -2473,6 +2473,19 @@ public final class PatchConfig {
         dropHeld.expectedHits = 1;
         patches.add(character);
 
+        // ---- W126 車燈編號每台只留 10 個，超過 10 顆的車會撞到下一台車的大燈（docs/patches.md 2ej）----
+        // checkLights 給每顆車燈的光源編號是 4096 + vehicleId * 10 + 序號（javap offset 1543 sipush 4096 → 1546 aload 車 →
+        // 1548 getfield vehicleId → 1551 bipush 10 → imul → iadd → iload 序號 → iadd → 1558 checkTorch(VehiclePart,I)），車燈數
+        // 沒有上限。改成 100（bipush 同長度）。native 的 updateTorch／removeTorch 把編號當 32 位元整數逐筆比對，不當索引；
+        // vehicleId 是 short，最大編號 3,280,895。方法內恰一個 bipush 10，語境由 SmokeCheck 釘住。
+        // 只換常數、沒有 helper，所以沒有獨立開關。PZ_Optimization 也換 LightingJNI，相容版不裝。
+        // shortcut: 一台車超過 100 顆燈時仍會撞號，出現這種車再改成逐燈配號。
+        Patcher.ClassPatch lighting = new Patcher.ClassPatch("zombie/iso/LightingJNI");
+        Patcher.MethodOps checkLights = lighting.method("checkLights", "()V");
+        checkLights.consts.add(new Patcher.ConstChange(10, 100));
+        checkLights.expectedHits = 1;
+        patches.add(lighting);
+
         return patches;
     }
 
@@ -2480,7 +2493,7 @@ public final class PatchConfig {
      * client-fixes-compat：client() 裡不碰 42.22 版 PZ_Optimization 所換 class 的幾刀——BaseVehicle（W54、W61、W65）、
      * SymbolsRenderData 與 WorldMapBaseSymbol（W117）、InventoryItem（W120）。2026-12-18 起的 PZ_Optimization 也換 BaseVehicle、
      * InventoryItem 與 clientCore 的 Core，那些版本裝不上相容版，由安裝器核對後拒裝。它也換的貼圖三個 class、WorldStreamer、AnimationPlayer（W55）、
-     * IsoChunk、RoomDef、FBORenderCutaways（W57、W68）、FBORenderCell（W84，另含 IsoChunk 建構子）、IsoGridSquare（W116）與 IsoGameCharacter（W124）不裝；W68 要鎖住全部呼叫點，所以 IsoBuilding、DataRoot、MetaGridPacket
+     * IsoChunk、RoomDef、FBORenderCutaways（W57、W68）、FBORenderCell（W84，另含 IsoChunk 建構子）、IsoGridSquare（W116）、IsoGameCharacter（W124）與 LightingJNI（W126）不裝；W68 要鎖住全部呼叫點，所以 IsoBuilding、DataRoot、MetaGridPacket
      * 也不裝。ClassPatch 直接取自 client(false)，手術與完整版逐位相同。
      */
     public static List<Patcher.ClassPatch> clientCompat() {

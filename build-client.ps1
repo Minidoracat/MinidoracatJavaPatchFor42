@@ -222,7 +222,7 @@ foreach ($key in @('mapsym-digest', 'mapsym-mut', 'mapsym-after')) {
 Assert-Ok 'CorpseItemBufferTest vanilla'
 foreach ($id in @('client-fixes-standard', 'client-fixes-lowmem', 'client-fixes-compat')) {
     $cp = "$OUT;$DIST\checks\$id;$TJ"
-    # 相容版只有車輛、W117 與 W120 的修補；貼圖、串流、W55、W57、W68、W84、W100、W116、W124 的 class 不在它的 view 裡，只在完整版測
+    # 相容版只有車輛、W117 與 W120 的修補；貼圖、串流、W55、W57、W68、W84、W100、W116、W124、W126 的 class 不在它的 view 裡，只在完整版測
     $full = $id -ne 'client-fixes-compat'
     $simpleTests = if ($full) { @('zombie.mdc.TexturePipelineGuardBehaviorTest', 'zombie.core.textures.MinidoracatTextureLeakGuardBehaviorTest', 'zombie.mdc.ChunkStreamObserverBehaviorTest') } else { @() }
     foreach ($test in $simpleTests) {

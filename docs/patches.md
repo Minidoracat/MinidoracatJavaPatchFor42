@@ -420,7 +420,7 @@ delegate fatal 均不進 sink/sink nonfatal 不改結果/sink fatal precedence),
 
 **Linux 一行指令（client 包 0.3.9 起）**：Linux 原生 Steam 客戶端的啟動器讀遊戲資料夾（`…/ProjectZomboid/projectzomboid`）的 `ProjectZomboid64.json`，`-javaagent` 直接可用（PR #2 的手動安裝步驟以 0.3.8 在 x86-64 Linux 實測）。同一次建置另出 `MinidoracatClientPatches-<遊戲>-<包>-Linux.tar.gz`（精簡安裝的發行版不一定有 `unzip`）與 `install-linux.sh`，後者由 `deploy-client/linux/install-online.sh` 填入版本、檔名與 SHA-256 產生（沒有 `curl` 才用 `wget`，沒有 `sha256sum` 才用 `shasum -a 256`）。包裡的啟動腳本 `deploy-client/linux/Install-Patches.sh` 依序從 `PZ_DIR`、各 Steam 根（含 Flatpak、Snap）與它們 `libraryfolders.vdf` 列的資料庫找遊戲，找不到再請玩家貼路徑；只找到 Windows（Proton）版、以 root 執行、遊戲自帶的 `jre64/bin/java` 跑不動時都拒絕，否則用那個 JRE 帶 `--game-dir` 跑和 Mac 包同一顆 `mdc-installer.jar`。安裝器由參數決定平台（`--app` 是 Mac、`--game-dir` 是 Linux，不看 `os.name`）。`LauncherJson` 只插入或移除自家那一條、玩家同意時改 `-Xmx`，其他位元組原樣保留，寫回前重新解析驗證；巢狀區段的 `vmArgs` 只讀不改。Linux 的安裝前提看 json 的 `classpath`（`projectzomboid.jar` 前面只允許 `.`），不看遊戲資料夾裡有沒有其他 jar。行程檢查（0.3.10 起）不管別的使用者的行程：執行檔在遊戲資料夾底下的一律算；檔名是 `ProjectZomboid64` 或命令列帶遊戲主類別、但執行檔在別處的，再看它的工作目錄（直接走 `/proc/<pid>/cwd`，比的是檔案本身，不是路徑字串）：那裡有 `projectzomboid.jar`（專用伺服器是 `java/projectzomboid.jar`）而且不是這份遊戲的那一顆，就當成另一份安裝略過；讀不到、沒有 jar 或同一顆照擋。0.3.9 不分使用者與資料夾，另外跑專用伺服器或第二份遊戲時會被擋（PR #2 回報）。啟動器把命令列 `--` 之前的參數接在 json 的 `vmArgs` 後面交給 JVM、其餘交給遊戲：Steam 啟動選項的 `-Xmx… --` 會蓋過 json（JVM 取最後一條），同一個 agent 也可能因此被指定兩次（見文件開頭的「同一個 agent 給兩次」）。
 
-**和其他替換遊戲 class 的 MOD 並存（client 包 0.2.10 起；0.3.0 改為 agent）**：PZ_Optimization（Workshop 3805285544）也替換 `AnimationPlayer`、`ImageData`、`TextureID`、`TextureIDAssetManager`、`WorldStreamer`、`IsoChunk`、`RoomDef`、`FBORenderCutaways`（2026-10-29 本機訂閱的版本另換 `FBORenderCell`；2026-12-06 讀 GitHub 上的 42.22.2 版另有 `IsoGridSquare`；2026-12-14 核對 release `b42.22.2-20261128-1554-52286a9f` 另有 `IsoGameCharacter`），同一個 class 只能載入一份。第三個互斥變體 `client-fixes-compat`（`PatchConfig.clientCompat()`，Patcher／LoadCheck／SmokeCheck 的 mode 是 `client-compat`）只含 BaseVehicle、SymbolsRenderData、WorldMapBaseSymbol、InventoryItem 四個 class 的手術（W54、W61、W65、W117、W120；W62、W63、W108 因 42.23.0 官方修好而退役，自建房間 XL 樹已在 42.22.2 退役，見 [§2bl](#2bl)），ClassPatch 直接取自 `client(false)`，手術與完整版逐位相同；貼圖、串流、W55、W57、W84、W100、W101、W116、W124 不在內，W68 要鎖住全部呼叫點，所以 IsoBuilding、DataRoot、MetaGridPacket 也不裝。agent 只換從官方 jar 載入的 class：遊戲資料夾裡別人的 class 家族檔案（`X.class` 或 `X$*.class`）蓋掉本包要修補的 class 時，那個 class 的手術不會生效，安裝器以 code 7 拒絕；完整版衝突、相容版不衝突時，互動選單建議相容版，code 7 訊息也指向它，並要求玩家不要只刪列出的檔案。[issue #1](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/1) 的玩家只刪了外層 class，留下的 PZ_Optimization `AnimationPlayer$L_*` 把暫存欄位改成每個實例一份，原版與本包的 `AnimationPlayer` 仍用 `getstatic` 讀，第一次更新角色動畫就丟 `IncompatibleClassChangeError`，主執行緒結束、遊戲直接關閉。其他落在官方 jar package 裡的外來 loose class 只警告：42.22 起它們本身就會 `SecurityException`（Zulu 25 實測）。`ProjectZomboid64.json` 的 classpath 只准 `.` 排在 `projectzomboid.jar` 前面：PZ_Optimization 的 AOT 快取（預設開）把 classpath 換成 `pzopt/aot/pzopt.jar` 並把 loose class 打包進去，安裝會拒絕並說明怎麼關；卸載只要 `vmArgs` 可編輯就照常拿掉自己那一條。`MdcPatchRuntime` 只認 state `schemaVersion` 2：agent jar 路徑與 SHA、helper 所在的 jar、已安裝模組集合要和 `MdcAgent.status()` 回報的 `modules=` 相同，任一不符就 `compatible=false`。
+**和其他替換遊戲 class 的 MOD 並存（client 包 0.2.10 起；0.3.0 改為 agent）**：PZ_Optimization（Workshop 3805285544）也替換 `AnimationPlayer`、`ImageData`、`TextureID`、`TextureIDAssetManager`、`WorldStreamer`、`IsoChunk`、`RoomDef`、`FBORenderCutaways`（2026-10-29 本機訂閱的版本另換 `FBORenderCell`；2026-12-06 讀 GitHub 上的 42.22.2 版另有 `IsoGridSquare`；2026-12-14 核對 release `b42.22.2-20261128-1554-52286a9f` 另有 `IsoGameCharacter`，2026-12-22 再核對同一版也有 `LightingJNI`），同一個 class 只能載入一份。第三個互斥變體 `client-fixes-compat`（`PatchConfig.clientCompat()`，Patcher／LoadCheck／SmokeCheck 的 mode 是 `client-compat`）只含 BaseVehicle、SymbolsRenderData、WorldMapBaseSymbol、InventoryItem 四個 class 的手術（W54、W61、W65、W117、W120；W62、W63、W108 因 42.23.0 官方修好而退役，自建房間 XL 樹已在 42.22.2 退役，見 [§2bl](#2bl)），ClassPatch 直接取自 `client(false)`，手術與完整版逐位相同；貼圖、串流、W55、W57、W84、W100、W101、W116、W124、W126 不在內，W68 要鎖住全部呼叫點，所以 IsoBuilding、DataRoot、MetaGridPacket 也不裝。agent 只換從官方 jar 載入的 class：遊戲資料夾裡別人的 class 家族檔案（`X.class` 或 `X$*.class`）蓋掉本包要修補的 class 時，那個 class 的手術不會生效，安裝器以 code 7 拒絕；完整版衝突、相容版不衝突時，互動選單建議相容版，code 7 訊息也指向它，並要求玩家不要只刪列出的檔案。[issue #1](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/1) 的玩家只刪了外層 class，留下的 PZ_Optimization `AnimationPlayer$L_*` 把暫存欄位改成每個實例一份，原版與本包的 `AnimationPlayer` 仍用 `getstatic` 讀，第一次更新角色動畫就丟 `IncompatibleClassChangeError`，主執行緒結束、遊戲直接關閉。其他落在官方 jar package 裡的外來 loose class 只警告：42.22 起它們本身就會 `SecurityException`（Zulu 25 實測）。`ProjectZomboid64.json` 的 classpath 只准 `.` 排在 `projectzomboid.jar` 前面：PZ_Optimization 的 AOT 快取（預設開）把 classpath 換成 `pzopt/aot/pzopt.jar` 並把 loose class 打包進去，安裝會拒絕並說明怎麼關；卸載只要 `vmArgs` 可編輯就照常拿掉自己那一條。`MdcPatchRuntime` 只認 state `schemaVersion` 2：agent jar 路徑與 SHA、helper 所在的 jar、已安裝模組集合要和 `MdcAgent.status()` 回報的 `modules=` 相同，任一不符就 `compatible=false`。
 
 **相容版不保證能和每一版 PZ_Optimization 一起用（0.3.18 起安裝器與說明照這個寫，[issue #9](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/9)）**：相容版是照 42.22 版 PZ_Optimization 沒換的 class 選的。它的 42.23.0 版 `b42.23.0-20261217-1945-2f1dd6da` 還能並存（Java 載入層，相容版 0.3.15，兩種啟動順序都是 `patched=6 applied=6`）；`b42.23.0-20261218-1530-4ac50dc2` 起也換 `BaseVehicle` 與每個模組都要用的 `Core`，並改寫 `InventoryItem`：本包排前面時 `applied=3 mismatched=3`，排後面時整包 `DISARMED`。2026-12-21 的 `b42.23.0-20261221-1804-2585ec6a` 核對檔案清單，`Core`、`BaseVehicle`、`LuaCaller` 在 `pzopt/overrides/`、`InventoryItem` 只在 `pzopt/branches/`，所以本包任何模組都裝不上。`pzopt/branches/` 不是整個替換：它的 agent 在載入時把裡面的改寫併進官方 class，由它的 `branches` 設定控制（預設 `checked`＝套用它核對過的那一組，`off`＝不套）。安裝器不讀那個設定，資料夾裡有檔案就當它會換。
 
@@ -6704,6 +6704,38 @@ DevProfiler 在客戶端分得出哪個 MOD 的哪個檔案吃掉多少 Lua 時�
 **開關**：沒有 `-Dmdc.*` 開關，不要就改裝正式包；`-Dmdc.agent=off` 整包回原版。
 
 **退場**：刪 `build-server-profiler.ps1`、`PatchConfig` 的 `serverProfiler()`／`serverProfilerOnly()`／`profileCommand()`、`Patcher` 的 `server-profiler`／`server-profiler-only` mode、`SmokeCheck`／`ClientModuleCheck` 的 `server-profiler` 分支、`patcher/game-server-profiler/`、`patcher/tests-server-profiler/`、`.gitignore` 的 `dist-server-profiler/` 與 `dist-server-profiler-only/`、`docs/catalog.md`／`docs/catalog.en.md` 的變體說明、`patcher/tests/variant-menu-smoke.sh`；`install-roundtrip.sh` 的 `MDC_DIST_DIR` 沒有其他變體要測就一起拿掉。正式包不受影響。
+
+---
+
+<a id="2ej"></a>
+## 2ej. 旁邊的車有超過 10 顆燈時，另一台車的大燈全暗或明滅（W126，client，無獨立開關；client 包 0.3.19 起，只在標準版與省記憶體版）
+
+**症狀**：開著大燈，車頭前的地面卻一片黑，或是忽亮忽暗；引擎記的大燈狀態一直是開著。條件是附近載入了一台超過 10 顆燈的車，而且它的車輛編號剛好比你的車小 1。這種車來自 MOD，例如 `Base.ATA_VanDeRumbaGardenia` 有 12 顆：前後大燈 4 顆、車頂燈 4 顆，加上 4 顆從來不亮的內部燈。把那台車移走就恢復。
+
+**根因**（javap 對 42.23.0 jar）：`LightingJNI.checkLights()V` 每次光照更新走過每一台車的每一顆燈，光源編號是 `4096 + vehicleId * 10 + 第幾顆`（offset 1543–1558），再交給 `checkTorch(VehiclePart, I)`。每台車只分到 10 個編號，但燈的數量沒有上限（每個有燈的零件都進 `BaseVehicle.lights`）。第 11 顆起用到下一台車（編號大 1）的第 1 顆起，那正是它的大燈。`checkTorch` 對亮著的燈呼叫 native `updateTorch`、對沒亮的燈呼叫 `removeTorch`，於是一台車沒亮的第 11 顆燈每次更新都把另一台車的大燈刪掉。有時全暗、有時明滅，推測取決於光照 native 讀清單時落在刪除前還是刪除後。
+
+**手術**：`checkLights()V` 方法內唯一的 `BIPUSH 10` 改成 `BIPUSH 100`（1 hit，指令長度、堆疊與 frames 不變，沒有 helper）。每台車有 100 個編號，超過 100 顆燈才會再撞到。native 的 `updateTorch`／`removeTorch`（`Lighting64.dll`，42.23.0）把編號當 32 位元整數和清單逐筆比對，不拿來當陣列索引；`vehicleId` 是 short，最大編號 3,280,895。手電筒的編號在 4096 以下，不受影響。
+
+**開關**：沒有獨立開關（只換一個常數）。要回原版就移除修補包，或以 `-Dmdc.agent=off` 整包關掉後重啟遊戲。
+
+**相容版不裝**：PZ_Optimization 也換 `LightingJNI`（2026-12-22 核對 release `b42.22.2-20261128-1554-52286a9f` 的檔案清單），同一個 class 只能載入一份。
+
+**守門與驗證**：SmokeCheck（標準版、省記憶體版）：原版 `checkLights` 恰一個 `BIPUSH 10`，前後指令是 `SIPUSH 4096`、`getfield vehicleId` 到 `checkTorch`；手術後只差這一行，`LightingJNI` 其餘方法的 methodText 不變；從 bytecode 讀出間隔後算 12 顆燈的車與下一台車的編號，原版重疊、手術後不重疊（原版負對照）。
+
+**實機**（2026-12-22 至 23，42.23.0 `bda9fe80f6`，單人，`-debug`，光照更新 30 次／秒，遊戲時間 02:00；家族情境 `vehicle-light-ids-sp`）：受測車開著大燈，旁邊每次重新生成一台 12 顆燈的 `Base.ATA_VanDeRumbaGardenia`，編號剛好比受測車小 1，量受測車車頭前 8 格那一格的 R+G+B，每段 5 秒。亮是 2.678，暗是 0.553。
+
+|受測車|fps|原版（2 輪）|修補版（3 輪）|
+|---|---|---|---|
+|Tesla Model X 警車|244|28 段：全暗 23、明滅 5|48 段全亮|
+|Tesla Model X 警車|60|28 段：全暗 12、明滅 16|48 段全亮|
+|原版警車（`Base.CarLightsPolice`）|244|28 段：全暗 26、明滅 2|48 段全亮|
+|原版警車（`Base.CarLightsPolice`）|60|28 段：全暗 10、明滅 18|48 段全亮|
+
+修補版 192 段的最低與最高亮度都是 2.678，關掉大燈後都回到 0.553，沒有殘光。最後一輪也量了廂型車自己的燈與手電筒讓地面多亮多少：廂型車大燈 2.110（原版）與 2.102（修補版），前車頂燈 0.592 與 0.565，手電筒 2.576 與 2.447；關掉後兩版都沒有殘光。左、右、後車頂燈在那個 MOD 裡的強度只有 0.1，兩版都量不出變化。多人連線沒有實測。
+
+**部署**：client 包 0.3.19 起的標準版與省記憶體版。patched class +1（`LightingJNI`）、命中點 +1、helper 0。
+
+**退場**：官方改了 `checkLights` 的編號算法，SmokeCheck 的原版前提轉紅時重估。撤刀時刪掉：`PatchConfig.client` 的 `LightingJNI` ClassPatch 與 `clientCompat` 說明裡的 W126；SmokeCheck 的 `vehicleLightIdChecks`、`vehicleLightStride` 與註冊。
 
 ---
 

@@ -699,11 +699,11 @@ PZ_Optimization is present: it rewrites the json's `-Xmx` itself when the game s
 **Coexisting with other mods that replace game classes (client package 0.2.10 on; agent since 0.3.0)**:
 PZ_Optimization (Workshop 3805285544) also replaces `AnimationPlayer`, `ImageData`, `TextureID`, `TextureIDAssetManager`,
 `WorldStreamer`, `IsoChunk`, `RoomDef` and `FBORenderCutaways` (the version subscribed locally on 2026-10-29 also
-replaces `FBORenderCell`; the 42.22.2 build on GitHub, read on 2026-12-06, also has `IsoGridSquare`; release `b42.22.2-20261128-1554-52286a9f`, checked on 2026-12-14, also has `IsoGameCharacter`), and only one copy of a class can load. A third mutually exclusive variant,
+replaces `FBORenderCell`; the 42.22.2 build on GitHub, read on 2026-12-06, also has `IsoGridSquare`; release `b42.22.2-20261128-1554-52286a9f`, checked on 2026-12-14, also has `IsoGameCharacter`, and `LightingJNI` when checked again on 2026-12-22), and only one copy of a class can load. A third mutually exclusive variant,
 `client-fixes-compat` (`PatchConfig.clientCompat()`; the Patcher/LoadCheck/SmokeCheck mode is `client-compat`),
 carries only the BaseVehicle, SymbolsRenderData, WorldMapBaseSymbol and InventoryItem surgery (W54, W61, W65, W117, W120; W62, W63 and W108 were retired because 42.23.0 fixed them, and the XL tree room fix was retired on
 42.22.2, see [§2bl](#2bl)). Its ClassPatches are taken from `client(false)`, so the surgery is byte-identical to the
-full variants. The texture, streaming, W55, W57, W84, W100, W101, W116 and W124 patches are not in it, and because W68 must lock every call
+full variants. The texture, streaming, W55, W57, W84, W100, W101, W116, W124 and W126 patches are not in it, and because W68 must lock every call
 site, IsoBuilding, DataRoot and MetaGridPacket are left out too. The agent only transforms classes loaded from the
 official jar: when someone else's class family files (`X.class` or `X$*.class`) in the game folder shadow a class we
 patch, that surgery would not apply, so the installer refuses with code 7. When a full variant conflicts and the
@@ -7582,6 +7582,38 @@ DevProfiler tells you on the client which mod and which file spends how much Lua
 **Switch**: no `-Dmdc.*` switch; install the production package if you do not want it. `-Dmdc.agent=off` turns the whole package back to vanilla.
 
 **Exit**: delete `build-server-profiler.ps1`, `serverProfiler()`/`serverProfilerOnly()`/`profileCommand()` in `PatchConfig`, the `server-profiler`/`server-profiler-only` modes in `Patcher`, the `server-profiler` branches in `SmokeCheck`/`ClientModuleCheck`, `patcher/game-server-profiler/`, `patcher/tests-server-profiler/`, `dist-server-profiler/` and `dist-server-profiler-only/` in `.gitignore` and the variant entry in `docs/catalog.md`/`docs/catalog.en.md`, and `patcher/tests/variant-menu-smoke.sh`; also remove `MDC_DIST_DIR` from `install-roundtrip.sh` if no other variant needs it. The production package is not affected.
+
+---
+
+<a id="2ej"></a>
+## 2ej. Headlights go dark or flicker when a nearby vehicle has more than 10 lights (W126, client, no separate switch; client package 0.3.19 and later, standard and low-memory variants only)
+
+**Symptom**: the headlights are on, but the ground ahead stays dark or flashes on and off, while the engine still records the headlights as on. It happens when a vehicle with more than 10 lights is loaded nearby and its vehicle ID is exactly one lower than your car's. Such vehicles come from mods; `Base.ATA_VanDeRumbaGardenia`, for example, has 12: four headlights front and rear, four roof lamps and four interior lights that never turn on. Moving that vehicle away brings the light back.
+
+**Root cause** (javap on the 42.23.0 jar): on every lighting update `LightingJNI.checkLights()V` walks every light of every vehicle, numbers it `4096 + vehicleId * 10 + index` (offsets 1543–1558) and passes it to `checkTorch(VehiclePart, I)`. Each vehicle gets 10 numbers, but the number of lights has no limit (every part that has a light goes into `BaseVehicle.lights`). From the 11th light on, the numbers belong to the next vehicle (ID one higher), starting with its first lights, which are its headlights. `checkTorch` calls native `updateTorch` for a light that is on and `removeTorch` for one that is off, so an unlit 11th light deletes the other vehicle's headlight on every update. Sometimes the light stays out and sometimes it flickers; we assume that depends on whether the native lighting code reads the list before or after the removal.
+
+**Surgery**: the only `BIPUSH 10` in `checkLights()V` becomes `BIPUSH 100` (1 hit; instruction length, stack and frames unchanged, no helper). Each vehicle has 100 numbers, so only a vehicle with more than 100 lights could clash again. Native `updateTorch`/`removeTorch` (`Lighting64.dll`, 42.23.0) compare the number as a 32-bit integer against each list entry and never use it as an array index; `vehicleId` is a short, so the highest number is 3,280,895. Flashlights use numbers below 4096 and are not affected.
+
+**Switch**: none of its own (only a constant changes). To go back to vanilla, remove the package or turn all of it off with `-Dmdc.agent=off` and restart the game.
+
+**Not in the compatible variant**: PZ_Optimization also replaces `LightingJNI` (file list of release `b42.22.2-20261128-1554-52286a9f`, checked on 2026-12-22), and only one copy of a class can load.
+
+**Gates and verification**: SmokeCheck (standard and low-memory): vanilla `checkLights` has exactly one `BIPUSH 10`, between `SIPUSH 4096`, `getfield vehicleId` and `checkTorch`; the patched method differs in that one line only and the methodText of every other `LightingJNI` method is unchanged; the stride read from the bytecode is used to number a 12-light vehicle and the next one, which overlap in vanilla and do not after the surgery (the vanilla negative control).
+
+**In game** (2026-12-22 and 23, 42.23.0 `bda9fe80f6`, single player, `-debug`, 30 lighting updates per second, in-game time 02:00; shared test scenario `vehicle-light-ids-sp`): the tested car has its headlights on, and for each trial a new `Base.ATA_VanDeRumbaGardenia` with 12 lights spawns next to it with an ID exactly one lower. We read R+G+B on the square 8 tiles ahead of the tested car, 5 seconds per segment. Lit is 2.678 and dark is 0.553.
+
+|Tested car|fps|Vanilla (2 runs)|Patched (3 runs)|
+|---|---|---|---|
+|Tesla Model X police|244|28 segments: 23 dark, 5 flickering|48 segments, all lit|
+|Tesla Model X police|60|28 segments: 12 dark, 16 flickering|48 segments, all lit|
+|Vanilla police car (`Base.CarLightsPolice`)|244|28 segments: 26 dark, 2 flickering|48 segments, all lit|
+|Vanilla police car (`Base.CarLightsPolice`)|60|28 segments: 10 dark, 18 flickering|48 segments, all lit|
+
+In all 192 patched segments both the lowest and the highest reading were 2.678, and the ground returned to 0.553 after the headlights were switched off. The last run also measured how much the van's own lights and a flashlight brighten the ground: the van's headlights 2.110 (vanilla) and 2.102 (patched), its front roof lamp 0.592 and 0.565, the flashlight 2.576 and 2.447; neither version left any light behind after switching them off. The left, right and rear roof lamps have an intensity of only 0.1 in that mod, and neither version showed a measurable change. Multiplayer was not tested.
+
+**Deployment**: client package 0.3.19 and later, standard and low-memory variants. +1 patched class (`LightingJNI`), +1 hit, no helper.
+
+**Retirement**: reassess when upstream changes how `checkLights` numbers the lights and the vanilla premise in SmokeCheck turns red. To remove: the `LightingJNI` ClassPatch in `PatchConfig.client` and W126 in the `clientCompat` note; SmokeCheck's `vehicleLightIdChecks`, `vehicleLightStride` and the registration.
 
 ---
 
