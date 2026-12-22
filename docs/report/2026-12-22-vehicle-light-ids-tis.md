@@ -1,6 +1,6 @@
-# TIS 回報：一台車超過 10 顆燈時，編號大 1 的那台車大燈全暗或明滅（草稿，未送出）
+# TIS 回報：一台車超過 10 顆燈時，編號大 1 的那台車大燈全暗或明滅（未送出）
 
-- 狀態：草稿，未送出；發不發由作者決定。JavaPatch 的處理：W126 把每台車的光源編號間隔 10 改成 100（[docs/patches.md 2ej](../patches.md#2ej)），客戶端修補包 0.3.19 起的標準版與省記憶體版。
+- 狀態：不送出（2026-12-23 決定：原版車最多 4 顆燈，正常玩碰不到，要有超過 10 顆燈的 MOD 車才會發生；重現步驟裡的 12 顆燈是用主控台加上去的。官方的回報指南不收有裝 MOD 的回報，類似的 [103855](https://theindiestone.com/forums/topic/103855-42222-adding-or-removing-an-object-on-a-tile-with-more-than-8-surface-heights-throws-arrayindexoutofboundsexception-isogridsquaresurface_offsets-has-8-slots/) 也以「原版沒問題」結束）。原版出現超過 10 顆燈的車時，照新版本重跑一次步驟再發。JavaPatch 的處理：W126 把每台車的光源編號間隔 10 改成 100（[docs/patches.md 2ej](../patches.md#2ej)），客戶端修補包 0.3.19 起的標準版與省記憶體版。
 - 事件：[issue #10](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/10)。調查玩家回報的大燈閃爍時，在原版 42.23.0 重現的引擎問題；玩家那一例沒有對上這個原因。
 - 資料來源：42.23.0 jar（sha256 `88987df1…`）的 javap、42.23.0 反編譯快照（下文只寫類別與方法名稱，不貼原始碼）、9950X3D 單人與多人實跑。
 - 已確認：(1) javap：`LightingJNI.checkLights()V` offset 1541–1558 以 `4096 + vehicleId * 10 + 序號` 呼叫 `checkTorch(VehiclePart, I)`，方法內恰一個 `bipush 10`。(2) `checkTorch` 對亮著的燈呼叫 `updateTorch`、對沒亮的燈用同一個編號呼叫 `removeTorch`。(3) 車燈清單 `BaseVehicle.lights` 在 `createPhysics` 由每個有燈的零件組成，沒有數量上限；原版車最多 4 顆（前後大燈）。
