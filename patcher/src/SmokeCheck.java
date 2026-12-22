@@ -58,9 +58,9 @@ public final class SmokeCheck {
             System.out.println(args[2] + " 模組掛點驗證全數通過");
             return;
         }
-        // 伺服器分析器測試變體：先驗兩處新掛點，再照正式 server 跑全部檢查（其餘手術與正式包相同）
-        if (args.length > 2 && args[2].equals("server-profiler")) {
-            ClientModuleCheck.verify(distJava, jar, args[2]);
+        // 伺服器分析器變體：先驗兩處新掛點。預設變體再照正式 server 跑全部檢查（其餘手術與正式包相同）；最小包沒有別的手術，到這裡結束
+        if (args.length > 2 && (args[2].equals("server-profiler") || args[2].equals("server-profiler-only"))) {
+            ClientModuleCheck.verify(distJava, jar, "server-profiler");
             // MdcProfileCommand 照抄原版的 Unknown command 回覆，靠參數切分與各來源怎麼帶 connection 判斷來源：原版改了要重看
             String gs = "zombie/network/GameServer";
             if (shaLocks(jar, "server-profiler", new String[][]{
@@ -79,6 +79,10 @@ public final class SmokeCheck {
                 {"zombie/network/RCONServer$ExecCommand", "update", "()V", "bafd6202975d349c8c5d2d255e321d9a976f8f7f7ce55eebf4576e9d0d73e155"},
             }) > 0) {
                 System.exit(1);
+            }
+            if (args[2].equals("server-profiler-only")) {
+                System.out.println("server-profiler-only 掛點驗證全數通過");
+                return;
             }
             System.out.println("server-profiler 掛點驗證通過；接著跑正式 server 的全部檢查");
         }

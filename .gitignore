@@ -3,6 +3,7 @@ dist/
 dist-client/
 dist-client-modular/
 dist-server-profiler/
+dist-server-profiler-only/
 output/
 *.class
 .omc/

@@ -25,7 +25,7 @@
 - **物品很多的屍體**：屍體身上的東西太多時，抬起它會連跳一串 Lua 錯誤，單機還放不進車廂或容器。連線時放不放得進去看伺服器，伺服器修補也修了那一邊。（[W120](docs/patches.md#2ec)）
 - **殭屍爬窗時手上的武器突然收回背包**（多人）：你的遊戲控制的殭屍爬窗時，遊戲替殭屍送出一包帶著先前殘留資料的裝備封包，伺服器可能把你主手的武器收回背包。標準版與省記憶體版不再送這包。（[W124](docs/patches.md#2eg)）
 
-有三個版本，安裝器會建議用哪個：**標準版**（32 GB 以上 RAM）、**省記憶體版**（同一組修正，保留原版貼圖門檻）、**相容版**（只含車輛、地圖標記與搬屍體的修正，給 PZ_Optimization 這類替換遊戲 class 的 MOD 一起用）。每一項客戶端修補都列在[修補目錄](docs/catalog.md#客戶端修補發布包)。
+有三個版本，安裝器會建議用哪個：**標準版**（32 GB 以上 RAM）、**省記憶體版**（同一組修正，保留原版貼圖門檻）、**相容版**（只含車輛、地圖標記與搬屍體的修正，改的遊戲 class 比較少，給另外裝了替換遊戲 class 的 MOD、完整版撞到時用）。每一項客戶端修補都列在[修補目錄](docs/catalog.md#客戶端修補發布包)。
 
 ## 客戶端修補：安裝
 
@@ -52,7 +52,7 @@ bash -c "$(curl -fsSL https://github.com/Minidoracat/MinidoracatJavaPatchFor42/r
 選單會用電腦的語言顯示（12 種語言，按 `L` 可以換，選過會記住）。輸入 `1`（安裝或更新），安裝器會列出一張安裝計畫：建議的版本，以及把遊戲記憶體上限調到建議值；沒問題就輸入 `Y` 開始安裝，要改版本或記憶體按畫面上的字母。手上的安裝包比已裝的舊時，安裝計畫會先提醒。要全部移除，貼同一行，選 `3`。繁體中文與英文以外的翻譯由機器產生，意思有出入時以英文或繁體中文為準。
 
 - 遊戲更新前不必先移除：遊戲一更新，修補就自動停用、照原版執行。遊戲更新或 Steam 驗證檔案讓修補停用時，再貼一次這一行（遊戲換了新版本時，要等對應的新包發布）。
-- 有裝 PZ_Optimization 或其他替換遊戲 class 的 MOD 時，裝相容版（安裝器會建議）。
+- 有裝其他替換遊戲 class 的 MOD 時，安裝器會核對兩邊有沒有換到同一個 class：完整版撞到、相容版沒撞到，就建議相容版；兩個都撞到就不安裝。2026-12-18 起的 PZ_Optimization 連相容版都會撞到，只能二選一（[說明](docs/client.md#mods-that-replace-game-classes)）。
 - Chad Optimizer 不能和本包一起用，相容版也一樣；0.3.12 起，安裝器在啟動設定裡看到它就會停下。
 - Linux 只支援原生版：Steam 強制用 Proton 時裝的是 Windows 版，安裝器會停下來說明怎麼改。
 
@@ -111,7 +111,7 @@ bash uninstall.sh       # 不用選單時：整個目錄搬到 patch-disabled-*�
 
 開服要經 `native-observer/deploy/run-with-pfguard.sh`：它驗過 agent jar 與遊戲 jar 的 SHA 才把 `-javaagent` 加進 `JAVA_TOOL_OPTIONS`，不符就以原版開服；JVM 設定檔不用改。不用這個啟動閘時，自己在 JVM 參數加 `-javaagent:<serverfiles>/mdc-javapatch/mdc-javapatch-agent.jar`（agent 自己也會比對 jar SHA，不符就不啟用）。
 
-**測試服用的分析器版**：想知道伺服器上哪個 MOD 的哪個 Lua 檔花掉多少 Lua 時間（各執行緒合計），可以在 `build.ps1` 之後再跑 `.\build-server-profiler.ps1`，產出 `dist-server-profiler/`。把裡面的檔案（不含 `java/` 資料夾）複製到伺服器上一個獨立的資料夾，在那裡執行 `bash manage-server.sh`，就是同一個選單，裝的是多了 `mdcprofile` 主控台指令的分析器版；不用時在正式包的資料夾再選一次「安裝或更新」換回來。選單預設裝到 `/home/pzserver/serverfiles`，選單的「伺服器：」那一行會顯示目標：測試服在別的路徑時，安裝與換回都用 `PZ_SERVERFILES=<測試服的 serverfiles> bash manage-server.sh`，同一台機器上有正式服時更要先看清楚那一行。只建議給測試服，正式包不含它。用法、成本與限制見 [docs/patches.md 2ei](docs/patches.md#2ei)。
+**測試服用的分析器版**：想知道伺服器上哪個 MOD 的哪個 Lua 檔花掉多少 Lua 時間（各執行緒合計），可以自己建一份。只要分析器、不要本包其他修補：`.\build-server-profiler.ps1 -ProfilerOnly`，產出 `dist-server-profiler-only/`；要正式包的全部修補再加分析器：先跑 `build.ps1`，再跑 `.\build-server-profiler.ps1`，產出 `dist-server-profiler/`。把裡面的檔案（不含 `java/` 資料夾）複製到伺服器上一個獨立的資料夾，在那裡執行 `bash manage-server.sh`，就是同一個選單，裝的是多了 `mdcprofile` 主控台指令的分析器版。錄完把錄製資料夾複製回來，用 `python tools/devprofiler/compare_profiles.py <資料夾>` 看 MOD 與檔案排行（[工具怎麼用](tools/devprofiler/README.zh-TW.md)）。不用時在正式包的資料夾再選一次「安裝或更新」換回來。選單預設裝到 `/home/pzserver/serverfiles`，選單的「伺服器：」那一行會顯示目標：測試服在別的路徑時，安裝與換回都用 `PZ_SERVERFILES=<測試服的 serverfiles> bash manage-server.sh`，同一台機器上有正式服時更要先看清楚那一行。只建議給測試服，正式包不含它。用法、成本與限制見 [docs/patches.md 2ei](docs/patches.md#2ei)。
 
 **遊戲更新後**：agent 比對到 jar 換了就不啟用，伺服器照原版開，不會有「新 jar＋舊修補」。對新 jar 重新建置，並用 `javap` 確認每個手術點的語境（命中數對不代表意思沒變），再重新安裝。仍建議得知新版就先 `uninstall.sh`。建置檢查與部署後驗證清單見 [docs/patches.md §3](docs/patches.md#3)。
 

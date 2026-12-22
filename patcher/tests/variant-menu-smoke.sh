@@ -21,7 +21,7 @@ parked_with() { local d n=0; for d in "$TMP"/patch-disabled-*; do cmp -s "$1/age
 
 for f in manage-server.sh mdc-i18n-server.tsv install.sh uninstall.sh; do [ -s "$VAR/$f" ] || fail "$VAR 少了 $f"; done
 ver="$(awk -F'\t' '$1 == "version" { print $2 }' "$VAR/agent-manifest.txt")"
-case "$ver" in *+profiler) ;; *) fail "變體版本不是 <commit>+profiler：'$ver'" ;; esac
+case "$ver" in *+profiler | *+profiler-only) ;; *) fail "變體版本不是 <commit>+profiler 或 +profiler-only：'$ver'" ;; esac
 menu "$VAR" srv_do_install; installed_is "$VAR" || fail "變體選單首次安裝後不是變體"
 menu "$PROD" srv_do_install; installed_is "$PROD" || fail "正式包選單沒換回正式包"
 menu "$VAR" srv_do_install; installed_is "$VAR" || fail "變體選單沒從正式包換成變體"

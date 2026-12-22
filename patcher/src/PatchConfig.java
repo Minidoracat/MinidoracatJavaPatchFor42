@@ -2447,7 +2447,7 @@ public final class PatchConfig {
         // InventoryItem.<clinit>（offset 16–22）配置 20,000 bytes 的靜態 tempBuffer，超過就讓 storeInByteData 拋
         // BufferOverflowException。在 PUTSTATIC tempBuffer 之前用 FieldPutWrap 換成 65,536 bytes，並在 storeInByteData
         // 唯一 RETURN（offset 174）前加 TailCall 記錄超過 20,006 bytes 的案件。-Dmdc.corpseItemBuffer=off。
-        // PZ_Optimization 不換 InventoryItem，相容版也裝。
+        // 42.22 版的 PZ_Optimization 不換 InventoryItem，相容版也裝（2026-12-18 起的版本會改寫它，見 clientCompat）。
         String corpseBuf = "zombie/mdc/CorpseItemBuffer";
         Patcher.ClassPatch invItem = new Patcher.ClassPatch("zombie/inventory/InventoryItem");
         Patcher.MethodOps invClinit = invItem.method("<clinit>", "()V");
@@ -2477,8 +2477,9 @@ public final class PatchConfig {
     }
 
     /**
-     * client-fixes-compat：client() 裡不碰 PZ_Optimization 這類替換遊戲 class 的 MOD 所換 class 的幾刀——BaseVehicle（W54、W61、
-     * W62、W65）、VehiclePacket（W63）、VirtualVehicle（W108）、SymbolsRenderData 與 WorldMapBaseSymbol（W117）、InventoryItem（W120）。它也換的貼圖三個 class、WorldStreamer、AnimationPlayer（W55）、
+     * client-fixes-compat：client() 裡不碰 42.22 版 PZ_Optimization 所換 class 的幾刀——BaseVehicle（W54、W61、W65）、
+     * SymbolsRenderData 與 WorldMapBaseSymbol（W117）、InventoryItem（W120）。2026-12-18 起的 PZ_Optimization 也換 BaseVehicle、
+     * InventoryItem 與 clientCore 的 Core，那些版本裝不上相容版，由安裝器核對後拒裝。它也換的貼圖三個 class、WorldStreamer、AnimationPlayer（W55）、
      * IsoChunk、RoomDef、FBORenderCutaways（W57、W68）、FBORenderCell（W84，另含 IsoChunk 建構子）、IsoGridSquare（W116）與 IsoGameCharacter（W124）不裝；W68 要鎖住全部呼叫點，所以 IsoBuilding、DataRoot、MetaGridPacket
      * 也不裝。ClassPatch 直接取自 client(false)，手術與完整版逐位相同。
      */
@@ -2546,20 +2547,33 @@ public final class PatchConfig {
 
     /**
      * 伺服器分析器測試變體（build-server-profiler.ps1，不是正式包）：all() 的全部手術，GameServer 那個 ClassPatch 再加
-     * handleServerCommand 唯一的 findCommandCls 改道（mdcprofile 主控台／RCON 指令），加上 clientProfiler() 的 LuaCaller 15 站。
+     * mdcprofile 指令的改道，加上 clientProfiler() 的 LuaCaller 15 站。
      * 同一個 class 只能有一個 ClassPatch，所以掛在 all() 既有的 GameServer 上；不套 clientCore（伺服器不註冊 Lua bridge）。
      */
     public static List<Patcher.ClassPatch> serverProfiler() {
         List<Patcher.ClassPatch> patches = new ArrayList<>(all());
-        Patcher.ClassPatch gameServer = patches.stream().filter(p -> p.internalName.equals("zombie/network/GameServer"))
-                .findFirst().orElseThrow();
+        profileCommand(patches.stream().filter(p -> p.internalName.equals("zombie/network/GameServer"))
+                .findFirst().orElseThrow());
+        patches.addAll(clientProfiler());
+        return patches;
+    }
+
+    /** 伺服器只有分析器的變體（build-server-profiler.ps1 -ProfilerOnly）：GameServer 1 處與 LuaCaller 15 處，沒有任何修補。 */
+    public static List<Patcher.ClassPatch> serverProfilerOnly() {
+        Patcher.ClassPatch gameServer = new Patcher.ClassPatch("zombie/network/GameServer");
+        profileCommand(gameServer);
+        List<Patcher.ClassPatch> patches = new ArrayList<>(List.of(gameServer));
+        patches.addAll(clientProfiler());
+        return patches;
+    }
+
+    /** handleServerCommand 唯一的 findCommandCls 改道（mdcprofile 主控台／RCON 指令）。 */
+    private static void profileCommand(Patcher.ClassPatch gameServer) {
         Patcher.MethodOps command = gameServer.method("handleServerCommand",
                 "(Ljava/lang/String;Lzombie/core/raknet/UdpConnection;)Ljava/lang/String;");
         command.redirects.add(new Patcher.Site(Opcodes.INVOKESTATIC, "zombie/commands/CommandBase", "findCommandCls",
                 "(Ljava/lang/String;)Ljava/lang/Class;", "zombie/mdc/MdcProfileCommand", "findCommandCls"));
         command.expectedHits = 1;
-        patches.addAll(clientProfiler());
-        return patches;
     }
 
     private static void luaBridgeSite(Patcher.ClassPatch caller, String method, String descriptor,

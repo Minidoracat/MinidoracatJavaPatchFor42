@@ -1,7 +1,9 @@
-# build-server-profiler.ps1 — 伺服器分析器測試變體（不是正式包）：正式 server 的全部手術，加上 mdcprofile 主控台／RCON 指令
-# （GameServer.handleServerCommand 一處改道）與 DevProfiler 的 Lua 入口採樣（LuaCaller 15 站）。
-# 產出 dist-server-profiler\（檔名與正式包相同，install.sh 照用），只給隔離測試服；不改 dist\、PatchConfig.all() 與 build.ps1。
-# 先跑 build.ps1：用它的 dist\manifest.txt 斷言這個變體除了 GameServer、LuaCaller 與新 helper 以外和正式包逐 class 相同。
+# build-server-profiler.ps1 — 伺服器分析器測試變體（不是正式包）：mdcprofile 主控台／RCON 指令（GameServer.handleServerCommand
+# 一處改道）加 DevProfiler 的 Lua 入口採樣（LuaCaller 15 站）。檔名與正式包相同，install.sh 照用；不改 dist\、PatchConfig.all() 與 build.ps1。
+#   預設：正式 server 的全部手術再加分析器，產出 dist-server-profiler\，只給隔離測試服。先跑 build.ps1：用它的 dist\manifest.txt
+#     斷言這個變體除了 GameServer、LuaCaller 與新 helper 以外和正式包逐 class 相同。
+#   -ProfilerOnly：只有分析器那兩個 class，沒有任何 W 刀，產出 dist-server-profiler-only\；不必先跑 build.ps1。
+param([switch]$ProfilerOnly)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $R = $PSScriptRoot
@@ -14,20 +16,24 @@ function Assert-Ok([string]$step) {
 
 $JAR = "$R\work\projectzomboid.jar"
 if (-not (Test-Path $JAR)) { throw '缺 work\projectzomboid.jar' }
-foreach ($need in @("$R\dist\manifest.txt", "$R\dist\agent-manifest.txt")) {
-    if (-not (Test-Path $need)) { throw "缺 $need：先跑 build.ps1（差分斷言要用正式包的 manifest）" }
-}
 $jarSha = (Get-FileHash -Algorithm SHA256 $JAR).Hash.ToLower()
-$prodJarLine = Get-Content "$R\dist\agent-manifest.txt" | Where-Object { $_ -like "jar`t*" } | Select-Object -First 1
-if (-not $prodJarLine -or ($prodJarLine -split "`t")[1] -ne $jarSha) {
-    throw "dist\ 不是用目前的 work\projectzomboid.jar 建的：先重跑 build.ps1"
+if (-not $ProfilerOnly) {
+    foreach ($need in @("$R\dist\manifest.txt", "$R\dist\agent-manifest.txt")) {
+        if (-not (Test-Path $need)) { throw "缺 $need：先跑 build.ps1（差分斷言要用正式包的 manifest）" }
+    }
+    $prodJarLine = Get-Content "$R\dist\agent-manifest.txt" | Where-Object { $_ -like "jar`t*" } | Select-Object -First 1
+    if (-not $prodJarLine -or ($prodJarLine -split "`t")[1] -ne $jarSha) {
+        throw "dist\ 不是用目前的 work\projectzomboid.jar 建的：先重跑 build.ps1"
+    }
 }
 
-$DIST = "$R\dist-server-profiler"
-$OUT = "$R\work\out-server-profiler"
-$GEN = "$R\work\gen-server-profiler"
-$AGENT_CLASSES = "$R\work\agent-classes-server-profiler"
-$CHECK = "$R\work\agentcheck-server-profiler"
+# Patcher／SmokeCheck 的 mode 名稱，也是各輸出資料夾的尾碼：兩種變體互不覆蓋
+$MODE = if ($ProfilerOnly) { 'server-profiler-only' } else { 'server-profiler' }
+$DIST = "$R\dist-$MODE"
+$OUT = "$R\work\out-$MODE"
+$GEN = "$R\work\gen-$MODE"
+$AGENT_CLASSES = "$R\work\agent-classes-$MODE"
+$CHECK = "$R\work\agentcheck-$MODE"
 foreach ($path in @($DIST, $OUT, $GEN, $AGENT_CLASSES, $CHECK)) {
     Remove-Item -Recurse -Force $path -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force $path | Out-Null
@@ -36,11 +42,11 @@ New-Item -ItemType Directory -Force "$DIST\java" | Out-Null
 $ASM_CP = "$R\lib\asm-9.8.jar;$R\lib\asm-tree-9.8.jar;$R\lib\asm-analysis-9.8.jar;$R\lib\asm-util-9.8.jar"
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 
-# 版本指紋：和 build.ps1 同一規則，再加 +profiler（PatchInfo 橫幅與 metadata.json 一看就知道不是正式包）
+# 版本指紋：和 build.ps1 同一規則，再加 +profiler 或 +profiler-only（agent 的 ARMED 那行與 metadata.json 一看就知道不是正式包）
 $gitSha = (& git -C $R rev-parse --short HEAD 2>$null)
 if (-not $gitSha) { $gitSha = 'nogit' }
 if ((& git -C $R status --porcelain --untracked-files=no 2>$null) -or (& git -C $R status --porcelain -- patcher 2>$null)) { $gitSha = "$gitSha+dirty" }
-$version = "$gitSha+profiler"
+$version = $gitSha + ($MODE -replace '^server-', '+')
 $builtAt = (Get-Date -Format 'yyyy-MM-ddTHH:mm')
 
 Write-Host "[1/7] 編譯 patcher 與 agent..."
@@ -57,9 +63,16 @@ if (-not ((Test-Path $TJ) -and (Test-Path $tjStamp) -and ((Get-Content -Raw $tjS
     [System.IO.File]::WriteAllText($tjStamp, $jarSha)
 }
 
-Write-Host "[2/7] 生成 PatchInfo／MdcPatchBuildInfo（$version）＋編譯 runtime helpers..."
-java -cp $OUT PatchInfoGen $GEN 'server' $version $builtAt $jarSha.Substring(0, 8)
-Assert-Ok 'PatchInfoGen'
+Write-Host "[2/7] 生成版本 class（$version）＋編譯 runtime helpers..."
+$helperSources = @((Get-ChildItem "$R\patcher\game-profiler" -Recurse -Filter *.java).FullName)
+$helperSources += @((Get-ChildItem "$R\patcher\game-server-profiler" -Recurse -Filter *.java).FullName)
+if (-not $ProfilerOnly) {
+    # PatchInfo 只有正式包的 helper 會印，最小包不帶
+    java -cp $OUT PatchInfoGen $GEN 'server' $version $builtAt $jarSha.Substring(0, 8)
+    Assert-Ok 'PatchInfoGen'
+    $helperSources += @((Get-ChildItem "$R\patcher\game" -Recurse -Filter *.java).FullName)
+}
+New-Item -ItemType Directory -Force "$GEN\zombie\mdc" | Out-Null
 [System.IO.File]::WriteAllText("$GEN\zombie\mdc\MdcPatchBuildInfo.java", @"
 package zombie.mdc;
 public final class MdcPatchBuildInfo {
@@ -69,19 +82,19 @@ public final class MdcPatchBuildInfo {
     private MdcPatchBuildInfo() {}
 }
 "@, $utf8NoBom)
-$helperSources = @((Get-ChildItem "$R\patcher\game" -Recurse -Filter *.java).FullName)
-$helperSources += @((Get-ChildItem "$R\patcher\game-profiler" -Recurse -Filter *.java).FullName)
-$helperSources += @((Get-ChildItem "$R\patcher\game-server-profiler" -Recurse -Filter *.java).FullName)
 $helperSources += @((Get-ChildItem $GEN -Recurse -Filter *.java).FullName)
 javac -encoding UTF-8 -cp $JAR -d "$DIST\java" $helperSources
 Assert-Ok 'javac runtime helpers'
 
-Write-Host "[3/7] bytecode 手術（server-profiler）＋manifest 與正式包差分..."
+Write-Host "[3/7] bytecode 手術（$MODE）＋manifest 內容斷言..."
 $patchedManifest = "$GEN\patched-manifest.txt"
-java -cp "$OUT;$ASM_CP" Patcher $JAR "$DIST\java" $patchedManifest 'server-profiler'
-Assert-Ok 'Patcher server-profiler'
+java -cp "$OUT;$ASM_CP" Patcher $JAR "$DIST\java" $patchedManifest $MODE
+Assert-Ok "Patcher $MODE"
+# 最小包沒有正式包可比：$prod 留空，下面的迴圈自然只剩「手術 class 正好兩個、helper 只有分析器的」
 $prod = [ordered]@{}
-foreach ($line in Get-Content "$R\dist\manifest.txt") { if ($line) { $prod[($line -split "`t")[0]] = $line } }
+if (-not $ProfilerOnly) {
+    foreach ($line in Get-Content "$R\dist\manifest.txt") { if ($line) { $prod[($line -split "`t")[0]] = $line } }
+}
 $patched = [ordered]@{}
 foreach ($line in Get-Content $patchedManifest) { if ($line) { $patched[($line -split "`t")[0]] = $line } }
 $gs = 'zombie/network/GameServer.class'
@@ -98,8 +111,12 @@ foreach ($path in $prod.Keys) {
         throw "變體的 $path 和正式包不同：$($patched[$path]) / $($prod[$path])"
     }
 }
-$extraPatched = @($patched.Keys | Where-Object { -not $prod.Contains($_) })
-if ($extraPatched.Count -ne 1 -or $extraPatched[0] -ne $luaCaller) { throw "變體多出的手術 class 只能是 LuaCaller：$($extraPatched -join ', ')" }
+$extraPatched = @($patched.Keys | Where-Object { -not $prod.Contains($_) } | Sort-Object)
+$expectedExtra = if ($ProfilerOnly) { "$luaCaller $gs" } else { $luaCaller }
+if (($extraPatched -join ' ') -ne $expectedExtra) { throw "變體多出的手術 class 只能是 ${expectedExtra}：$($extraPatched -join ', ')" }
+if ($ProfilerOnly -and (($patched[$gs] -split "`t")[3] -ne '1hits' -or ($patched[$luaCaller] -split "`t")[3] -ne '15hits')) {
+    throw "最小包的命中點應是 GameServer 1、LuaCaller 15：$($patched.Values -join ' / ')"
+}
 $helperLines = @()
 $seen = @{}
 foreach ($path in $prod.Keys) {
@@ -118,7 +135,11 @@ foreach ($path in $newHelpers) {
 }
 $manifestLines = $helperLines + @($patched.Values)
 [System.IO.File]::WriteAllText("$DIST\manifest.txt", [string]::Join("`n", $manifestLines) + "`n", $utf8NoBom)
-Write-Host "  差分 OK：正式包 $($prod.Count) 個 class 只有 PatchInfo 與 GameServer（+1 命中點）不同；新增 LuaCaller 與 $($newHelpers.Count) 個 helper（$($newHelpers -join ', ')）"
+if ($ProfilerOnly) {
+    Write-Host "  內容 OK：手術 class 只有 GameServer（1 命中點）與 LuaCaller（15 命中點），helper 只有分析器的 $($newHelpers.Count) 個（$($newHelpers -join ', ')）"
+} else {
+    Write-Host "  差分 OK：正式包 $($prod.Count) 個 class 只有 PatchInfo 與 GameServer（+1 命中點）不同；新增 LuaCaller 與 $($newHelpers.Count) 個 helper（$($newHelpers -join ', ')）"
+}
 
 Write-Host "[4/7] 打包 agent jar..."
 java -cp "$OUT;$ASM_CP" AgentJarBuilder $JAR "$DIST\java" "$DIST\manifest.txt" $AGENT_CLASSES $version $builtAt `
@@ -127,18 +148,20 @@ Assert-Ok 'AgentJarBuilder'
 Copy-Item "$R\deploy\install.sh", "$R\deploy\uninstall.sh", "$R\deploy\manage-server.sh" $DIST -Force
 # 服主選單與正式包同一份：在這個資料夾執行 manage-server.sh 就是裝分析器版
 & "$R\scripts\i18n.ps1" export-tsv -Strict -Prefix 'server.', 'lang.', 'common.' -Out "$DIST\mdc-i18n-server.tsv"
-Assert-Ok 'i18n export-tsv（dist-server-profiler\mdc-i18n-server.tsv）'
+Assert-Ok "i18n export-tsv（dist-$MODE\mdc-i18n-server.tsv）"
 
-Write-Host "[5/7] 連結（-Xverify:all）、JVMS 資料流、守衛語意（正式 server 全部檢查＋兩處新掛點）..."
-java -Xverify:all -cp $OUT LoadCheck "$DIST\java" $TJ "$DIST\manifest.txt"
-Assert-Ok 'LoadCheck'
-# 再以 client-profiler mode 驗 LuaCaller 改道目標 MdcProfilerHooks 的 9 個 overload 簽名
+Write-Host "[5/7] 連結（-Xverify:all）、JVMS 資料流、守衛語意（兩處新掛點；預設變體另跑正式 server 全部檢查）..."
+if (-not $ProfilerOnly) {
+    java -Xverify:all -cp $OUT LoadCheck "$DIST\java" $TJ "$DIST\manifest.txt"
+    Assert-Ok 'LoadCheck'
+}
+# 以 client-profiler mode 驗 LuaCaller 改道目標 MdcProfilerHooks 的 9 個 overload 簽名
 java -Xverify:all -cp $OUT LoadCheck "$DIST\java" $TJ "$DIST\manifest.txt" client-profiler
 Assert-Ok 'LoadCheck client-profiler'
 java -cp "$OUT;$ASM_CP" BytecodeVerify "$DIST\java" $TJ "$DIST\manifest.txt"
 Assert-Ok 'BytecodeVerify'
-java "-Dmdc.chunkWriteGuard.dumpDir=$R\work\smoke-dumps" -cp "$OUT;$ASM_CP" SmokeCheck "$DIST\java" $TJ 'server-profiler'
-Assert-Ok 'SmokeCheck server-profiler'
+java "-Dmdc.chunkWriteGuard.dumpDir=$R\work\smoke-dumps" -cp "$OUT;$ASM_CP" SmokeCheck "$DIST\java" $TJ $MODE
+Assert-Ok "SmokeCheck $MODE"
 
 Write-Host "[6/7] 官方簽章 jar＋-javaagent 載入：armed／off／遊戲 jar 不同..."
 Copy-Item "$OUT\AgentLoadCheck.class" $CHECK -Force
@@ -179,7 +202,13 @@ $bash = 'C:\Program Files\Git\bin\bash.exe'
 if (-not (Test-Path -LiteralPath $bash)) { throw "找不到 Git Bash（$bash）：install-roundtrip.sh 要用 bash 跑" }
 $env:MDC_DIST_DIR = $DIST -replace '\\', '/'
 try { & $bash "$R\patcher\tests\install-roundtrip.sh" } finally { Remove-Item Env:MDC_DIST_DIR }
-Assert-Ok 'install-roundtrip.sh（dist-server-profiler）'
-& $bash "$R\patcher\tests\variant-menu-smoke.sh"
-Assert-Ok 'variant-menu-smoke.sh'
-Write-Host "完成：dist-server-profiler\mdc-javapatch-agent.jar ＋ agent-manifest.txt ＋ manifest.txt ＋ install/uninstall.sh ＋ manage-server.sh ＋ mdc-i18n-server.tsv（$version；只給隔離測試服）"
+Assert-Ok "install-roundtrip.sh（dist-$MODE）"
+if (Test-Path "$R\dist\agent-manifest.txt") {
+    $env:MDC_DIST_DIR = $DIST -replace '\\', '/'
+    try { & $bash "$R\patcher\tests\variant-menu-smoke.sh" } finally { Remove-Item Env:MDC_DIST_DIR }
+    Assert-Ok 'variant-menu-smoke.sh'
+} else {
+    Write-Host '  略過 variant-menu-smoke.sh：沒有 dist\（正式包），和正式包互換的選單測試這次沒跑'
+}
+$scope = if ($ProfilerOnly) { '只有分析器，沒有任何修補' } else { '只給隔離測試服' }
+Write-Host "完成：dist-$MODE\mdc-javapatch-agent.jar ＋ agent-manifest.txt ＋ manifest.txt ＋ install/uninstall.sh ＋ manage-server.sh ＋ mdc-i18n-server.tsv（$version；$scope）"
