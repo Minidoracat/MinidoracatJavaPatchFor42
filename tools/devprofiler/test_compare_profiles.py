@@ -22,9 +22,19 @@ _spec = importlib.util.spec_from_file_location(
 cp = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cp)
 
+
+def row(mod, file, line, name, calls, total, own, longest, thrown=0):
+    """summary.csv 的一列，數字照核心的寫法：ms 固定六位小數。"""
+    return "%s,%s,%d,%s,%d,%.6f,%.6f,%.6f,%d\n" % (mod, file, line, name, calls, total, own, longest, thrown)
+
+
+def without(meta, *keys):
+    return {key: value for key, value in meta.items() if key not in keys}
+
+
 HEADER = "mod,file,line,name,calls,inclusive_ms,exclusive_ms,max_ms,thrown\n"
-ROW = "MiniMap,media/lua/client/MiniMap.lua,10,draw,120,48.5,31.25,2.5,0\n"
-ROW2 = "MiniMap,media/lua/client/MiniMap.lua,44,tick,30,1.5,1.5,0.5,1\n"
+ROW = row("MiniMap", "media/lua/client/MiniMap.lua", 10, "draw", 120, 48.5, 31.25, 2.5)
+ROW2 = row("MiniMap", "media/lua/client/MiniMap.lua", 44, "tick", 30, 1.5, 1.5, 0.5, 1)
 META = {"schemaVersion": 1, "durationSeconds": 60.0, "complete": True,
         "captureId": "cap-1", "rowsWritten": 2}
 
@@ -77,13 +87,16 @@ def run_once(*argv):
 
 
 not_english = []
+NUMBER = re.compile(r"\d+(?:\.\d+)*")
 
 
 def run_main(*argv):
     """照命令列跑一次繁中，回傳 (結束碼, stdout, stderr)。同樣的參數先跑一次英文：結束碼要相同、
-    該有的輸出都要有，而且只有 ASCII（樣本的 MOD 名與檔名都是 ASCII，出現別的字就是混進了中文）。"""
+    該有的輸出都要有、報表裡的數字一個不差，而且只有 ASCII（樣本的 MOD 名與檔名都是 ASCII，出現別的字
+    就是混進了中文）。"""
     english, result = run_once(*argv, "--lang", "en"), run_once(*argv, "--lang", "zh")
     if english[0] != result[0] or [bool(text) for text in english[1:]] != [bool(text) for text in result[1:]] \
+            or sorted(NUMBER.findall(english[1])) != sorted(NUMBER.findall(result[1])) \
             or not "".join(english[1:]).isascii():
         not_english.append(" ".join(os.path.basename(arg) for arg in argv))
     return result
@@ -162,7 +175,7 @@ with tempfile.TemporaryDirectory() as tmp:
     full, _ = cp.load_rows(os.path.join(good, "summary.csv"), details=True)
     check([r["line"] for r in full[("MiniMap", "media/lua/client/MiniMap.lua")]["entries"]]
           == ["10", "44"], "入口保留各自行號")
-    named = 'named,<named>,0,Map:draw,10,3,2,1,0\n'
+    named = row("named", "<named>", 0, "Map:draw", 10, 3, 2, 1)
     mixed = capture_dir(tmp, "sections", HEADER + named + named + named.replace("draw", "load"),
                         dict(META, rowsWritten=3))
     rows, _ = cp.load_rows(os.path.join(mixed, "summary.csv"))
@@ -174,20 +187,34 @@ with tempfile.TemporaryDirectory() as tmp:
           and cells(text, "Map:load")[:3] == ["-", "0.17", "新增"], "單側缺席寫新增／未出現，不補零")
     check(cells(text, "Map:draw")[:3] == ["-", "0.33", "-"], "同名衝突沒有差值")
 
-    print("情境二：CSV 承重數值損毀一律中止，不補 0")
+    print("情境二：CSV 數值損毀一律中止，不補 0")
     truncated = capture_dir(tmp, "truncated", HEADER + ROW +
                             "MiniMap,media/lua/client/MiniMap.lua,44,tick,30\n", META)
     out = rejects("被截短的最後一列 → 中止",
                   lambda: cp.load_rows(os.path.join(truncated, "summary.csv")))
     check("補 0" in out, "訊息點名「不補 0」的理由")
-    for name, bad, label in (
-            ("nonnum", "MiniMap,f.lua,1,draw,30,n/a,1.0,1.0,0\n", "非數字 → 中止"),
-            ("nan", "MiniMap,f.lua,1,draw,30,NaN,1.0,1.0,0\n", "NaN → 中止"),
-            ("inf", "MiniMap,f.lua,1,draw,30,Infinity,1.0,1.0,0\n", "Infinity → 中止"),
-            ("neg", "MiniMap,f.lua,1,draw,30,-5.0,1.0,1.0,0\n", "負數 ms → 中止"),
-            ("frac", "MiniMap,f.lua,1,draw,3.5,5.0,1.0,1.0,0\n", "非整數 calls → 中止")):
-        broken = capture_dir(tmp, name, HEADER + bad, META)
-        rejects(label, lambda p=broken: cp.load_rows(os.path.join(p, "summary.csv")))
+    FINE = row("MiniMap", "f.lua", 1, "draw", 30, 5, 4, 2)
+    for name, old, new, label in (
+            ("nonnum", "5.000000", "n/a", "非數字 → 中止"),
+            ("nan", "5.000000", "NaN", "NaN → 中止"),
+            ("inf", "5.000000", "Infinity", "Infinity → 中止"),
+            ("neg", "5.000000", "-5.000000", "負數 ms → 中止"),
+            ("frac", ",30,", ",3.5,", "非整數 calls → 中止"),
+            ("score", ",30,", ",3_0,", "3_0：Python 看得懂，但核心不會這樣寫 → 中止"),
+            ("wide", ",30,", ",３０,", "全形數字 → 中止"),
+            ("tiny", "2.000000", "1e-999", "1e-999 會變成 0 → 中止"),
+            ("digits", "5.000000", "5.0", "ms 不是六位小數 → 中止"),
+            ("long", "5.000000", "9" * 400 + ".000000", "大到不是毫秒 → 中止"),
+            ("lineno", ",1,draw", ",x,draw", "行號不是整數 → 中止"),
+            ("never", ",30,", ",0,", "呼叫 0 次卻有一列 → 中止"),
+            ("throws", ",0\n", ",31\n", "例外比次數多 → 中止"),
+            ("own", "4.000000", "5.000001", "自身比總計大 → 中止"),
+            ("longest", "2.000000", "5.000001", "最久比總計大 → 中止")):
+        broken = capture_dir(tmp, name, HEADER + FINE.replace(old, new), dict(META, rowsWritten=1))
+        out = rejects(label, lambda p=broken: cp.load_rows(os.path.join(p, "summary.csv")))
+        check("第 2 行" in out and (new.strip(",\n") not in out or len(new) < 5), "訊息指出哪一行，不印原值")
+    edge = capture_dir(tmp, "edge", HEADER + row("MiniMap", "f.lua", 0, "x", 1, 5, 5, 5, 1), dict(META, rowsWritten=1))
+    check(cp.load_rows(os.path.join(edge, "summary.csv"))[1] == 1, "剛好相等的邊界值照收")
 
     print("情境三：rowsWritten 與實際列數不符 → 中止")
     meta_short = dict(META, rowsWritten=5)
@@ -203,6 +230,50 @@ with tempfile.TemporaryDirectory() as tmp:
         bad = capture_dir(tmp, name, HEADER + ROW,
                           dict(META, durationSeconds=duration, rowsWritten=1))
         rejects(label, lambda p=bad: cp.load_meta("baseline", os.path.join(p, "metadata.json")))
+    # 有寫卻不對的值：整份拒絕，不能當成「沒寫」。真實錄製的 error 沒有錯誤時就是 null，照收
+    WRITTEN = dict(META, side="client", pzVersion="42.23.0 aaaa", jvmVersion="25", patchVersion="1", filter="", dropped=0,
+                   unfinished=0, unattributed=0, threads=1, sourceLimit=2048, requestedSeconds=60, error=None,
+                   engineThreadId=3, startUtc="2026-12-20T20:58:32.1Z", endUtc="2026-12-20T20:59:32.1Z")
+
+    def meta_of(name, meta):
+        path = capture_dir(tmp, name, HEADER + ROW + ROW2, meta)
+        return cp.load_meta("baseline", os.path.join(path, "metadata.json"))
+
+    check(meta_of("m_fine", WRITTEN) == WRITTEN, "核心寫的 metadata 照收")
+    for n, key in enumerate(without(WRITTEN, *META)):
+        check(key not in meta_of("m_no%d" % n, without(WRITTEN, key)), "沒有 %s：照樣讀" % key)
+    n = 0
+    for keys, values in ((("dropped", "unfinished", "unattributed", "rowsWritten", "threads", "sourceLimit",
+                           "engineThreadId"), ("oops", "2", -2, 1.5, True, None, [], 10 ** 400)),
+                         (("sourceLimit", "engineThreadId"), (0,)),
+                         (("requestedSeconds",), ("60", 0, -1, None, float("nan"), float("inf"), 10 ** 400)),
+                         (("captureId", "side", "pzVersion", "jvmVersion", "patchVersion", "filter"), ([], {}, 5, None)),
+                         (("startUtc", "endUtc"), ("oops", "", 5, None, "2026-13-20T20:58:32Z", "2026-12-20T25:58:32Z",
+                                                   "2026-12-20T20:58:32", "2026-12-20T20:58:32Z\n")),
+                         (("error",), ("", 5, False, []))):
+        accepted = []
+        for key in keys:
+            for value in values:
+                n += 1
+                err = io.StringIO()
+                try:
+                    with contextlib.redirect_stderr(err):
+                        meta_of("m_bad%d" % n, dict(WRITTEN, **{key: value}))
+                    accepted.append((key, value))
+                except SystemExit as stop:
+                    if stop.code != 2 or "- %s 應該是" % key not in err.getvalue() or "oops" in err.getvalue():
+                        accepted.append((key, value))
+        check(accepted == [], "值不對就拒絕並點名欄位：" + "、".join(keys) + "".join("；漏了 %s=%.30r" % item for item in accepted))
+    for name, change, reason in (
+            ("conflict", {"dropped": 3}, "complete 和 dropped、error 互相矛盾"),
+            ("conflict_error", {"error": "disk full"}, "互相矛盾"),
+            ("conflict_open", {"unfinished": 1}, "unfinished 比 dropped 大"),
+            ("conflict_none", {"complete": False}, "互相矛盾"),
+            ("backwards", {"endUtc": "2026-12-20T20:58:31Z"}, "endUtc 沒有晚於 startUtc"),
+            ("same_time", {"endUtc": WRITTEN["startUtc"]}, "endUtc 沒有晚於 startUtc")):
+        check(reason in rejects("互相矛盾 → 中止：" + name, lambda n=name, c=change: meta_of("m_" + n, dict(WRITTEN, **c))),
+              "說明原因：" + reason)
+    check(meta_of("m_lost", dict(WRITTEN, complete=False, dropped=3, unfinished=1))["dropped"] == 3, "有缺漏但前後一致：照收")
 
     print("情境五：complete=false 必須明確告警，不能被當成已證實的改善")
     incomplete = dict(META, complete=False, dropped=7)
@@ -236,7 +307,7 @@ with tempfile.TemporaryDirectory() as tmp:
           "版本不同：只列 PZ 版本，不帶摘要")
 
     print("情境七：原版檔的完整路徑不帶遊戲安裝位置進主鍵")
-    tail = ",476,prerender,10,5.0,5.0,1.0,0\n"
+    tail = ",476,prerender,10,5.000000,5.000000,1.000000,0\n"
     keys = []
     for name, root in (("install_d", "D:/Games/ProjectZomboid"), ("install_e", "E:/Other/ProjectZomboid")):
         path = capture_dir(tmp, name, HEADER + "vanilla," + root + "/media/lua/client/ISUI/ISButton.lua" + tail
@@ -250,12 +321,12 @@ with tempfile.TemporaryDirectory() as tmp:
     FULL = dict(META, side="client", pzVersion="42.23.0 bda9fe80f6 agents=1", jvmVersion="25.0.5.1", filter="",
                 dropped=0, unfinished=0, threads=1, requestedSeconds=60, sourceLimit=2048, rowsWritten=6)
     LUA = (HEADER
-           + "vanilla,D:/Games/ProjectZomboid/media/lua/client/ISUI/ISButton.lua,112,prerender,600,700,600,9,0\n"
-           + "MiniMap,42/media/lua/client/MiniMap.lua,10,draw,120,200,200,2.5,0\n"
-           + "MiniMap,42/media/lua/client/Tiny.lua,3,tick,1,0.03,0.03,0.03,0\n"
-           + "MiniMap,42/media/lua/client/Zero.lua,4,none,1,0,0,0,0\n"
-           + "named,<named>,0,Map:draw,60,60,60,1,0\n"
-           + "?,<unknown>,0,lost,6,40,40,1,0\n")
+           + row("vanilla", "D:/Games/ProjectZomboid/media/lua/client/ISUI/ISButton.lua", 112, "prerender", 600, 700, 600, 9)
+           + row("MiniMap", "42/media/lua/client/MiniMap.lua", 10, "draw", 120, 200, 200, 2.5)
+           + row("MiniMap", "42/media/lua/client/Tiny.lua", 3, "tick", 1, 0.03, 0.03, 0.03)
+           + row("MiniMap", "42/media/lua/client/Zero.lua", 4, "none", 1, 0, 0, 0)
+           + row("named", "<named>", 0, "Map:draw", 60, 60, 60, 1)
+           + row("?", "<unknown>", 0, "lost", 6, 40, 40, 1))
     single = capture_dir(tmp, "single", LUA, FULL)
     code, text, _ = run_main(single)
     check(code == 0 and "42.23.0 bda9fe80f6（Java 25.0.5.1）" in text and "多人連線的客戶端" in text
@@ -281,18 +352,44 @@ with tempfile.TemporaryDirectory() as tmp:
     for name, change, reason in (("filtered", {"filter": "Map"}, "這份是限定錄製，只收部分來源"),
                                  ("lossy", {"dropped": 3, "unfinished": 1, "complete": False}, "這份有缺漏")):
         code, text, _ = run_main(capture_dir(tmp, name, LUA, dict(FULL, **change)))
-        check(code == 0 and "占比不顯示：" + reason in text and "66.7%" not in text, "占比不顯示：" + reason)
+        check(code == 0 and "不顯示 Lua 合計與占比：" + reason in text and "Lua 合計：" not in text and "%" not in text,
+              "不顯示合計、每秒占比與各列占比：" + reason)
+        check("已收錄列小計：15.00 ms/s" in text and "不是 Lua 合計" in text and cells(text, "  MiniMap")[0] == "3.33",
+              "小計標明不是 Lua 合計，各列照印")
+    lost = capture_dir(tmp, "lost", HEADER, dict(FULL, rowsWritten=0, dropped=1, complete=False))
+    code, text, _ = run_main(lost)
+    check(code == 0 and "不顯示 Lua 合計與占比：這份有缺漏" in text and "0.00" not in text and "小計" not in text,
+          "有缺漏又一列都沒有：不印成 0.00")
     code, text, _ = run_main(capture_dir(tmp, "full", LUA, dict(FULL, sourceLimit=6)))
     check("已收滿 6 個來源的上限" in text, "來源收滿時說明")
-    legacy = {key: META[key] for key in ("schemaVersion", "durationSeconds", "complete", "captureId")}
-    code, text, _ = run_main(capture_dir(tmp, "legacy", LUA, legacy))
-    check(code == 0 and "沒有核對 CSV 是否被截短" in text and "占比不顯示" in text and "這份沒有執行緒數" in text,
-          "舊檔沒有 rowsWritten：可讀，說明沒有核對")
+    code, text, _ = run_main(capture_dir(tmp, "legacy", LUA, without(META, "rowsWritten")))
+    check(code == 0 and "無法確認 CSV 是否被截短" in text and "無法確認，這份沒有記錄缺漏數" in text
+          and "不顯示 Lua 合計與占比" in text, "少了欄位：可讀，標明無法確認，不印合計")
+    for key, reason in (("dropped", "無法確認有沒有收齊"), ("filter", "無法確認有沒有收全部來源"),
+                        ("rowsWritten", "無法確認 CSV 是完整的")):
+        text = run_main(capture_dir(tmp, "no_" + key, LUA, without(FULL, key)))[1]
+        check(reason in text and "Lua 合計：" not in text and "%" not in text, "沒有 %s：%s，不印合計" % (key, reason))
+    check("這份沒有執行緒數" in run_main(capture_dir(tmp, "no_threads", LUA, without(FULL, "threads")))[1],
+          "沒有執行緒數：印合計，不換算成百分比")
     code, text, err = run_main(capture_dir(tmp, "short", LUA, dict(FULL, rowsWritten=7)))
     check(code == 2 and not text and "7 列" in err, "列數對不上：不出報表")
 
+    # 60 秒只卡一次 180 ms：平均 3 ms/s，依 ms/s 排的表看不出來
+    spiky = capture_dir(tmp, "spiky", LUA + row("MiniMap", "42/media/lua/client/Spike.lua", 9, "load", 1, 180, 10, 180),
+                        dict(FULL, rowsWritten=7))
+
+    def longest(text):
+        return [line.split() for line in text[text.index("單次最久（"):].splitlines()[3:] if "media/lua" in line or "Map:draw" in line]
+
+    code, text, _ = run_main(spiky)
+    check(code == 0 and longest(text)[0] == ["180", "3.00", "0.02", "MiniMap", "42/media/lua/client/Spike.lua:9", "load"]
+          and longest(text)[1][0] == "9.00", "單次最久的排最前面，和 --sort 無關")
+    check("合計很低不能排除" in text and "平均才 3 ms/s" in text, "說明合計低不能排除偶爾的停頓")
+    check(len(longest(run_main(spiky, "--top", "2", "--sort", "calls")[1])) == 2, "--top 也管得到單次最久")
+
     print("情境九：兩份對照的 MOD 差異與合計")
-    OTHER = LUA.replace("120,200,200", "120,320,320").replace("named,<named>,0,Map:draw", "NewMod,42/media/lua/N.lua,1,x")
+    OTHER = LUA.replace("120,200.000000,200", "120,320.000000,320") \
+        .replace("named,<named>,0,Map:draw", "NewMod,42/media/lua/N.lua,1,x")
     second = capture_dir(tmp, "second", OTHER, FULL)
     code, text, _ = run_main(single, second)
     check(code == 0 and "+2.00 ms/s" in text, "兩邊的 Lua 合計與差")
@@ -300,10 +397,19 @@ with tempfile.TemporaryDirectory() as tmp:
     check(cells(text, "  NewMod")[:3] == ["-", "1.00", "新增"]
           and cells(text, "  具名區段")[:3] == ["1.00", "-", "未出現"], "MOD 單側缺席不補零")
     check(cells(text, "其他來源（找不到檔案）")[2] == "-", "找不到來源的不計差值")
+    # 只要一邊沒收齊就不能相減：少收的那份看起來會像變快
+    text = run_main(single, lost)[1]
+    check("無法比較：candidate 這份有缺漏" in text and "-15.00" not in text and "0.00 ms/s" not in text
+          and "15.00 ms/s（單執行緒" in text, "candidate 有缺漏又沒有資料：不印 0.00 與總差")
+    check(cells(text, "  MiniMap")[:3] == ["3.33", "-", "未出現"], "有缺漏那邊沒有的列寫未出現，不補零")
+    text = run_main(os.path.join(tmp, "filtered"), os.path.join(tmp, "lossy"))[1]
+    check("無法比較：baseline 這份是限定錄製，只收部分來源；candidate 這份有缺漏" in text
+          and text.count("已收錄列小計 15.00 ms/s，不是 Lua 合計") == 2, "兩邊都不合格：兩個原因都寫，小計標明不是合計")
+    check(cells(text, "  MiniMap")[:3] == ["3.33", "3.33", "0.00"], "兩邊都收錄到的列照樣比")
 
     print("情境十：引擎摘要 engine.csv")
-    ENGINE = ("method,self_samples,total_samples\njava.util.HashMap.getNode,40,50\n"
-              "se.krka.kahlua.vm.KahluaThread.luaMainloop,20,90\nzombie.GameWindow.run,0,200\n")
+    ENGINE = ("method,self_samples,total_samples\nzombie.GameWindow.run,140,200\njava.util.HashMap.getNode,40,50\n"
+              "se.krka.kahlua.vm.KahluaThread.luaMainloop,20,90\n")
     STATUS = dict(FULL, engineStatus="ok", engineError=None, engineSamples=200, engineMissingStacks=2,
                   engineTruncatedStacks=1, engineMethodsTotal=3, engineRowsWritten=3, engineThreadId=79)
 
@@ -321,13 +427,25 @@ with tempfile.TemporaryDirectory() as tmp:
     for name, broken, change, reason in (
             ("e_head", ENGINE.replace("self_samples", "self"), {}, "表頭不對"),
             ("e_order", ENGINE.replace("40,50", "50,40"), {}, "計數不合理"),
-            ("e_over", ENGINE.replace("0,200", "0,201"), {}, "計數不合理"),
-            ("e_nan", ENGINE.replace("40,50", "NaN,50"), {}, "不是非負整數"),
+            ("e_over", ENGINE.replace("140,200", "140,201"), {}, "計數不合理"),
+            ("e_never", ENGINE + "a.B.c,0,0\n", {"engineRowsWritten": 4, "engineMethodsTotal": 4}, "計數不合理"),
+            ("e_nan", ENGINE.replace("40,50", "NaN,50"), {}, "不是 0 以上的整數"),
+            ("e_score", ENGINE.replace("40,50", "4_0,50"), {}, "不是 0 以上的整數"),
             ("e_twice", ENGINE + "zombie.GameWindow.run,0,1\n", {"engineRowsWritten": 4, "engineMethodsTotal": 4}, "重複"),
-            ("e_short", ENGINE[:ENGINE.index("zombie")], {}, "engine.csv 實際有 2 個"),
+            ("e_blank", ENGINE.replace("java.util.HashMap.getNode", " "), {}, "缺方法名"),
+            ("e_short", ENGINE[:ENGINE.index("se.krka")], {}, "engine.csv 實際有 2 個"),
+            ("e_kept", ENGINE, {"engineMethodsTotal": 500}, "最多寫 100 個"),
             ("e_gone", None, {}, "卻沒有 engine.csv"),
-            ("e_sum", ENGINE, {"engineSamples": True}, "engineSamples 不是非負整數"),
+            ("e_bool", ENGINE, {"engineSamples": True}, "engineSamples 不是 0 以上的整數"),
+            ("e_text", ENGINE, {"engineSamples": "200"}, "engineSamples 不是 0 以上的整數"),
+            ("e_absent", ENGINE, {"engineRowsWritten": None}, "engineRowsWritten 不是 0 以上的整數"),
+            ("e_minus", ENGINE, {"engineMissingStacks": -5}, "engineMissingStacks 不是 0 以上的整數"),
+            ("e_stacks", ENGINE, {"engineTruncatedStacks": 201}, "對不上"),
+            ("e_less", ENGINE.replace("140,200", "139,200"), {}, "對不上"),
+            ("e_more", ENGINE.replace("140,200", "141,200"), {}, "對不上"),
+            ("e_quiet", ENGINE, {"engineStatus": "no_samples"}, "對不上"),
             ("e_new", ENGINE, {"engineStatus": "partial"}, "不認得"),
+            ("e_null", ENGINE, {"engineStatus": None}, "不認得"),
             ("e_error", None, {"engineStatus": "error", "engineError": "parse"}, "看不懂 capture.jfr")):
         code, text, _ = run_main(engine_dir(name, broken, **change))
         check(code == 0 and reason in text and "引擎熱點" not in text and "依來源" in text,
@@ -336,17 +454,21 @@ with tempfile.TemporaryDirectory() as tmp:
     with open(os.path.join(orphan, "engine.csv"), "w", encoding="utf-8") as f:
         f.write(ENGINE)
     check("沒有引擎欄位可以核對" in run_main(orphan)[1], "metadata 沒有引擎欄位：不採用旁邊的 engine.csv")
-    empty = engine_dir("e_none", ENGINE[:ENGINE.index("java")], engineStatus="no_samples", engineSamples=0,
-                       engineMethodsTotal=0, engineRowsWritten=0)
+    empty = engine_dir("e_none", ENGINE[:ENGINE.index("zombie")], engineStatus="no_samples", engineSamples=0,
+                       engineMethodsTotal=0, engineRowsWritten=0, engineTruncatedStacks=0)
     code, text, _ = run_main(empty)
     check(code == 0 and "沒有取到樣本，不代表引擎沒花時間" in text, "沒有樣本：不說成零成本")
 
-    cut = engine_dir("e_cut", ENGINE.replace("java.util.HashMap.getNode,40,50", "zombie.New.tick,60,60"),
-                     engineMethodsTotal=500)
-    code, text, _ = run_main(whole, cut)
+    cut = engine_dir("e_cut", "method,self_samples,total_samples\nzombie.New.tick,60,60\n"
+                              "se.krka.kahlua.vm.KahluaThread.luaMainloop,20,90\n"
+                     + "".join("zombie.Other%02d.tick,1,1\n" % n for n in range(98)),
+                     engineMethodsTotal=110, engineRowsWritten=100)
+    code, text, _ = run_main(whole, cut, "--top", "200")
     check(code == 0 and cells(text, "java.util.HashMap.getNode")[:3] == ["20.0%", "-", "未列入"]
           and cells(text, "zombie.New.tick")[:3] == ["-", "30.0%", "新增"], "只收錄部分方法的那份：缺席寫未列入，不當成零")
     check(cells(text, "se.krka.kahlua.vm.KahluaThread.luaMainloop")[:3] == ["10.0%", "10.0%", "0.0%"], "兩份並列比例")
+    check("引擎熱點對照（比自身占比，差距大的在前；--sort inclusive 改比含呼叫占比）" in text
+          and "引擎熱點對照（比含呼叫占比" in run_main(whole, cut, "--sort", "inclusive")[1], "標題寫明比哪一欄、怎麼換")
     check("只有 baseline 有可用的引擎摘要" in run_main(whole, single)[1], "只有一份有引擎摘要：說明，不並列")
 
     print("情境十一：jfr print --json 的解析")
@@ -424,6 +546,12 @@ with tempfile.TemporaryDirectory() as tmp:
     code, pair_out, pair_err = run_main("--jfr", raw, raw)
     check(code == 0 and "引擎熱點對照" in pair_out, "兩份 JFR 並列")
     check(run_main("--jfr", raw, "--thread-id", "999")[0] == 2, "指定的執行緒沒有樣本：中止")
+    text = run_main("--jfr", raw, "--thread-id", "3")[1]
+    check("你指定的執行緒正在跑" in text and "主執行緒" not in text and "遊戲主執行緒正在跑" in jfr_out,
+          "用 --thread-id 選的執行緒不說成遊戲主執行緒")
+    cp.run_jfr = lambda tool, path: iter([("jdk.ExecutionSample", {"startTime": at % "41", "sampledThread": 5}, [])])
+    code, text, err = run_main("--jfr", raw)
+    check(code == 2 and not text and "看不懂 raw/capture.jfr 的事件內容" in err, "事件的型別不對：中止並說明，不噴程式錯誤")
     cp.run_jfr = lambda tool, path: cp.jfr_events(io.BytesIO(twins.encode("utf-8")))
     check(run_main("--jfr", os.path.join(lone, "capture.jfr"))[0] == 2, "分不出主執行緒：中止")
     cp.run_jfr = lambda tool, path: cp.jfr_events(io.BytesIO(jfr_text().encode("utf-8")))
@@ -441,6 +569,21 @@ with tempfile.TemporaryDirectory() as tmp:
 
     leaky = capture_dir(tmp, "leaky", LUA.replace("42/media/lua/client/Tiny.lua", "/home/someone/Zomboid/x.txt"),
                         dict(FULL, error="open C:\\Users\\someone\\capture.jfr failed", complete=False))
+    # 檔案欄先看是不是絕對路徑：切得出 media/lua/ 就只留後面，切不出來整欄遮掉
+    for n, (mod, path) in enumerate((mod, path) for mod in ("vanilla", "MiniMap") for path in (
+            "/private.lua", "/My Private/dir/x.lua", "//private/share/x.lua", "\\\\private\\share\\x.lua", "D:/private.lua",
+            "D:private.lua", "file:///private/x.lua", "~/private/x.lua", " /private/x.lua")):
+        code, text, err = run_main(capture_dir(tmp, "abs%d" % n, HEADER + row(mod, path, 1, "f", 1, 5, 5, 5),
+                                               dict(FULL, rowsWritten=1)))
+        check(code == 0 and "rivate" not in text + err and text.count("（本機路徑略）") == 3, "%s 的 %s：整欄遮掉" % (mod, path))
+        path = capture_dir(tmp, "cut%d" % n, HEADER + row(mod, path.replace("x.lua", "media/lua/My UI.lua"), 1, "f", 1, 5, 5, 5),
+                           dict(FULL, rowsWritten=1))
+        if "media" in open(os.path.join(path, "summary.csv"), encoding="utf-8").read():
+            text = run_main(path)[1] + run_main(path, path)[1]
+            check("rivate" not in text and "  media/lua/My UI.lua" in text, "切得出 media/lua/ 的只留後面")
+    labels = capture_dir(tmp, "labels", HEADER + row("named", "<named>", 0, "Map:draw", 1, 5, 5, 5)
+                         + row("SomeMod", "42/media/lua/client/B.lua", 1, "C:x", 1, 5, 5, 5), dict(FULL, rowsWritten=2))
+    check("本機路徑略" not in run_main(labels)[1] + run_main(labels, labels)[1], "標籤與函式名裡的冒號不當成路徑")
     everything = [shown]
     for argv in ((single,), (leaky,), (leaky, single), (os.path.join(tmp, "nowhere"),),
                  (os.path.join(tmp, "short"),), ("--jfr", single), ("--jfr", raw, "--jfr-tool", os.path.join(tmp, "no", "jfr"))):
@@ -466,8 +609,8 @@ with tempfile.TemporaryDirectory() as tmp:
     check([key for key, (zh, en) in cp.TEXT.items() if sorted(holder.findall(zh)) != sorted(holder.findall(en))] == [],
           "兩種語言的佔位符相同")
     check([key for key, (zh, en) in cp.TEXT.items() if not en.isascii()] == [], "英文欄只有 ASCII")
-    check([key for key, (zh, en) in cp.TEXT.items() if zh != en and not re.search("[\u4e00-\u9fff、，；：（）]", zh)]
-          == [], "繁中欄沒有漏翻")
+    check([key for key, (zh, en) in cp.TEXT.items() if zh != en and re.search("[A-Za-z]", holder.sub("", zh))
+           and not re.search("[\u4e00-\u9fff]", zh)] == [], "繁中欄沒有漏翻")
 
     def damaged(name, csv_text=HEADER + ROW + ROW2, meta=META, raw_meta=None):
         path = capture_dir(tmp, "d_" + name, csv_text, meta)
@@ -481,33 +624,43 @@ with tempfile.TemporaryDirectory() as tmp:
     os.remove(os.path.join(no_meta, "metadata.json"))
     shutil.copy(os.path.join(raw, "capture.jfr"), no_meta)
     refused = [(os.path.join(tmp, name),) for name in (
-        "truncated", "nonnum", "nan", "inf", "neg", "frac", "inf_dur", "zero_dur")]
+        "truncated", "nonnum", "nan", "inf", "neg", "frac", "wide", "tiny", "long", "own", "inf_dur", "zero_dur")]
     refused += [(path,) for path in (
         no_csv, no_meta, damaged("schema", meta={"schemaVersion": 2}), damaged("noschema", meta={}),
         damaged("fields", meta={"schemaVersion": 1}), damaged("list", raw_meta=b"[]"), damaged("cut", raw_meta=b'{"a'),
         damaged("bytes", raw_meta=b'{"a": "\xff"}'), damaged("huge", meta=dict(META, durationSeconds=10 ** 400)),
         damaged("quote", HEADER + ROW + '"MiniMap'), damaged("header", HEADER.replace("line", "file") + ROW),
         damaged("column", HEADER.replace("thrown", "errors") + ROW), damaged("extra", HEADER + ROW.strip() + ",1\n"),
-        damaged("sum", HEADER + "A,f.lua,1,x,1,1e308,1,1,0\n" * 2), damaged("written", meta=dict(META, rowsWritten="2")),
+        damaged("written", meta=dict(META, rowsWritten="2")), damaged("side", meta=dict(META, side=[])),
+        damaged("scheme", meta=dict(META, schemaVersion=[1])), damaged("deep", raw_meta=b"[" * 200000),
         os.path.join(no_meta, "capture.jfr"))]
-    refused += [("--jfr", lone, "--jfr-tool", sys.executable, "--thread-id", "0"), ("--top", "0", single), (),
-                (single,) * 3, (single, "--thread-id", "3"), ("--jfr", single, "--sort", "calls"), (single, "--sort", "x"),
-                ("--jfr", single, "--thread-id", "1", "--thread-id", "2"), (single, "--nope"), (single, "--top"),
-                (single, "--t", "3"), (single, "--jfr=1")]
-    results = [run_main(*argv) for argv in refused]
-    check([refused[n] for n, (code, text, err) in enumerate(results) if code != 2 or text or not err] == [],
+    jfr_odd = damaged("jfr_odd", meta=dict(META, side=[]))
+    shutil.copy(os.path.join(raw, "capture.jfr"), jfr_odd)
+    refused.append(("--jfr", jfr_odd, "--jfr-tool", sys.executable))
+    SECRET = "C:/Users/someone/secret"
+    wrong = [("--jfr", lone, "--jfr-tool", sys.executable, "--thread-id", "0"), ("--top", "0", single), (),
+             (single,) * 3, (single, "--thread-id", "3"), ("--jfr", single, "--sort", "calls"), (single, "--sort", "x"),
+             ("--jfr", single, "--thread-id", "1", "--thread-id", "2"), (single, "--nope"), (single, "--top"),
+             (single, "--t", "3"), (single, "--jfr=1"), (single, "--top", "9" * 5000), (single, "--top", SECRET),
+             (single, "--top=" + SECRET), (single, "--sort", SECRET), (single, "--lang", SECRET), (single, "--thread-id", SECRET),
+             (single, "--jfr=secret folder"), (single, "--nope=" + SECRET), (single, "-x" + SECRET)]
+    results = [run_main(*argv) for argv in refused + wrong]
+    check([(refused + wrong)[n] for n, (code, text, err) in enumerate(results) if code != 2 or text or not err] == [],
           "損毀的檔案與錯誤的參數：一律中止，不出報表")
     leftover = re.compile("usage|error|argument|required|expected|invalid|choose|show this")
     code, text, _ = run_main("--help")
-    check(code == 0 and not leftover.search("".join([text] + [err for _, _, err in results[len(refused) - 11:]])),
-          "繁中的說明與參數錯誤沒有混進 argparse 的英文")
-    odd = capture_dir(tmp, "odd", HEADER, dict(FULL, rowsWritten=0, threads=None, side="?", durationSeconds=30, unattributed=5,
-                                               pzVersion="42.22.0 aaaa", complete=False, dropped=2, unfinished=1, error="x"))
-    rebuilt = capture_dir(tmp, "rebuilt", LUA, dict(FULL, pzVersion="42.23.0 bda9fe80f6", unattributed=5, filter=None))
+    messages = "".join(err for _, _, err in results[len(refused):])
+    check(code == 0 and not leftover.search(text + messages), "繁中的說明與參數錯誤沒有混進 argparse 的英文")
+    check("someone" not in messages and "secret folder" not in messages and "不認得的參數：--nope\n" in messages,
+          "參數錯誤只點名選項，不重印打進去的內容")
+    odd = capture_dir(tmp, "odd", HEADER, dict(without(FULL, "threads"), rowsWritten=0, side="?", durationSeconds=30,
+                                               unattributed=5, pzVersion="42.22.0 aaaa", complete=False, dropped=2,
+                                               unfinished=1, error="x"))
+    rebuilt = capture_dir(tmp, "rebuilt", LUA, dict(without(FULL, "filter"), pzVersion="42.23.0 bda9fe80f6", unattributed=5))
     for argv in ((odd,), (odd, single), (single, rebuilt), (single, odd, "--sort", "calls"), (rebuilt,),
                  (whole, cut, "--sort", "inclusive"), (good, mixed)):
         check(run_main(*argv)[0] == 0, "照樣出報表：" + " ".join(map(os.path.basename, argv)))
-    check(not_english == [], "英文輸出沒有混進中文，結束碼與繁中相同" + "".join("；" + argv for argv in not_english))
+    check(not_english == [], "兩種語言的結束碼與每個數字都相同，英文沒有混進中文" + "".join("；" + argv for argv in not_english))
     chinese = capture_dir(tmp, "chinese", HEADER + ROW.replace("MiniMap,", "小地圖,", 1), dict(META, rowsWritten=1))
     check("小地圖" in run_once(chinese, "--lang", "en")[1], "MOD 名照原樣印")
 

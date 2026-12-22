@@ -25,25 +25,29 @@ English: run `python compare_profiles.py --help --lang en`, or read README.md.
 行號與函式名會隨改版漂移。具名區段依標籤分列；找不到來源或同名的區段不計差值。
 
 【metadata】schemaVersion 必須是 1，其他值一律拒絕，不猜欄位。缺 durationSeconds／complete 視為格式
-缺損而中止；durationSeconds 必須是有限正數（NaN／Infinity 會讓每秒成本變成 nan 或假的 0）。其餘欄位
-缺漏或兩邊不一致會列成警告，照樣比較，但結果要打折看。
+缺損而中止。其餘欄位「沒有」和「值不對」分開處理：沒有就標成無法確認，照樣出報表；有寫卻是錯的型別、
+負數、null、倒過來的起訖時間，或和別的欄位矛盾，整份拒絕。
+
+【Lua 合計要有資格才印】有缺漏、限定錄製，或無法確認完整的那一份，不印 Lua 合計、占比與總差，只印
+「已收錄列小計」：沒收齊的合計拿去比，看起來就像變快了。資格判斷只有 total_blocker 一處。
 
 【pzVersion 拆兩段比】42.22 起尾端多一段完整性摘要（integrity=pending，或 jar=…／classpath=N／agents=N
 以逗號相連）。版本號＋revision 不同才算「PZ 版本不同」；版本相同而摘要不同另列一條（兩邊載入的 Java agent
 或 classpath 上的 class 不一樣）。任一邊是 integrity=pending（遊戲剛啟動、報告還沒算完）就不比摘要。
 
-【CSV 嚴格解析】次數與 ms 缺值、非數字、NaN／Infinity、負數、次數非整數，一律當資料損毀中止；缺的值
-不補 0——補 0 就是把「缺失的成本」寫成「改善」。metadata 有 rowsWritten 時必須與實際列數相符；舊檔
-沒有這個欄位時照樣讀，但會說明沒有核對列數。
+【CSV 嚴格解析】數字只收核心會寫的樣子：次數是整數，ms 是小數點後六位。缺值、其他寫法，或同一列互相
+矛盾（自身大於總計、例外多於次數等）都當資料損毀中止；缺的值不補 0——補 0 就是把「缺失的成本」寫成
+「改善」。metadata 有 rowsWritten 時必須與實際列數相符；沒有這個欄位時照樣讀，但會說明無法確認列數。
 
-【引擎摘要】engine.csv 是新版核心在錄完時算好的 Java 方法取樣排行。它壞掉只影響引擎那一段，Lua 報表照出。
+【引擎摘要】engine.csv 是新版核心在錄完時算好的 Java 方法取樣排行，核對方式照核心的 MdcProfilerJfr：
+每個樣本恰好有一個自身方法，檔案最多收 100 個方法。它壞掉只影響引擎那一段，Lua 報表照出。
 
 【--jfr】用參數陣列直接執行 jfr（不經 shell），只要求 JFR_EVENTS 列的五種事件。capture.jfr 另外還含
 環境變數、系統程序與 JVM 啟動參數，本工具不要求也不輸出，但原檔不要公開分享。
 """
 import argparse
-import calendar
 import csv
+import datetime
 import json
 import math
 import os
@@ -64,9 +68,15 @@ SORT_KEYS = {"inclusive": "inclusive_ms", "exclusive": "exclusive_ms", "calls": 
 SORT_COLUMNS = {"inclusive": "col_total", "exclusive": "col_self", "calls": "col_calls"}  # TEXT 的鍵
 # CSV 必要欄位（缺一個就無法彙總）
 CSV_FIELDS = ("mod", "file", "calls", "inclusive_ms", "exclusive_ms", "max_ms", "thrown")
-# 只能是非負整數的欄位（次數不會有小數）
-INT_FIELDS = ("calls", "thrown")
+# 核心寫數字的方式：次數是整數，其他欄位是小數點後六位的毫秒；位數上限來自 Java 的 long
+INT_FIELDS = ("line", "calls", "thrown")
+COUNT = re.compile(r"[0-9]{1,19}")
+MILLIS = re.compile(r"[0-9]{1,13}\.[0-9]{6}")
+LONGEST_ROWS = 10  # 「單次最久」最多列幾個
 ENGINE_FIELDS = ["method", "self_samples", "total_samples"]
+ENGINE_COUNTS = ("engineSamples", "engineMethodsTotal", "engineRowsWritten", "engineMissingStacks",
+                 "engineTruncatedStacks")
+ENGINE_FILE_ROWS = 100  # 核心的 MdcProfilerJfr.FILE_ROWS：engine.csv 最多收錄的方法數
 ENGINE_ERRORS = ("unavailable", "read", "parse", "write")
 # 缺了仍能比，但結果要打折看
 CONTEXT_FIELDS = ("captureId", "side", "pzVersion", "jvmVersion", "startUtc", "filter", "dropped")
@@ -87,7 +97,9 @@ EDGE_NS = 10 ** 9  # 開始後、結束前 1 秒內算啟停附近
 # 客戶端（含單人）的遊戲邏輯跑在 GameWindow 建立的 MainThread，那裡的 main 是繪圖執行緒；專服跑在 main。
 MAIN_THREADS = {"client": "MainThread", "single": "MainThread", "server": "main"}
 
-LOCAL_PATH = re.compile(r"(?:(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\|(?<![\w.>])/(?=[^/\s]+/))(?:[^:\n]|:(?! ))*")
+LOCAL_PATH = re.compile(r"(?:(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\|(?<![\w.>])/(?=[^/\s][^/\n:]*/))(?:[^:\n]|:(?! ))*")
+# 檔案欄的絕對路徑：/ 開頭（含 //伺服器）、磁碟機，或 file: 之類的網址
+ABSOLUTE = re.compile(r"\s*(?:[/\\~]|[A-Za-z][\w+.-]*:)")
 
 LANGS = ("zh", "en")
 LANG = "zh"
@@ -120,6 +132,7 @@ TEXT = {
                     "%(tag)s: metadata.json does not contain an object (%(name)s)"),
     "meta_schema": ("%(tag)s：metadata schemaVersion=%(found)s，本工具只支援 %(want)d。",
                     "%(tag)s: metadata schemaVersion=%(found)s, but this tool only supports %(want)d."),
+    "invalid": ("（值不對）", "(invalid)"),
     "meta_schema_why": ("這是不相容的格式，拒絕讀取。請用產生該檔案的版本，或重新錄一次。",
                         "This format is not compatible, so it is not read. "
                         "Use the tool version that belongs to the capture, or record again."),
@@ -130,33 +143,38 @@ TEXT = {
                       "per-second value)"),
     "meta_complete": ("  - complete 缺漏或不是布林值（無法判斷錄製是否正常收尾）",
                       "  - complete is missing or not true/false (cannot tell whether the capture finished normally)"),
-    "meta_defects_why": ("必要欄位缺漏時不出報表，免得把殘缺資料當結論。",
-                         "No report is printed when required fields are missing, so that damaged data is not mistaken "
-                         "for a result."),
+    "meta_field": ("  - %(key)s 應該是%(want)s", "  - %(key)s should be %(want)s"),
+    "want_text": ("文字", "text"),
+    "want_whole": (" 0 以上的整數", "a whole number of 0 or more"),
+    "want_count": (" 1 以上的整數", "a whole number of 1 or more"),
+    "want_seconds": ("大於 0 的秒數", "a number of seconds above 0"),
+    "want_error": ("錯誤說明或 null", "an error message or null"),
+    "want_time": ("帶時區的時間", "a time with a time zone"),
+    "want_ms": ("小數點後六位的毫秒數", "milliseconds with six decimals"),
+    "meta_window": ("  - endUtc 沒有晚於 startUtc", "  - endUtc is not later than startUtc"),
+    "meta_unfinished": ("  - unfinished 比 dropped 大，但前者是後者的一部分",
+                        "  - unfinished is larger than dropped, although it is a part of it"),
+    "meta_conflict": ("  - complete 和 dropped、error 互相矛盾", "  - complete contradicts dropped and error"),
+    "meta_defects_why": ("這份資料壞了或被改過，不出報表，免得把錯的數字當結論。",
+                         "The data is damaged or was changed, so no report is printed: wrong numbers must not be "
+                         "mistaken for a result."),
     "cell_where": ("%(file)s 第 %(line)d 行的 %(field)s", "%(file)s line %(line)d, %(field)s"),
     "cell_empty": ("%(where)s 沒有值。", "%(where)s: no value."),
     "cell_empty_why": ("CSV 被截短或欄位錯位。缺的數值不會補 0：補 0 等於把缺失的成本寫成改善。",
                        "The CSV is cut off or its columns are shifted. Missing values are not filled with 0, because "
                        "that would make missing cost look like an improvement."),
-    "cell_text": ("%(where)s 不是數字：%(raw)s", "%(where)s: not a number: %(raw)s"),
-    "cell_text_why": ("這份 summary.csv 已經不可信，拒絕讀取。", "This summary.csv cannot be trusted, so it is not read."),
-    "cell_inf": ("%(where)s 是 %(raw)s（NaN／Infinity）。", "%(where)s: the value is %(raw)s (NaN / Infinity)."),
-    "cell_inf_why": ("非有限數無法換算每秒成本，拒絕讀取。",
-                     "It cannot be converted to a per-second cost, so the file is not read."),
-    "cell_negative": ("%(where)s 是負數：%(raw)s。", "%(where)s: negative value %(raw)s."),
-    "cell_negative_why": ("次數與 ms 不可能為負，這份 summary.csv 已被改過或寫壞了。",
-                          "Calls and ms cannot be negative; this summary.csv was changed or damaged."),
-    "cell_fraction": ("%(where)s 應該是整數次數，卻是 %(raw)s。", "%(where)s: expected a whole number, found %(raw)s."),
+    "cell_format": ("%(where)s 應該是%(want)s。", "%(where)s should be %(want)s."),
+    "row_order": ("%(file)s 第 %(line)d 行的數字互相矛盾（應為：次數 ≥ 1、例外 ≤ 次數、自身 ≤ 總計、最久 ≤ 總計）。",
+                  "%(file)s line %(line)d contradicts itself (expected: calls >= 1, thrown <= calls, "
+                  "self <= total, max <= total)."),
+    "csv_broken": ("這份 summary.csv 已被改過或寫壞了，拒絕讀取。",
+                   "This summary.csv was changed or damaged, so it is not read."),
     "csv_missing": ("找不到 summary.csv：%(file)s", "summary.csv not found: %(file)s"),
     "csv_header": ("summary.csv 欄名重複或無效：%(file)s", "summary.csv has duplicate or invalid column names: %(file)s"),
     "csv_fields": ("summary.csv 欄位不符（缺 %(fields)s）：%(file)s", "summary.csv lacks columns (%(fields)s): %(file)s"),
     "csv_extra": ("%(file)s 第 %(line)d 行多出 %(count)d 個欄位。", "%(file)s line %(line)d: extra fields: %(count)d."),
     "csv_extra_why": ("欄位錯位的列無法可靠歸屬，拒絕讀取。",
                       "A row with shifted columns cannot be assigned reliably, so the file is not read."),
-    "csv_sum": ("%(file)s 第 %(line)d 行的 %(field)s 合計超出範圍",
-                "%(file)s line %(line)d: the sum of %(field)s is out of range"),
-    "rows_type": ("%(tag)s：metadata rowsWritten 不是整數（%(found)r）",
-                  "%(tag)s: metadata rowsWritten is not a whole number (%(found)r)"),
     "rows_mismatch": ("%(tag)s：metadata 說寫出 %(written)d 列，%(file)s 實際只有 %(actual)d 列資料。",
                       "%(tag)s: metadata says %(written)d rows were written, but %(file)s has %(actual)d."),
     "rows_mismatch_why": ("檔案被截短或改過，拒絕讀取；少掉的列不會被當成 0 成本。",
@@ -210,8 +228,8 @@ TEXT = {
     "length": ("%(seconds).1f 秒", "%(seconds).1f s"),
     "length_set": ("（設定 %(seconds)g 秒）", " (set to %(seconds)g s)"),
     "rows_checked": ("%(count)d 列，和錄製時記下的列數相符", "%(count)d, matches the count in metadata.json"),
-    "rows_unchecked": ("%(count)d 列，舊檔沒有記下總列數，沒有核對 CSV 是否被截短",
-                       "%(count)d; this older capture has no row count, so a cut-off CSV would go unnoticed"),
+    "rows_unchecked": ("%(count)d 列；這份沒有記下總列數，無法確認 CSV 是否被截短",
+                       "%(count)d; no row count was recorded, so a cut-off CSV would go unnoticed"),
     "rows_full": ("；已收滿 %(limit)d 個來源的上限，之後才出現的來源沒有收錄",
                   "; the limit of %(limit)d sources was reached, later ones were not recorded"),
     "rows_limit": ("；最多可收 %(limit)d 個來源", "; the limit is %(limit)d sources"),
@@ -220,12 +238,21 @@ TEXT = {
     "gap_error": ("分析器回報錯誤：%(error)s", "the profiler reported an error: %(error)s"),
     "gap_dropped": ("%(count)d 次呼叫沒有收錄", "calls not recorded: %(count)d"),
     "gap_unfinished": ("（其中 %(count)d 次是停止時還沒跑完）", " (still running at stop: %(count)d)"),
-    "gap_unknown": ("這份沒有記錄缺漏數", "the number of missed calls was not recorded"),
+    "gap_unknown": ("無法確認，這份沒有記錄缺漏數", "unknown, the number of missed calls was not recorded"),
     "gap_unclean": ("沒有正常收尾", "the capture did not finish normally"),
 
     # 單份報表
     "lua_total": ("Lua 合計：%(text)s", "Lua total: %(text)s"),
     "lua_total_title": ("Lua 合計", "Lua total"),
+    "total_hidden": ("不顯示 Lua 合計與占比：%(why)s。", "Lua total and Share are not shown: %(why)s."),
+    "subtotal": ("已收錄列小計：%(rate)s ms/s（只加總有收錄到的列，不是 Lua 合計，不要拿去和別份比）",
+                 "Subtotal of recorded rows: %(rate)s ms/s (only the rows that were recorded; not the Lua total, "
+                 "so do not compare it with other captures)"),
+    "side_hidden": ("不顯示：%(why)s", "not shown: %(why)s"),
+    "side_subtotal": ("；已收錄列小計 %(rate)s ms/s，不是 Lua 合計",
+                      "; subtotal of recorded rows %(rate)s ms/s, not the Lua total"),
+    "side_why": ("%(tag)s %(why)s", "%(tag)s (%(why)s)"),
+    "no_diff": ("無法比較：%(why)s", "cannot be compared: %(why)s"),
     "total_nothreads": ("%(rate)s ms/s（這份沒有執行緒數，不換算成百分比）",
                         "%(rate)s ms/s (no thread count in this capture, so no percentage)"),
     "total_single": ("%(rate)s ms/s（單執行緒，相當於每秒 %(share)s 的時間）",
@@ -245,17 +272,25 @@ TEXT = {
                      "Self = Total minus other rows called in the meantime; read it to find where the time goes. "
                      "Total = the full time; do not add rows up. Max = the longest single call."),
     "share_note": ("占比＝自身占 Lua 合計（含原版）的比例。", "Share = Self as a part of the Lua total (vanilla included)."),
-    "share_hidden": ("占比不顯示：%(why)s。", "Share is hidden: %(why)s."),
-    "share_gap": ("這份有缺漏", "data incomplete"),
-    "share_filtered": ("這份是限定錄製，只收部分來源", "filtered capture, only some sources were recorded"),
-    "share_nofilter": ("這份沒有記錄篩選條件", "the filter setting was not recorded"),
-    "share_norows": ("這份沒有記下總列數，無法確認 CSV 是完整的",
-                     "no row count was recorded, so the CSV cannot be confirmed complete"),
+    "blocked_gap": ("這份有缺漏", "data incomplete"),
+    "blocked_unknown": ("這份沒有記錄缺漏數，無法確認有沒有收齊",
+                        "the number of missed calls was not recorded, so it may be incomplete"),
+    "blocked_filtered": ("這份是限定錄製，只收部分來源", "filtered capture, only some sources were recorded"),
+    "blocked_nofilter": ("這份沒有記錄篩選條件，無法確認有沒有收全部來源",
+                         "the filter setting was not recorded, so some sources may be left out"),
+    "blocked_norows": ("這份沒有記下總列數，無法確認 CSV 是完整的",
+                       "no row count was recorded, so the CSV cannot be confirmed complete"),
     "by_mod": ("依 MOD", "By MOD"),
     "by_file": ("依檔案", "By file"),
     "by_source": ("依來源", "By source"),
     "rank_title": ("%(by)s（%(sort)s 由大到小）", "%(by)s (highest %(sort)s first)"),
     "no_rows": ("這份沒有收錄到任何 Lua 來源。", "No Lua sources were recorded in this capture."),
+    "longest_title": ("單次最久（偶爾停一下時看這張表）", "Longest single calls (read this for occasional freezes)"),
+    "longest_note": ("  一直掉幀：看 Lua 合計與自身 ms/s。偶爾停一下：看這張表。60 秒裡只卡一次 180 ms，平均才 3 ms/s，"
+                     "但玩的時候很明顯，\n  所以合計很低不能排除這種停頓。最久含它叫出去的 Lua，不一定是這個函式本身慢。",
+                     "  Constantly low FPS: read the Lua total and Self ms/s. Occasional freezes: read this table. "
+                     "One 180 ms freeze in 60 seconds\n  averages only 3 ms/s but is easy to notice, so a low total "
+                     "does not rule it out. Max includes the Lua it calls, so this function itself may be fast."),
 
     # 兩份對照
     "metric_note": ("下表指標：%(sort)s（--sort 可換）。差＝candidate 減 baseline，正數是變多、負數是變少。",
@@ -316,7 +351,7 @@ TEXT = {
     "engine_parse": ("看不懂 capture.jfr 的內容", "capture.jfr could not be understood"),
     "engine_write": ("寫不出 engine.csv", "engine.csv could not be written"),
     "engine_unknown": ("原因不明", "unknown reason"),
-    "engine_int": ("%(where)s 的 %(key)s 不是非負整數", "%(where)s: %(key)s is not a whole number of 0 or more"),
+    "engine_int": ("%(where)s 的 %(key)s 不是 0 以上的整數", "%(where)s: %(key)s is not a whole number of 0 or more"),
     "engine_line": ("engine.csv 第 %(line)d 行", "engine.csv line %(line)d"),
     "engine_orphan": ("有 engine.csv，但 metadata.json 沒有引擎欄位可以核對",
                       "there is an engine.csv, but metadata.json has no engine fields to check it against"),
@@ -327,12 +362,15 @@ TEXT = {
     "engine_head": ("engine.csv 的表頭不對，應該是 %(want)s", "engine.csv has the wrong header, expected %(want)s"),
     "engine_row": ("%(where)s欄位錯位、缺方法名或方法重複",
                    "%(where)s: shifted columns, no method name, or a repeated method"),
-    "engine_order": ("%(where)s的計數不合理（應為 0 ≤ 自身 ≤ 含呼叫 ≤ 樣本數 %(samples)d）",
-                     "%(where)s: impossible counts (expected 0 <= self <= with calls <= %(samples)d samples)"),
-    "engine_rows": ("metadata.json 說寫出 %(written)d 個方法（全部 %(all)d 個），engine.csv 實際有 %(actual)d 個",
-                    "metadata.json says %(written)d of %(all)d methods were written, but engine.csv has %(actual)d"),
-    "engine_sum": ("樣本數和 engineStatus 或 engine.csv 對不上",
-                   "the sample count does not match engineStatus or engine.csv"),
+    "engine_order": ("%(where)s的計數不合理（應為自身 ≤ 含呼叫 ≤ 樣本數 %(samples)d，且含呼叫至少 1）",
+                     "%(where)s: impossible counts (expected self <= with calls <= %(samples)d samples, "
+                     "and with calls >= 1)"),
+    "engine_rows": ("metadata.json 說全部 %(all)d 個方法、寫出 %(written)d 個，engine.csv 實際有 %(actual)d 個，"
+                    "對不起來（最多寫 %(limit)d 個）",
+                    "metadata.json says %(all)d methods and %(written)d written, engine.csv has %(actual)d; "
+                    "these do not fit (at most %(limit)d are written)"),
+    "engine_sum": ("樣本數和 engineStatus、被截斷的樣本數或 engine.csv 的自身合計對不上",
+                   "the sample count does not match engineStatus, the cut-off samples or the self counts in engine.csv"),
     "engine_unreadable": ("engine.csv 讀不了", "engine.csv could not be read"),
     "engine_bad": ("%(tag)s：引擎摘要不能用，%(why)s。Lua 報表不受影響；錄製資料夾裡有 capture.jfr 時可改用 --jfr 看。",
                    "%(tag)s: the engine summary cannot be used, %(why)s. The Lua report is not affected. "
@@ -344,9 +382,12 @@ TEXT = {
     "engine_note_1": ("  Java 引擎取樣：每隔一小段時間看一次遊戲主執行緒正在跑哪個方法。看比例，不是精確計時，也不分 MOD。",
                       "  Java engine sampling: which method the game's main thread was running at regular moments. "
                       "Read the shares, not exact timings; not split by MOD."),
-    "engine_note_2": ("  等待與原生程式碼（顯示卡驅動、檔案讀寫）大多取不到，所以這不是整段時間的占比。",
+    "engine_note_thread": ("  Java 引擎取樣：每隔一小段時間看一次你指定的執行緒正在跑哪個方法。看比例，不是精確計時，也不分 MOD。",
+                           "  Java engine sampling: which method the thread you chose was running at regular moments. "
+                           "Read the shares, not exact timings; not split by MOD."),
+    "engine_note_2": ("  等待與原生程式碼（顯示卡驅動、檔案讀寫）大多取不到，所以這不是整段時間的占比，也不能排除偶爾的停頓。",
                       "  Waiting and native code (graphics driver, file access) are mostly missed, so these are not "
-                      "shares of the whole recording."),
+                      "shares of the whole recording and do not rule out occasional freezes."),
     "engine_note_3": ("  自身占比＝當下正在跑這個方法；含呼叫占比＝它在呼叫堆疊裡，含它叫出去的方法，各列不能相加。",
                       "  Self share = this method itself was running. Share with calls = it was on the call stack, "
                       "including the methods it calls; do not add rows up."),
@@ -354,7 +395,9 @@ TEXT = {
                        "  Samples without a stack (not counted): %(missing)d. Samples with a cut-off stack: %(cut)d."),
     "engine_kept": ("  這份摘要只收錄 %(rows)d 個方法（實際 %(all)d 個）；沒列出的不代表零。",
                     "  This summary keeps %(rows)d of %(all)d methods; a method that is not listed is not zero."),
-    "engine_diff": ("引擎熱點對照", "Engine hot spots compared"),
+    "engine_diff": ("引擎熱點對照（比%(sort)s，差距大的在前；--sort %(other)s 改比%(other_name)s）",
+                    "Engine hot spots compared (by %(sort)s, largest difference first; "
+                    "--sort %(other)s compares %(other_name)s)"),
     "engine_counts": ("  樣本數：baseline %(a)d、candidate %(b)d。樣本少時占比會上下跳，差幾個百分點不代表真的變快或變慢。",
                       "  Samples: baseline %(a)d, candidate %(b)d. With few samples the shares jump around; "
                       "a few points do not prove a real change."),
@@ -381,6 +424,7 @@ TEXT = {
                         "The file may be incomplete (for example, the game was closed while saving), or this jfr is too "
                         "old. Use the game's own jre64/bin/jfr."),
     "jfr_time": ("看不懂 capture.jfr 裡的時間", "a time in capture.jfr could not be understood"),
+    "jfr_odd": ("看不懂 %(file)s 的事件內容。", "The events in %(file)s could not be understood."),
     "jfr_missing": ("%(name)s 裡沒有 capture.jfr。", "%(name)s has no capture.jfr."),
     "jfr_reading": ("正在讀取 %(name)s（300 秒的錄製大約要 10–30 秒）…",
                     "Reading %(name)s (a 300-second capture takes about 10-30 seconds)..."),
@@ -455,17 +499,19 @@ TEXT = {
     "help_thread": ("--jfr 要看的執行緒 id；兩份不同時依序給兩次",
                     "thread id to read with --jfr; give it twice, in order, if the two captures differ"),
     "help_top": ("每張表列前 N 個（預設 25）", "rows per table (default 25)"),
-    "help_sort": ("exclusive＝自身、inclusive＝總計（含呼叫）、calls＝次數；預設：比較兩份時 inclusive，其他 exclusive",
-                  "exclusive = Self, inclusive = Total (with calls), calls = call count; "
-                  "default: inclusive when comparing two, otherwise exclusive"),
-    "bad_positive": ("要大於 0 的整數，不是 %(value)s", "expected a whole number above 0, not %(value)s"),
+    "help_sort": ("exclusive＝自身、inclusive＝總計（含呼叫）、calls＝次數；預設：比兩份的 Lua 表用 inclusive，"
+                  "其他（含引擎表）用 exclusive",
+                  "exclusive = Self, inclusive = Total (with calls), calls = call count; default: inclusive for the "
+                  "Lua tables when comparing two, exclusive for everything else (engine tables included)"),
+    "bad_positive": ("要大於 0 的整數", "expected a whole number above 0"),
+    "bad_unknown": ("不認得的參數：%(names)s", "unrecognized arguments: %(names)s"),
     "bad_captures": ("最多給兩份錄製", "give at most two captures"),
     "bad_jfr_only": ("--jfr-tool 與 --thread-id 要和 --jfr 一起用", "--jfr-tool and --thread-id only work with --jfr"),
     "bad_jfr_sort": ("--jfr 沒有呼叫次數，--sort 只能用 exclusive 或 inclusive",
                      "--jfr has no call counts; use --sort exclusive or inclusive"),
     "bad_threads": ("--thread-id 給得比錄製多", "more --thread-id values than captures"),
     "bad_jfr_file": ("%(file)s 是 JFR 原始檔，請加 --jfr。", "%(file)s is a raw JFR file; add --jfr."),
-    # argparse 自己的句子：英文欄是它的原文，查得到就換成繁中（見 set_language）
+    # argparse 自己的句子（見 ARGPARSE）。%.0r 是收下使用者打的內容但不印出來：裡面可能是本機路徑
     "argparse_usage": ("用法：", "usage: "),
     "argparse_positional": ("位置參數", "positional arguments"),
     "argparse_options": ("選項", "options"),
@@ -474,12 +520,23 @@ TEXT = {
     "argparse_error": ("%(prog)s：參數錯誤：%(message)s\n", "%(prog)s: error: %(message)s\n"),
     "argparse_argument": ("參數 %(argument_name)s：%(message)s", "argument %(argument_name)s: %(message)s"),
     "argparse_required": ("少了必要的參數：%s", "the following arguments are required: %s"),
-    "argparse_unknown": ("不認得的參數：%s", "unrecognized arguments: %s"),
     "argparse_one": ("後面要接一個值", "expected one argument"),
-    "argparse_choice": ("%(value)r 不是可用的選項（可用：%(choices)s）",
-                        "invalid choice: %(value)r (choose from %(choices)s)"),
-    "argparse_ambiguous": ("%(option)s 不夠明確，可能是 %(matches)s", "ambiguous option: %(option)s could match %(matches)s"),
-    "argparse_explicit": ("後面不接值，卻給了 %r", "ignored explicit argument %r"),
+    "argparse_choice": ("只能用這幾個：%(choices)s", "invalid choice (choose from %(choices)s)"),
+    "argparse_explicit": ("後面不接值%.0r", "does not take a value%.0r"),
+}
+# argparse 的原文 → TEXT 的鍵
+ARGPARSE = {
+    "usage: ": "argparse_usage",
+    "positional arguments": "argparse_positional",
+    "options": "argparse_options",
+    "optional arguments": "argparse_options_old",
+    "show this help message and exit": "argparse_help",
+    "%(prog)s: error: %(message)s\n": "argparse_error",
+    "argument %(argument_name)s: %(message)s": "argparse_argument",
+    "the following arguments are required: %s": "argparse_required",
+    "expected one argument": "argparse_one",
+    "invalid choice: %(value)r (choose from %(choices)s)": "argparse_choice",
+    "ignored explicit argument %r": "argparse_explicit",
 }
 
 
@@ -504,11 +561,16 @@ def set_language(lang):
     """argparse 的句子寫死在標準庫、不能傳入，只能換掉它查翻譯用的 _；沒列到的句子照印英文。"""
     global LANG
     LANG = lang
-    argparse._ = lambda text: next((pair[LANGS.index(lang)] for pair in TEXT.values() if pair[1] == text), text)
+    argparse._ = lambda text: TEXT[ARGPARSE[text]][LANGS.index(lang)] if text in ARGPARSE else text
 
 
 class Unreadable(ValueError):
     """訊息已經是給使用者看的文字，可以直接印。"""
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        super().error(clean(message))
 
 
 def clean(text):
@@ -553,69 +615,106 @@ def resolve(path):
     return path, os.path.join(os.path.dirname(os.path.abspath(path)), META_NAME)
 
 
+def is_text(value):
+    return isinstance(value, str)
+
+
+def is_whole(value):
+    return type(value) is int and 0 <= value < 2 ** 63  # Java 的 long；bool 也是 int，要排除
+
+
+def is_count(value):
+    return is_whole(value) and value > 0
+
+
+def is_seconds(value):
+    # json 會把 NaN／Infinity 解析成 float，整數也可能大到不能換成 float；NaN 和誰比都是 False
+    return type(value) in (int, float) and 0 < value <= sys.float_info.max
+
+
+def is_error(value):
+    return value is None or isinstance(value, str) and value != ""
+
+
+def is_time(value):
+    try:
+        instant(value)
+    except ValueError:
+        return False
+    return True
+
+
+# 可以沒有，有寫就要合格的欄位。引擎的計數不在這裡：那些壞掉只影響引擎那一段（load_engine）
+META_FIELDS = (
+    (is_text, "want_text", ("captureId", "side", "pzVersion", "jvmVersion", "patchVersion", "filter")),
+    (is_whole, "want_whole", ("dropped", "unfinished", "unattributed", "rowsWritten", "threads")),
+    (is_count, "want_count", ("sourceLimit", "engineThreadId")),
+    (is_seconds, "want_seconds", ("requestedSeconds",)),
+    (is_error, "want_error", ("error",)),
+    (is_time, "want_time", ("startUtc", "endUtc")),
+)
+
+
+def meta_defects(data):
+    """metadata 哪裡不合格。欄位各自合格之後，才核對彼此的關係。"""
+    found = []
+    if not is_seconds(data.get("durationSeconds")):
+        found.append(t("meta_duration"))
+    if not isinstance(data.get("complete"), bool):
+        found.append(t("meta_complete"))
+    for valid, want, keys in META_FIELDS:
+        found += [t("meta_field", key=key, want=t(want)) for key in keys if key in data and not valid(data[key])]
+    if found:
+        return found
+    if "startUtc" in data and "endUtc" in data and instant(data["startUtc"]) >= instant(data["endUtc"]):
+        found.append(t("meta_window"))
+    if "dropped" in data and data["dropped"] < data.get("unfinished", 0):
+        found.append(t("meta_unfinished"))
+    # 核心：complete = dropped == 0 && error == null，而 dropped 已含 unfinished
+    lost = bool(data.get("dropped") or data.get("unfinished") or data.get("error"))
+    if data["complete"] == lost and (lost or "dropped" in data and "error" in data):
+        found.append(t("meta_conflict"))
+    return found
+
+
 def load_meta(tag, path):
-    """讀 metadata 並驗 schema；不合格一律中止，不降級成「照樣比」。"""
+    """讀 metadata 並驗 schema 與欄位；不合格一律中止，不降級成「照樣比」。"""
     if not os.path.isfile(path):
         die(t("meta_missing", tag=tag, name=shown(path)), t("meta_missing_why"))
     with open(path, encoding="utf-8") as f:
         try:
             data = json.load(f)
-        except ValueError:
+        except (ValueError, RecursionError):
             die(t("meta_json", tag=tag))
     if not isinstance(data, dict):
         die(t("meta_object", tag=tag, name=shown(path)))
 
     schema = data.get("schemaVersion")
     if type(schema) is not int or schema != SCHEMA_VERSION:
-        die(t("meta_schema", tag=tag, found=t("missing") if schema is None else schema, want=SCHEMA_VERSION),
-            t("meta_schema_why"))
+        found = schema if type(schema) is int else t("invalid" if "schemaVersion" in data else "missing")
+        die(t("meta_schema", tag=tag, found=found, want=SCHEMA_VERSION), t("meta_schema_why"))
 
-    defects = []
-    duration = data.get("durationSeconds")
-    # json 預設會把 NaN／Infinity 解析成 float，所以「是數字」不等於「能拿來除」
-    if not isinstance(duration, (int, float)) or isinstance(duration, bool) \
-            or not math.isfinite(duration) or duration <= 0:
-        defects.append(t("meta_duration"))
-    if not isinstance(data.get("complete"), bool):
-        defects.append(t("meta_complete"))
+    defects = meta_defects(data)
     if defects:
         die(t("meta_defects", tag=tag), *defects, t("meta_defects_why"))
     return data
 
 
-def soft_num(value):
-    """metadata 的脈絡欄位：壞值當 0，只影響警告文字，不影響比較結果。"""
-    try:
-        parsed = float(value)
-    except (TypeError, ValueError):
-        return 0.0
-    return parsed if math.isfinite(parsed) else 0.0
-
-
-def cell(csv_path, lineno, field, raw, integral):
-    """CSV 承重數值的嚴格解析：任何不可信的值都中止，絕不補 0。"""
-    def bad(key, *why):
-        die(t(key, where=t("cell_where", file=shown_file(csv_path), line=lineno, field=field), raw=raw), *map(t, why))
-
-    if raw is None or str(raw).strip() == "":
-        bad("cell_empty", "cell_empty_why")
-    try:
-        value = float(raw)
-    except ValueError:
-        bad("cell_text", "cell_text_why")
-    if not math.isfinite(value):
-        bad("cell_inf", "cell_inf_why")
-    if value < 0:
-        bad("cell_negative", "cell_negative_why")
-    if integral and value != int(value):
-        bad("cell_fraction")
-    return value
+def cell(csv_path, lineno, field, raw):
+    """CSV 承重數值的嚴格解析：不是核心會寫的樣子就中止，絕不補 0。"""
+    whole = field in INT_FIELDS
+    if raw and (COUNT if whole else MILLIS).fullmatch(raw):
+        return float(raw)
+    where = t("cell_where", file=shown_file(csv_path), line=lineno, field=field)
+    if raw is None or raw.strip() == "":
+        die(t("cell_empty", where=where), t("cell_empty_why"))
+    die(t("cell_format", where=where, want=t("want_whole" if whole else "want_ms")), t("csv_broken"))
 
 
 def file_key(mod, file):
     """原版檔在 CSV 裡是含遊戲安裝位置的完整路徑（核心只把 MOD 的檔切成相對路徑）：
     切到 media/lua/ 起再當主鍵，兩次錄製的遊戲裝在不同位置時原版的列才對得上。"""
-    cut = file.find("/media/lua/") if mod == "vanilla" else -1
+    cut = file.rfind("/media/lua/") if mod == "vanilla" or ABSOLUTE.match(file) else -1
     return file[cut + 1:] if cut >= 0 else file
 
 
@@ -653,12 +752,14 @@ def load_rows(csv_path, *, details=False):
                 if details:
                     slot["entries"] = []
                 agg[key] = slot
-            values = {k: cell(csv_path, lineno, k, row.get(k), k in INT_FIELDS)
-                      for k in (*SUM_FIELDS, "max_ms")}
+            values = {k: cell(csv_path, lineno, k, row[k]) for k in (*SUM_FIELDS, "max_ms")}
+            if "line" in fields:
+                cell(csv_path, lineno, "line", row["line"])
+            if values["calls"] < 1 or values["thrown"] > values["calls"] \
+                    or max(values["exclusive_ms"], values["max_ms"]) > values["inclusive_ms"]:
+                die(t("row_order", file=file, line=lineno), t("csv_broken"))
             for field in SUM_FIELDS:
                 slot[field] += values[field]
-                if not math.isfinite(slot[field]):
-                    die(t("csv_sum", file=file, line=lineno, field=field))
             slot["max_ms"] = max(slot["max_ms"], values["max_ms"])
             slot["lines"] += 1
             if details:
@@ -673,13 +774,8 @@ def identifiable(key, slot):
 
 def check_row_count(tag, csv_path, meta, actual):
     """metadata 有 rowsWritten 就必須對得上：截短的 CSV 不能靜靜少幾列。"""
-    written = meta.get("rowsWritten")
-    if written is None:
-        return
-    if isinstance(written, bool) or not isinstance(written, int):
-        die(t("rows_type", tag=tag, found=written))
-    if written != actual:
-        die(t("rows_mismatch", tag=tag, written=written, file=shown_file(csv_path), actual=actual),
+    if meta.get("rowsWritten", actual) != actual:
+        die(t("rows_mismatch", tag=tag, written=meta["rowsWritten"], file=shown_file(csv_path), actual=actual),
             t("rows_mismatch_why"))
 
 
@@ -746,9 +842,9 @@ def group_kind(row):
 
 
 def show_file(mod, file):
-    """遊戲安裝位置不印：原版檔與任何絕對路徑只留 media/lua/ 以後。"""
-    cut = file.find("media/lua/")
-    return file[cut:] if cut >= 0 and (mod == "vanilla" or re.match(r"[A-Za-z]:|/", file)) else file
+    """遊戲安裝位置不印：絕對路徑只留 media/lua/ 以後，切不出來就整欄遮掉。"""
+    file = file_key(mod, file)
+    return t("path_hidden") if ABSOLUTE.match(file) else file
 
 
 def by_mod(row):
@@ -789,28 +885,29 @@ def mod_name(kind, mod):
 def gap_text(meta):
     """這份少收了什麼；空字串＝沒有缺漏。"""
     parts = []
-    dropped, unfinished = soft_num(meta.get("dropped")), soft_num(meta.get("unfinished"))
     if meta.get("error"):
-        parts.append(t("gap_error", error=meta["error"]))
-    if dropped > 0:
-        parts.append(t("gap_dropped", count=dropped)
-                     + (t("gap_unfinished", count=unfinished) if unfinished > 0 else ""))
-    elif "dropped" not in meta:
-        parts.append(t("gap_unknown"))
-    if meta["complete"] is not True and not parts:
+        parts.append(t("gap_error", error=clean(meta["error"])))
+    if meta.get("dropped"):
+        parts.append(t("gap_dropped", count=meta["dropped"])
+                     + (t("gap_unfinished", count=meta["unfinished"]) if meta.get("unfinished") else ""))
+    if not meta["complete"] and not parts:
         parts.append(t("gap_unclean"))
+    if "dropped" not in meta:
+        parts.append(t("gap_unknown"))
     return t("semicolon").join(parts)
 
 
-def share_blocker(meta):
-    """占比的分母是全部來源的自身合計；湊不齊全部就不顯示，回傳原因。"""
-    if gap_text(meta) or meta["complete"] is not True:
-        return t("share_gap")
-    if meta.get("filter") != "":
-        return t("share_filtered") if meta.get("filter") else t("share_nofilter")
-    if meta.get("rowsWritten") is None:
-        return t("share_norows")
-    return ""
+def total_blocker(meta):
+    """收齊了全部 Lua 才能談合計：Lua 合計、占比、單執行緒百分比與兩份的總差都看這裡。不合格就回傳原因。"""
+    if not meta["complete"]:
+        return t("blocked_gap")
+    if "dropped" not in meta:
+        return t("blocked_unknown")
+    if "filter" not in meta:
+        return t("blocked_nofilter")
+    if meta["filter"]:
+        return t("blocked_filtered")
+    return "" if "rowsWritten" in meta else t("blocked_norows")
 
 
 def print_conditions(tag, name, meta, count=None):
@@ -825,31 +922,31 @@ def print_conditions(tag, name, meta, count=None):
     lines.append(("cond_version", version + (t("version_extra", items=t("comma").join(extra)) if extra else "")))
     side = meta.get("side")
     lines.append(("cond_side", t("side_" + side) if side in SIDES else side or t("not_recorded")))
-    requested = soft_num(meta.get("requestedSeconds"))
     lines.append(("cond_length", t("length", seconds=meta["durationSeconds"])
-                  + (t("length_set", seconds=requested) if requested > 0 else "")))
+                  + (t("length_set", seconds=meta["requestedSeconds"]) if "requestedSeconds" in meta else "")))
     if count is not None:
         limit = meta.get("sourceLimit")
-        text = t("rows_checked" if meta.get("rowsWritten") is not None else "rows_unchecked", count=count)
-        if type(limit) is int and limit > 0:
+        text = t("rows_checked" if "rowsWritten" in meta else "rows_unchecked", count=count)
+        if limit:
             text += t("rows_full" if count >= limit else "rows_limit", limit=limit)
         lines.append(("cond_rows", text))
     lines.append(("cond_gap", gap_text(meta) or t("none")))
     chosen = meta.get("filter")
-    lines.append(("cond_filter", t("none") if chosen == "" else t("filter_on", text=chosen) if chosen
-                  else t("not_recorded")))
+    lines.append(("cond_filter", t("not_recorded") if chosen is None else t("filter_on", text=clean(chosen)) if chosen
+                  else t("none")))
     wide = max(width(t(label)) for label, _ in lines)
     for label, text in lines:
         out("  %s%s  %s" % (t(label), " " * (wide - width(t(label))), text))
 
 
-def lua_total(cap):
+def recorded_total(cap):
+    """有收錄到的列加總；total_blocker 沒有意見時才等於 Lua 合計。"""
     return math.fsum(slot["exclusive_ms"] for slot in cap.rows.values()) / cap.seconds
 
 
 def total_text(cap):
-    total, threads = lua_total(cap), cap.meta.get("threads")
-    if type(threads) is not int or threads < 1:
+    total, threads = recorded_total(cap), cap.meta.get("threads")
+    if not threads:
         return t("total_nothreads", rate=fmt(total))
     if threads == 1:
         return t("total_single", rate=fmt(total), share=pct(total, 1000))
@@ -877,25 +974,45 @@ def print_ranking(unit, groups, seconds, sort, share_of, top):
     print_more(unit, len(order), top)
 
 
+def print_longest(groups, seconds, top):
+    """單次停頓平均下來很小，前面依 ms/s 排的表看不出來。"""
+    order = sorted(groups.items(), key=lambda item: (-item[1]["max_ms"], item[0]))
+    out()
+    out(t("longest_title"))
+    print_table([t(head) for head in ("col_max", "col_total", "col_calls", "col_mod", "col_source")],
+                [[fmt(slot["max_ms"]), fmt(slot["inclusive_ms"] / seconds), fmt(slot["calls"] / seconds),
+                  mod_name(kind, mod), source] for (kind, mod, source), slot in order[:min(top, LONGEST_ROWS)]], texts=2)
+    for line in t("longest_note").split("\n"):
+        out(line)
+
+
 def report_one(cap, args):
     sort = args.sort or "exclusive"
+    blocker = total_blocker(cap.meta)
     print_conditions(cap.tag, cap.name, cap.meta, cap.count)
     out()
-    out(t("lua_total", text=total_text(cap)))
+    if not blocker:
+        out(t("lua_total", text=total_text(cap)))
+    else:
+        out(t("total_hidden", why=blocker))
+        if cap.count:
+            out(t("subtotal", rate=fmt(recorded_total(cap))))
     out(t("total_note"))
     thrown = sum(slot["thrown"] for slot in cap.rows.values())
     if thrown:
         out(t("note_thrown", count=thrown))
-    if soft_num(cap.meta.get("unattributed")) > 0:
+    if cap.meta.get("unattributed"):
         out(t("note_unattributed", count=cap.meta["unattributed"]))
     out()
     if cap.count:
-        blocker = share_blocker(cap.meta)
         share_of = 0 if blocker else math.fsum(slot["exclusive_ms"] for slot in cap.rows.values())
         out(t("columns_note"))
-        out(t("share_hidden", why=blocker) if blocker else t("share_note"))
+        if share_of:
+            out(t("share_note"))
         for unit, key in (("mod", by_mod), ("file", by_file), ("source", by_source)):
-            print_ranking(unit, rollup(cap.entries, key), cap.seconds, sort, share_of, args.top)
+            groups = rollup(cap.entries, key)
+            print_ranking(unit, groups, cap.seconds, sort, share_of, args.top)
+        print_longest(groups, cap.seconds, args.top)
     else:
         out(t("no_rows"))
     engine = read_engine(cap)
@@ -926,23 +1043,19 @@ def collect_warnings(meta_a, meta_b):
                 found.append(t("warn_field", tag=tag, key=key, label=t("field_" + key)))
         if meta.get("complete") is not True:
             found.append(t("warn_incomplete", tag=tag))
-        if soft_num(meta.get("dropped")) > 0:
+        if meta.get("dropped"):
             found.append(t("warn_dropped", tag=tag, count=meta["dropped"]))
-        if soft_num(meta.get("unfinished")) > 0:
+        if meta.get("unfinished"):
             found.append(t("warn_unfinished", tag=tag, count=meta["unfinished"]))
         if meta.get("error"):
-            found.append(t("warn_error", tag=tag, error=meta["error"]))
-        requested = meta.get("requestedSeconds")
-        actual = soft_num(meta.get("durationSeconds"))
-        if isinstance(requested, (int, float)) and not isinstance(requested, bool) \
-                and math.isfinite(requested) and requested > 0 and actual < requested * 0.95:
+            found.append(t("warn_error", tag=tag, error=clean(meta["error"])))
+        requested, actual = meta.get("requestedSeconds", 0), meta["durationSeconds"]
+        if actual < requested * 0.95:
             found.append(t("warn_early", tag=tag, want=requested, got=actual))
 
     for key in COMPARABLE_FIELDS:
-        # 用「鍵存在」而非「值非 None」判斷：filter=null（未篩選）與 filter="MiniMap"
-        # 是實打實的不同錄製條件，不能因為其中一邊是 null 就當作沒差
         if key in meta_a and key in meta_b and meta_a[key] != meta_b[key]:
-            found.append(t("warn_differs", label=t("field_" + key), a=meta_a[key], b=meta_b[key]))
+            found.append(t("warn_differs", label=t("field_" + key), a=clean(meta_a[key]), b=clean(meta_b[key])))
 
     if "pzVersion" in meta_a and "pzVersion" in meta_b:
         (ver_a, tail_a), (ver_b, tail_b) = (split_pz_version(m["pzVersion"]) for m in (meta_a, meta_b))
@@ -962,7 +1075,7 @@ def collect_notes(meta_a, meta_b):
     只計次、不計時，Lua 的列沒有少算，所以不進警告、不讓整份比較變成「僅供診斷」。"""
     return [t("pair_unattributed", tag=tag, count=meta["unattributed"])
             for tag, meta in (("baseline", meta_a), ("candidate", meta_b))
-            if soft_num(meta.get("unattributed")) > 0]
+            if meta.get("unattributed")]
 
 
 def print_banner(meta_a, meta_b):
@@ -1014,9 +1127,31 @@ def print_diff(unit, a, b, field, comparable, top, heads, label):
 
 
 def file_label(key):
+    mod, file = key
     if key == ("?", "?"):
         return t("kind_other"), "-"
-    return mod_name(key[0] if key[0] in ("vanilla", "named") else "mod", key[0]), show_file(*key)
+    if mod == "named":
+        return t("kind_named"), file
+    return mod_name("vanilla" if mod == "vanilla" else "mod", mod), show_file(mod, file)
+
+
+def print_pair_totals(a, b):
+    """只要一份沒收齊，兩邊的合計就不能相減：少收的那份看起來會像變快。"""
+    out(t("lua_total_title"))
+    blocked = []
+    for cap in (a, b):
+        why = total_blocker(cap.meta)
+        if why:
+            blocked.append(t("side_why", tag=cap.tag, why=why))
+            text = t("side_hidden", why=why) \
+                + (t("side_subtotal", rate=fmt(recorded_total(cap))) if cap.count else "")
+        else:
+            text = total_text(cap)
+        out("  %-9s  %s" % (cap.tag, text))
+    diff = t("no_diff", why=t("semicolon").join(blocked)) if blocked \
+        else fmt(recorded_total(b) - recorded_total(a), signed=True) + " ms/s"
+    out("  %s%s  %s" % (t("col_diff"), " " * (9 - width(t("col_diff"))), diff))
+    out(t("total_note"))
 
 
 def report_two(a, b, args):
@@ -1026,11 +1161,7 @@ def report_two(a, b, args):
     for cap in (a, b):
         print_conditions(cap.tag, cap.name, cap.meta, cap.count)
         out()
-    out(t("lua_total_title"))
-    for cap in (a, b):
-        out("  %-9s  %s" % (cap.tag, total_text(cap)))
-    out("  %s%s  %s ms/s" % (t("col_diff"), " " * (9 - width(t("col_diff"))), fmt(lua_total(b) - lua_total(a), signed=True)))
-    out(t("total_note"))
+    print_pair_totals(a, b)
     out()
     out(t("metric_note", sort=t(SORT_COLUMNS[sort])))
     out(t("absent_note"))
@@ -1065,30 +1196,23 @@ def report_two(a, b, args):
 
 # ===== 引擎摘要（engine.csv）=====
 
-def engine_count(source, key, where):
-    value = source.get(key)
-    if isinstance(value, str) and value.isascii() and value.isdigit():
-        value = int(value)
-    if type(value) is not int or value < 0:
-        raise Unreadable(t("engine_int", where=where, key=key))
-    return value
-
-
 def load_engine(folder, meta):
     """回傳 None（舊檔沒有引擎摘要）或 samples／methods／rows；有任何一處對不上就丟 Unreadable。"""
     path = os.path.join(folder, ENGINE_NAME)
-    status = meta.get("engineStatus")
-    if status is None:
+    if "engineStatus" not in meta:
         if os.path.isfile(path):
             raise Unreadable(t("engine_orphan"))
         return None
+    status = meta["engineStatus"]
     if status == "error":
         code = meta.get("engineError")
         raise Unreadable(t("engine_failed", why=t("engine_" + (code if code in ENGINE_ERRORS else "unknown"))))
     if status not in ("ok", "no_samples"):
         raise Unreadable(t("engine_status"))
-    samples, methods, written = (engine_count(meta, key, META_NAME)
-                                 for key in ("engineSamples", "engineMethodsTotal", "engineRowsWritten"))
+    for key in ENGINE_COUNTS:
+        if not is_whole(meta.get(key)):
+            raise Unreadable(t("engine_int", where=META_NAME, key=key))
+    samples, methods, written, missing, cut = (meta[key] for key in ENGINE_COUNTS)
     if not os.path.isfile(path):
         raise Unreadable(t("engine_gone"))
     rows = {}
@@ -1098,19 +1222,22 @@ def load_engine(folder, meta):
             raise Unreadable(t("engine_head", want=",".join(ENGINE_FIELDS)))
         for row in reader:
             where = t("engine_line", line=reader.line_num)
-            if row.get("__extra__") or not row["method"] or row["method"] in rows:
+            if row.get("__extra__") or not row["method"].strip() or row["method"] in rows:
                 raise Unreadable(t("engine_row", where=where))
-            own, total = engine_count(row, "self_samples", where), engine_count(row, "total_samples", where)
-            if not own <= total <= samples:
+            for key in ENGINE_FIELDS[1:]:
+                if not COUNT.fullmatch(row[key] or ""):
+                    raise Unreadable(t("engine_int", where=where, key=key))
+            own, total = int(row["self_samples"]), int(row["total_samples"])
+            if not own <= total <= samples or total < 1:
                 raise Unreadable(t("engine_order", where=where, samples=samples))
             rows[row["method"]] = (own, total)
-    if len(rows) != written or written > methods:
-        raise Unreadable(t("engine_rows", written=written, all=methods, actual=len(rows)))
-    if (status == "ok") != (samples > 0) or sum(own for own, _ in rows.values()) > samples:
+    if len(rows) != written or written != min(methods, ENGINE_FILE_ROWS):
+        raise Unreadable(t("engine_rows", written=written, all=methods, actual=len(rows), limit=ENGINE_FILE_ROWS))
+    # 每個樣本恰好算在一個方法的自身：方法全部列出時要剛好等於樣本數，只列一部分時不能超過
+    own = sum(own for own, _ in rows.values())
+    if (status == "ok") != (samples > 0) or cut > samples or own > samples or written == methods and own != samples:
         raise Unreadable(t("engine_sum"))
-    return SimpleNamespace(samples=samples, methods=methods, rows=rows,
-                           missing=soft_num(meta.get("engineMissingStacks")),
-                           cut=soft_num(meta.get("engineTruncatedStacks")))
+    return SimpleNamespace(samples=samples, methods=methods, rows=rows, missing=missing, cut=cut)
 
 
 def read_engine(cap):
@@ -1128,8 +1255,9 @@ def read_engine(cap):
     return engine
 
 
-def print_engine_notes():
-    for key in ("engine_note_1", "engine_note_2", "engine_note_3"):
+def print_engine_notes(args):
+    # --thread-id 可以選任何一條，不一定是遊戲主執行緒
+    for key in ("engine_note_thread" if args.thread_id else "engine_note_1", "engine_note_2", "engine_note_3"):
         out(t(key))
 
 
@@ -1137,7 +1265,7 @@ def print_methods(samples, rows, args):
     """標題、說明與排行表；引擎摘要和 --jfr 共用。"""
     first = args.sort == "inclusive"
     out(t("engine_title", count=samples, sort=t("col_etotal" if first else "col_eself")))
-    print_engine_notes()
+    print_engine_notes(args)
     order = sorted(rows.items(), key=lambda item: (-item[1][first], -item[1][not first], item[0]))
     print_table([t("col_eself"), t("col_etotal"), t("col_method")],
                 [[pct(own, samples), pct(total, samples), name] for name, (own, total) in order[:args.top]])
@@ -1173,9 +1301,10 @@ def print_engine_diff(a, b, args):
     table.sort(key=lambda item: item[0], reverse=True)
     heads = ["%s %s" % (tag, t(head)) for head in ("col_eself", "col_etotal") for tag in ("baseline", "candidate")]
     heads.insert(4 if pick else 2, t("col_ediff"))
+    names = ("col_eself", "col_etotal")
     out()
-    out(t("engine_diff"))
-    print_engine_notes()
+    out(t("engine_diff", sort=t(names[pick]), other="exclusive" if pick else "inclusive", other_name=t(names[1 - pick])))
+    print_engine_notes(args)
     out(t("engine_counts", a=a.samples, b=b.samples))
     print_table([*heads, t("col_method")], [row for _, row in table[:args.top]])
     print_more("method", len(table), args.top)
@@ -1296,12 +1425,16 @@ def run_jfr(tool, path):
 
 def instant(text):
     """JFR 與 metadata 的時間（奈秒精度、帶時區）→ UTC 奈秒整數。"""
-    found = re.match(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::(\d\d)(?:\.(\d{1,9}))?)?(?:Z|([+-])(\d\d):(\d\d))$",
-                     str(text))
+    found = re.fullmatch(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::(\d\d)(?:\.(\d{1,9}))?)?(?:Z|([+-])(\d\d):(\d\d))",
+                         str(text), re.ASCII)
     if not found:
         raise Unreadable(t("jfr_time"))
     *stamp, fraction, sign, hours, minutes = found.groups()
-    seconds = calendar.timegm(tuple(int(part or 0) for part in stamp))
+    try:
+        since = datetime.datetime(*(int(part or 0) for part in stamp)) - datetime.datetime(1970, 1, 1)
+    except ValueError:
+        raise Unreadable(t("jfr_time")) from None
+    seconds = since.days * 86400 + since.seconds
     if sign:
         seconds -= int(sign + "1") * (int(hours) * 3600 + int(minutes) * 60)
     return seconds * 10 ** 9 + int((fraction or "").ljust(9, "0"))
@@ -1319,12 +1452,8 @@ def span_ms(text):
 def analyze_jfr(events, meta, thread_id):
     """meta 是 None 時用整份 JFR。執行緒先看指定值、再看 metadata，最後才照名稱找；不挑樣本最多的那條。"""
     meta = meta or {}
-    try:
-        window = instant(meta.get("startUtc")), instant(meta.get("endUtc"))
-    except ValueError:
-        window = None
-    recorded = meta.get("engineThreadId")
-    wanted = thread_id or (recorded if type(recorded) is int and recorded > 0 else None)
+    window = (instant(meta["startUtc"]), instant(meta["endUtc"])) if "startUtc" in meta and "endUtc" in meta else None
+    wanted = thread_id or meta.get("engineThreadId")
     threads, outside, stats = {}, Counter(), {}
     vm = {name: [] for name in JFR_VM_EVENTS}
     first = last = None
@@ -1437,7 +1566,10 @@ def report_jfr(paths, args):
     results = []
     for (path, file, meta), thread_id in zip(sides, ids):
         print(clean(t("jfr_reading", name=shown(path))), file=sys.stderr)
-        results.append(analyze_jfr(run_jfr(tool, file), meta, thread_id))
+        try:
+            results.append(analyze_jfr(run_jfr(tool, file), meta, thread_id))
+        except (LookupError, TypeError, AttributeError):  # 是 JSON，但事件少了欄位或型別不對
+            die(t("jfr_odd", file=shown_file(file)), t("jfr_failed_hint"))
     metas = [meta for _, _, meta in sides]
     if len(paths) == 2 and all(metas):
         print_banner(*metas)
@@ -1460,17 +1592,18 @@ def report_jfr(paths, args):
 
 
 def positive(text):
-    if not (text.isascii() and text.isdigit()) or int(text) < 1:
-        raise argparse.ArgumentTypeError(t("bad_positive", value=text))
+    if not re.fullmatch(r"0*[1-9][0-9]{0,17}", text):
+        raise argparse.ArgumentTypeError(t("bad_positive"))
     return int(text)
 
 
 def main():
-    early = argparse.ArgumentParser(add_help=False)  # --help 與參數錯誤也要用對的語言，所以先只認 --lang
+    # --help 與參數錯誤也要用對的語言，所以先只認 --lang
+    early = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     early.add_argument("--lang", nargs="?")
     chosen = early.parse_known_args()[0].lang
     set_language(chosen if chosen in LANGS else system_language())
-    ap = argparse.ArgumentParser(description=t("about"))
+    ap = Parser(description=t("about"), allow_abbrev=False)
     ap.add_argument("captures", nargs="+", metavar=t("arg_capture"), help=t("help_capture"))
     ap.add_argument("--lang", choices=LANGS, help=t("help_lang"))
     ap.add_argument("--jfr", action="store_true", help=t("help_jfr"))
@@ -1478,7 +1611,10 @@ def main():
     ap.add_argument("--thread-id", type=positive, action="append", default=[], metavar="ID", help=t("help_thread"))
     ap.add_argument("--top", type=positive, default=25, metavar="N", help=t("help_top"))
     ap.add_argument("--sort", choices=sorted(SORT_KEYS), help=t("help_sort"))
-    args = ap.parse_intermixed_args()
+    args, extra = ap.parse_known_intermixed_args()
+    if extra:  # 只印選項名稱，後面接的內容可能是本機路徑
+        names = [found.group() for found in (re.match(r"--?[A-Za-z][\w-]*", text) for text in extra) if found]
+        ap.error(t("bad_unknown", names=" ".join(names) or "-"))
     if len(args.captures) > 2:
         ap.error(t("bad_captures"))
     if not args.jfr and (args.jfr_tool or args.thread_id):

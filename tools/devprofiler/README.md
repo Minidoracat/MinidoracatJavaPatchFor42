@@ -6,10 +6,10 @@ Turns a DevProfiler capture folder into a readable report: how many milliseconds
 
 ## When to use it
 
-- The game stutters and you want to know which MOD or function takes the time.
+- The frame rate is low all the time and you want to know which MOD or function takes the time: read the Lua total and Self. If the total is low and the frame rate still is too, look at the engine part next.
+- The game freezes now and then: read "Longest single calls". Such a freeze averages out to very little, so it can happen even when the Lua total is low.
 - You recorded a dedicated server, where there is no in-game window to read the result.
 - You changed some code and want to compare a capture from before with one from after.
-- The Lua total is low but the game is still slow, so you want to see whether the time goes to the engine.
 - Someone sent you a capture and you do not have the game installed.
 
 ## What you need
@@ -40,24 +40,37 @@ An excerpt:
   Missing data  none
   Filter        none
 
-Lua total: 290 ms/s (single thread, 29.0% of each second)
+Lua total: 283 ms/s (single thread, 28.3% of each second)
 
 By MOD (highest Self ms/s first)
   Self ms/s  Share  Total ms/s  Calls/s  Max ms  Sources  MOD
   ---------  -----  ----------  -------  ------  -------  -------------------
-        161  55.4%         161      116   18.42        2  ExampleMapMod
-      81.59  28.1%       84.55     9438    4.05        3  Vanilla
-      37.86  13.0%       40.88      424    3.62        2  ExampleInventoryMod
+        161  56.8%         161      116   18.42        2  ExampleMapMod
+      81.59  28.8%       84.55     9438    4.05        3  Vanilla
+      37.86  13.4%       40.88      424    3.62        2  ExampleInventoryMod
 ```
 
-Lua took 290 ms of every second, and more than half of that was ExampleMapMod.
-Two more tables follow, by file and by source. The last one names the function to look at:
+Lua took 283 ms of every second, and more than half of that was ExampleMapMod.
+Two more tables follow, by file and by source. The second one names the function to look at:
 
 ```
   Self ms/s  Share  Total ms/s  Calls/s  Max ms  MOD                  Source (file:line fn)
-  ---------  -----  ----------  -------  ------  -------------------  -----------------------------------------------------------
-        145  50.0%         145    58.00   18.42  ExampleMapMod        42/media/lua/client/ExampleMap_Markers.lua:413 drawMarkers
+  ---------  -----  ----------  -------  ------  -------------------  ----------------------------------------------------------
+        145  51.3%         145    58.00   18.42  ExampleMapMod        42/media/lua/client/ExampleMap_Markers.lua:413 drawMarkers
 ```
+
+The last table, "Longest single calls", is for a game that freezes now and then:
+
+```
+Longest single calls (read this for occasional freezes)
+  Max ms  Total ms/s  Calls/s  MOD               Source (file:line fn)
+  ------  ----------  -------  ----------------  -----------------------------------------------------------
+     180        3.01     0.02  ExampleTraderMod  42/media/lua/client/ExampleTrader_Stock.lua:35 rebuildStock
+   18.42         145    58.00  ExampleMapMod     42/media/lua/client/ExampleMap_Markers.lua:413 drawMarkers
+```
+
+`rebuildStock` ran once in 60 seconds, and that one call froze the game for 180 ms. On average that is only 3 ms per second, so it barely shows in the other tables.
+This table has at most 10 rows and is only printed when you read one capture.
 
 Captures from Java core 0.3.18 or newer also contain `engine.csv`. The report then ends with the engine hot spots, and `jfr` is not needed.
 
@@ -71,8 +84,8 @@ The first capture is called baseline, the second candidate. The difference is ca
 
 ```
 Lua total
-  baseline   290 ms/s (single thread, 29.0% of each second)
-  candidate  169 ms/s (single thread, 16.9% of each second)
+  baseline   283 ms/s (single thread, 28.3% of each second)
+  candidate  162 ms/s (single thread, 16.2% of each second)
   Diff       -121 ms/s
 
 By MOD
@@ -90,6 +103,10 @@ By file
 ```
 
 If the game version, filter or recording length differs, the report ends with a list of warnings.
+
+If either capture has gaps, is filtered, or cannot be confirmed complete, the difference between the totals is not printed. The report says "cannot be compared" and why: a capture that missed some rows looks faster when it is not.
+
+When both captures have an engine summary, the engine hot spots are compared by Self share, largest difference first. Add `--sort inclusive` to compare Share with calls instead.
 
 ## 3. Look at the Java engine (`--jfr`)
 
@@ -136,9 +153,11 @@ python compare_profiles.py --jfr <capture folder> --jfr-tool "<game folder>/jre6
 |---|---|
 | `--lang en`, `--lang zh` | Report language |
 | `--top N` | Rows per table, default 25 |
-| `--sort exclusive` | Sort by Self; default for one capture and for `--jfr` |
-| `--sort inclusive` | Sort by Total; default when comparing two |
+| `--sort exclusive` | Sort by Self; default for one capture, for `--jfr` and for engine hot spots |
+| `--sort inclusive` | Sort by Total, or by Share with calls for engine hot spots; default for Lua when comparing two |
 | `--sort calls` | Sort by calls per second; not available with `--jfr` |
+
+Type option names in full; short forms are not accepted. "Longest single calls" is always sorted by Max, whatever `--sort` says.
 
 ## How to read the numbers
 
@@ -147,8 +166,9 @@ The names are the same as in the in-game window.
 - **ms/s**: milliseconds spent per recorded second. At 60 FPS a frame has 16.7 ms; a whole second has 1000.
 - **Self**: Total minus other rows called in the meantime. Look here to find where the time really goes.
 - **Total**: the full time, nothing subtracted. Rows overlap, so do not add them up.
-- **Share**: Self as a part of the Lua total, not of the whole game. It is hidden when the capture is filtered, has gaps, or cannot be confirmed complete.
-- **Max**: the longest single call. A low average with a high Max means an occasional hitch.
+- **Share**: Self as a part of the Lua total, not of the whole game.
+- **Subtotal of recorded rows**: printed instead of the Lua total and Share when the capture is filtered, has gaps, or cannot be confirmed complete. It only adds up what was recorded, so do not read it as the total or compare it with other captures.
+- **Max**: the longest single call, including the Lua it calls. A low average with a high Max means an occasional hitch.
 - **Sources**: how many functions of that MOD were measured.
 - **Vanilla**: the base game's own Lua.
 - **Named sections**: parts of the code a MOD author marked for measuring.
@@ -163,6 +183,7 @@ The names are the same as in the in-game window.
 - Lua the profiler cannot measure is not in the total, so the total is not all Lua in the game.
 - Engine hot spots are shares of periodic samples, not exact timings, and cannot tell which MOD caused the work.
 - Sampling mostly misses waiting and native code such as the graphics driver, so the shares are not shares of the whole recording.
+- A low Lua total or normal-looking engine hot spots do not rule out occasional freezes.
 - Two captures are only a clue. A different place, player count or scene gives different numbers. Record several runs under the same conditions before drawing a conclusion.
 
 ## Before you share anything
@@ -172,6 +193,8 @@ This tool reads only five kinds of performance events and never prints the rest,
 
 `summary.csv` lists base game files with their full path, which shows where the game is installed.
 The report contains no local paths, so share the report instead.
+
+If `summary.csv` or `metadata.json` does not add up (saved again by Excel, or only half copied, for example), the tool says what is wrong and stops without printing any numbers. If only `engine.csv` is wrong, the Lua report is still printed and the engine part gives the reason instead.
 
 ## Self-check
 
