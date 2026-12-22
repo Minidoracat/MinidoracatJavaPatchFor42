@@ -7609,7 +7609,16 @@ DevProfiler tells you on the client which mod and which file spends how much Lua
 |Vanilla police car (`Base.CarLightsPolice`)|244|28 segments: 26 dark, 2 flickering|48 segments, all lit|
 |Vanilla police car (`Base.CarLightsPolice`)|60|28 segments: 10 dark, 18 flickering|48 segments, all lit|
 
-In all 192 patched segments both the lowest and the highest reading were 2.678, and the ground returned to 0.553 after the headlights were switched off. The last run also measured how much the van's own lights and a flashlight brighten the ground: the van's headlights 2.110 (vanilla) and 2.102 (patched), its front roof lamp 0.592 and 0.565, the flashlight 2.576 and 2.447; neither version left any light behind after switching them off. The left, right and rear roof lamps have an intensity of only 0.1 in that mod, and neither version showed a measurable change. Multiplayer was not tested.
+In all 192 patched segments both the lowest and the highest reading were 2.678, and the ground returned to 0.553 after the headlights were switched off. The last run also measured how much the van's own lights and a flashlight brighten the ground: the van's headlights 2.110 (vanilla) and 2.102 (patched), its front roof lamp 0.592 and 0.565, the flashlight 2.576 and 2.447; neither version left any light behind after switching them off. The left, right and rear roof lamps have an intensity of only 0.1 in that mod, and neither version showed a measurable change.
+
+**Multiplayer** (2026-12-23, 42.23.0 `bda9fe80f6`, vanilla dedicated server with one client, `-debug`, in-game time about 02:00 to 03:00; shared test scenario `vehicle-light-ids-mp`): the tested car is a vanilla police car, and for each trial the server spawns a new `Base.ATA_VanDeRumbaGardenia` with 12 lights next to it with an ID exactly one lower. Same reading and segment length as above, 1 run per version.
+
+|fps|Vanilla client|Patched client|
+|---|---|---|
+|244|8 segments: 8 dark|8 segments, all lit|
+|60|8 segments: 3 dark, 5 flickering|8 segments, all lit|
+
+In all 16 patched segments both the lowest and the highest reading were 2.678. In both versions the ground returned to 0.553 after the tested car's headlights were switched off, and the van's own headlights brightened the ground by 2.125 and left no light behind after switching them off.
 
 **Deployment**: client package 0.3.19 and later, standard and low-memory variants. +1 patched class (`LightingJNI`), +1 hit, no helper.
 
