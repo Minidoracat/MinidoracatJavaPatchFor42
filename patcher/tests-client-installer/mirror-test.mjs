@@ -1,4 +1,4 @@
-// mirror/_worker.js 的白名單、腳本改寫與轉發：node patcher/tests-client-installer/mirror-test.mjs（Node 18 以上，不需要安裝套件）
+// mirror/_worker.js 的白名單、腳本改寫與轉發，和說明頁的三條命令：node patcher/tests-client-installer/mirror-test.mjs（Node 18 以上，不需要安裝套件）
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
@@ -133,5 +133,15 @@ for (const [status, want] of [[404, 404], [429, 502], [500, 502]]) {
     assert.ok(!(await r.text()).includes("github"));
   }
 }
+
+// 說明頁：三條命令逐字寫在原始碼裡（巡檢用字串找，關掉 JavaScript 也要看得到），而且不載入外部資源（大陸網路會卡住整頁）
+const page = await lf("mirror/index.html");
+const latest = "https://mdc-javapatch.pages.dev/releases/latest/download/";
+assert.deepEqual([...page.matchAll(/<code[^>]*>([^<]*)<\/code>/g)].map((m) => m[1]), [
+  `irm ${latest}install-windows.ps1 | iex`,
+  `/bin/bash -c "$(curl -fsSL ${latest}install-mac.sh)"`,
+  `bash -c "$(curl -fsSL ${latest}install-linux.sh)"`,
+]);
+assert.deepEqual([...page.matchAll(/(?:src|href|srcset|url|@import)\s*[=(]?\s*["']?((?:https?:)?\/\/[^"')\s>]+)/g)].map((m) => m[1]), [GH]);
 
 console.log("ok");
