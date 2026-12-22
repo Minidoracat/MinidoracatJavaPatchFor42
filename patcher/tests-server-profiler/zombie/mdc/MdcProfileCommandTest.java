@@ -144,6 +144,9 @@ public final class MdcProfileCommandTest {
         var meta = metadata(output);
         require(meta.getString("side").equals("server") && meta.getInt("schemaVersion") == 1 && meta.getBoolean("complete"),
                 "server capture metadata: " + meta);
+        // 伺服器沒有幀掛點：三個欄位整組不出現，不能是零幀
+        require(!meta.has("frames") && !meta.has("frameSeconds") && !meta.has("stalls") && !snapshot().containsKey("frames"),
+                "a server capture reported frames: " + meta);
         require(Files.readString(output.resolve("summary.csv")).contains("leakcheck_probe"), "capture lost the sampled source");
         reply = call("mdcprofile stop", null);
         require(reply.contains("code=\"already-stopped\""), "idle stop: " + reply);

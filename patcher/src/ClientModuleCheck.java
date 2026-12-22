@@ -23,14 +23,15 @@ public final class ClientModuleCheck {
 
     public static void verify(Path output, Path jarPath, String mode) throws Exception {
         if (mode.equals("server-profiler")) {
-            verify(output, jarPath, "client-profiler");
             String owner = "zombie/network/GameServer";
             String desc = "(Ljava/lang/String;Lzombie/core/raknet/UdpConnection;)Ljava/lang/String;";
             String find = "(Ljava/lang/String;)Ljava/lang/Class;";
             ClassNode server;
             try (JarFile jar = new JarFile(jarPath.toFile())) {
+                verifyLuaEntries(output, jar);
                 server = vanilla(jar, owner);
             }
+            require(!Files.exists(output.resolve("zombie/GameWindow.class")), "伺服器變體不帶客戶端的幀掛點 GameWindow");
             MethodNode before = method(server, "handleServerCommand", desc);
             int lookups = 0;
             for (MethodNode m : server.methods) lookups += calls(m, "zombie/commands/CommandBase", "findCommandCls", find);
@@ -67,31 +68,8 @@ public final class ClientModuleCheck {
         }
         try (JarFile jar = new JarFile(jarPath.toFile())) {
             if (mode.equals("client-profiler")) {
-                String owner = "se/krka/kahlua/integration/LuaCaller";
-                ClassNode vanilla = vanilla(jar, owner);
-                ClassNode patched = patched(output, owner);
-                require(countOwner(vanilla, "se/krka/kahlua/vm/KahluaThread", true) == 15,
-                        "LuaCaller vanilla VM 邊界必須恰15處；新入口需重新盤點");
-                require(countOwner(patched, "se/krka/kahlua/vm/KahluaThread", true) == 0,
-                        "LuaCaller 原VM邊界必須全數改道");
-                require(countOwner(patched, "zombie/mdc/MdcProfilerHooks", false) == 15,
-                        "LuaCaller profiler helper 呼叫必須恰15處");
-                for (Patcher.MethodOps op : PatchConfig.clientProfiler().getFirst().methods) {
-                    MethodNode before = method(vanilla, op.name, op.desc);
-                    MethodNode after = method(patched, op.name, op.desc);
-                    Patcher.Site site = op.redirects.getFirst();
-                    require(real(before).size() == real(after).size(), op.name + op.desc + " 指令數不变");
-                    require(calls(after, "zombie/mdc/MdcProfilerHooks", site.redirectName(),
-                            Patcher.redirectDesc(site.opcode(), site.owner(), site.desc())) == 1,
-                            op.name + op.desc + " 同形改道恰1");
-                }
-                // array overload 的 protected 包裝仍只委派給同一個 pcall，不能再量外層。
-                for (String name : new String[]{"protectedCallVoid", "protectedCallBoolean"}) {
-                    String result = name.equals("protectedCallVoid") ? "V" : "Ljava/lang/Boolean;";
-                    String desc = "(Lse/krka/kahlua/vm/KahluaThread;Ljava/lang/Object;[Ljava/lang/Object;)" + result;
-                    require(real(method(vanilla, name, desc)).size() == real(method(patched, name, desc)).size(),
-                            name + "[] 包裝沒有額外插樁");
-                }
+                verifyLuaEntries(output, jar);
+                verifyFrameHook(output, jarPath, jar);
                 return;
             }
             if (!mode.equals("client-core")) {
@@ -128,6 +106,61 @@ public final class ClientModuleCheck {
             require(calls(renderHelper, "zombie/core/logger/ExceptionLogger", "render", "()V") == 1,
                     "啟動畫面保留原版exception popup");
         }
+    }
+
+    /** 客戶端與伺服器分析器共用的 LuaCaller 15 站。 */
+    private static void verifyLuaEntries(Path output, JarFile jar) throws Exception {
+        String owner = "se/krka/kahlua/integration/LuaCaller";
+        ClassNode vanilla = vanilla(jar, owner);
+        ClassNode patched = patched(output, owner);
+        require(countOwner(vanilla, "se/krka/kahlua/vm/KahluaThread", true) == 15,
+                "LuaCaller vanilla VM 邊界必須恰15處；新入口需重新盤點");
+        require(countOwner(patched, "se/krka/kahlua/vm/KahluaThread", true) == 0,
+                "LuaCaller 原VM邊界必須全數改道");
+        require(countOwner(patched, "zombie/mdc/MdcProfilerHooks", false) == 15,
+                "LuaCaller profiler helper 呼叫必須恰15處");
+        for (Patcher.MethodOps op : PatchConfig.luaEntries().methods) {
+            MethodNode before = method(vanilla, op.name, op.desc);
+            MethodNode after = method(patched, op.name, op.desc);
+            Patcher.Site site = op.redirects.getFirst();
+            require(real(before).size() == real(after).size(), op.name + op.desc + " 指令數不变");
+            require(calls(after, "zombie/mdc/MdcProfilerHooks", site.redirectName(),
+                    Patcher.redirectDesc(site.opcode(), site.owner(), site.desc())) == 1,
+                    op.name + op.desc + " 同形改道恰1");
+        }
+        // array overload 的 protected 包裝仍只委派給同一個 pcall，不能再量外層。
+        for (String name : new String[]{"protectedCallVoid", "protectedCallBoolean"}) {
+            String result = name.equals("protectedCallVoid") ? "V" : "Ljava/lang/Boolean;";
+            String desc = "(Lse/krka/kahlua/vm/KahluaThread;Ljava/lang/Object;[Ljava/lang/Object;)" + result;
+            require(real(method(vanilla, name, desc)).size() == real(method(patched, name, desc)).size(),
+                    name + "[] 包裝沒有額外插樁");
+        }
+    }
+
+    /** 客戶端才有的幀掛點：每幀恰一次、在 logic 與畫面之前，改道後前後語境不變。 */
+    private static void verifyFrameHook(Path output, Path jarPath, JarFile jar) throws Exception {
+        String window = "zombie/GameWindow", fps = "zombie/FPSTracking", hooks = "zombie/mdc/MdcProfilerHooks";
+        requireRefs(jarPath, fps, "frameStep", List.of(window + ".frameStep()V call"), "幀掛點");
+        requireRefs(jarPath, window, "frameStep", List.of(window + ".mainThreadStep()V call", window + ".mainThreadStep()V call"),
+                "不限幀與限幀兩條路徑，都在遊戲主執行緒的主迴圈");
+        List<AbstractInsnNode> before = real(method(vanilla(jar, window), "frameStep", "()V"));
+        List<AbstractInsnNode> after = real(method(patched(output, window), "frameStep", "()V"));
+        require(before.size() == after.size(), "GameWindow.frameStep 指令數不變");
+        int at = -1, logic = -1;
+        for (int i = 0; i < before.size(); i++) {
+            if (!(before.get(i) instanceof MethodInsnNode call)) continue;
+            if (call.owner.equals(fps) && call.name.equals("frameStep")) at = i;
+            if (call.owner.equals(window) && call.name.equals("logic") && logic < 0) logic = i;
+        }
+        require(at > 0 && at < logic, "vanilla 前提：FPSTracking.frameStep 在 logic 之前");
+        for (List<AbstractInsnNode> code : List.of(before, after)) {
+            require(code.get(at - 1) instanceof FieldInsnNode field && field.getOpcode() == Opcodes.GETSTATIC && field.name.equals("s_fpsTracking")
+                    && code.get(at + 1).getOpcode() == Opcodes.POP2, "幀掛點前接 GETSTATIC s_fpsTracking、後接 POP2（" + (code == before ? "原版" : "改後") + "）");
+        }
+        require(after.get(at) instanceof MethodInsnNode call && call.getOpcode() == Opcodes.INVOKESTATIC && call.owner.equals(hooks)
+                && call.name.equals("frameStep") && call.desc.equals("(L" + fps + ";)J"), "FPSTracking.frameStep 同形改道 MdcProfilerHooks.frameStep");
+        require(calls(method(patched(output, hooks), "frameStep", "(L" + fps + ";)J"), fps, "frameStep", "()J") == 1,
+                "幀掛點 helper 呼叫原方法恰一次");
     }
 
     private static int countOwner(ClassNode node, String owner, boolean pcallOnly) {

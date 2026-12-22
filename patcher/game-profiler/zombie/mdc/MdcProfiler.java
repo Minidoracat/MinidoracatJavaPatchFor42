@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -53,13 +54,14 @@ public final class MdcProfiler {
     private static final int MAX_NAMED = 128;
     // 只限制「Add → 事件名」的提示索引；超出的照舊顯示 Add，不佔來源名額
     static final int MAX_EVENT_CALLBACKS = 4096;
+    static final int MAX_STALLS = 5;
     private static final long MAX_TOKEN = (1L << 53) - 1;
     private static final Object LIFECYCLE = new Object();
     private static final AtomicLong TOKENS = new AtomicLong();
     private static final ThreadLocal<ThreadState> LOCAL = ThreadLocal.withInitial(ThreadState::new);
     private static volatile Capture active;
     private static volatile Capture last;
-    private static volatile boolean hookObserved;
+    private static volatile boolean hookObserved, frameHookObserved;
     private static long sequence;
     private static ScheduledThreadPoolExecutor worker;
 
@@ -185,6 +187,7 @@ public final class MdcProfiler {
             if (wanted > 1 && !capture.engine.rows.isEmpty()) {
                 result.put("engineRows", capture.engine.rows.stream().map(MdcProfilerJfr.Method::values).toList());
             }
+            if (wanted > 1) result.putAll(capture.frameSummary);
         }
         int count = Math.min(wanted, rows.size());
         List<Map<String, Object>> values = new ArrayList<>(count);
@@ -234,6 +237,36 @@ public final class MdcProfiler {
         }
     }
 
+    /**
+     * 遊戲主迴圈每幀開頭一次（GameWindow.frameStep，只有客戶端掛）；相鄰兩次的間隔算一幀，含限幀與等待。
+     * 這裡跑在主迴圈上：自己出錯只作廢這一輪的幀摘要，不影響遊戲與 Lua 統計。
+     */
+    static void frame() {
+        if (!frameHookObserved) frameHookObserved = true;
+        Capture capture = active;
+        if (capture == null) return;
+        // 和 exit 一樣先取時鐘：等統計鎖的時間不能挪到下一幀。
+        long now = System.nanoTime();
+        synchronized (capture.lock) {
+            if (capture.closed || now >= capture.deadlineNs) return;
+            FrameLog log = capture.frameLog;
+            try {
+                ThreadState state = LOCAL.get();
+                // 開錄的可能是載入執行緒，所以認遊戲主執行緒；中途換了人就放棄，不把兩條執行緒接成一幀
+                if (Thread.currentThread() != GameWindow.gameThread || state.threadId != capture.engineThread) log.valid = false;
+                if (log.valid) log.mark(now, openHere(state, capture));
+            } catch (RuntimeException e) {
+                log.valid = false;
+            }
+        }
+    }
+
+    /** 自己這條執行緒上有沒有屬於這個 capture、還沒返回的框（含被略過的來源）；別的 capture 晚返回的不算。 */
+    private static boolean openHere(ThreadState state, Capture capture) {
+        for (int i = 0; i < state.depth; i++) if (state.frames[i].capture == capture) return true;
+        return false;
+    }
+
     private static void close(Frame frame, Capture capture, long end, boolean thrown) {
         if (frame.owner.threadId != Thread.currentThread().threadId()) {
             finish(capture, "wrong-thread", "A profiler frame was closed from another thread.");
@@ -277,6 +310,7 @@ public final class MdcProfiler {
                     source.exclusiveNs += exclusive;
                     source.maxNs = Math.max(source.maxNs, inclusive);
                     if (thrown) source.thrown++;
+                    if (state.threadId == capture.engineThread) capture.frameLog.add(source, inclusive, exclusive);
                 }
             }
             frame.clear();
@@ -488,6 +522,8 @@ public final class MdcProfiler {
                 // 由單調時鐘推：錄製中系統校時的話，兩次 Instant.now() 之間不是實際錄製長度，引擎樣本的時間窗會跟著錯
                 capture.endUtc = Instant.parse(capture.startUtc).plusNanos(capture.endNs - capture.startNs).toString();
                 capture.stopReason = reason;
+                // 結案當下就定案：停錄後才第一次打到幀掛點，不能改變這一輪有沒有幀欄位
+                capture.frameLog.hooked = frameHookObserved;
                 if (error != null && capture.error == null) capture.error = error;
                 capture.unfinished = capture.openSelected - (excused == null ? 0 : openOn(excused, capture));
                 capture.dropped += capture.unfinished;
@@ -506,6 +542,8 @@ public final class MdcProfiler {
             synchronized (capture.lock) {
                 rows = rowsLocked(capture);
                 capture.finalRows = rows;
+                capture.frameSummary = capture.frameLog.summary(capture);
+                capture.frameLog = null;
                 capture.byPrototype.clear();
                 capture.skipped.clear();
                 capture.named.clear();
@@ -582,6 +620,7 @@ public final class MdcProfiler {
                 .put("sourceLimit", MAX_SOURCES).put("engineThreadId", capture.engineThread);
         engine.summary.forEach(metadata::put);
         engine.fileSummary.forEach(metadata::put);
+        capture.frameSummary.forEach(metadata::put);
         replace(capture.output.resolve("metadata.json"), metadata.toString(2));
     }
 
@@ -598,11 +637,16 @@ public final class MdcProfiler {
     }
 
     private static List<Row> rowsLocked(Capture capture) {
-        List<Row> rows = new ArrayList<>();
+        List<Source> ranked = new ArrayList<>();
         for (Source source : capture.sources) {
-            if (source.calls > 0) rows.add(new Row(source));
+            if (source.calls > 0) ranked.add(source);
         }
-        rows.sort(Comparator.comparingLong((Row row) -> row.inclusiveNs).reversed());
+        ranked.sort(Comparator.comparingLong((Source source) -> source.inclusiveNs).reversed());
+        List<Row> rows = new ArrayList<>(ranked.size());
+        for (Source source : ranked) {
+            rows.add(new Row(source));
+            source.row = rows.size();
+        }
         return List.copyOf(rows);
     }
 
@@ -663,7 +707,92 @@ public final class MdcProfiler {
         final String mod, file, name;
         final int line;
         long calls, inclusiveNs, exclusiveNs, maxNs, thrown;
+        // 只屬於第 frameMark 幀的小計，由 FrameLog 歸零
+        long frameMark, frameSelfNs, frameCalls;
+        // 最後一次排行的列序號，1 起算；匯出時就是 summary.csv 的資料列
+        int row;
         Source(String mod, String file, int line, String name) { this.mod = mod; this.file = file; this.line = line; this.name = name; }
+    }
+
+    /**
+     * 幀間隔與最長的五幀。只由遊戲主執行緒寫，都在 capture.lock 內；固定五格、不配置物件。
+     * 開錄後第一次 mark 之前、最後一次 mark 之後的不是完整的一幀，不算。
+     */
+    private static final class FrameLog {
+        final Stall[] longest = new Stall[MAX_STALLS];
+        boolean valid = true, attributed = true, hooked;
+        long marks, startNs, totalNs, luaNs, topCallNs;
+        Source topSelf, topCall;
+        FrameLog() { for (int i = 0; i < longest.length; i++) longest[i] = new Stall(); }
+
+        void mark(long now, boolean open) {
+            // 有框跨過幀界：它的時間分不出該算哪一幀，這一輪只留幀長
+            if (open) attributed = false;
+            if (marks > 0) {
+                long gap = now - startNs;
+                if (gap <= 0) { valid = false; return; }
+                totalNs += gap;
+                int at = (int) Math.min(marks - 1, MAX_STALLS);
+                if (at < MAX_STALLS || gap > longest[at - 1].gapNs) keep(Math.min(at, MAX_STALLS - 1), gap);
+            }
+            marks++;
+            startNs = now;
+            luaNs = 0;
+            topSelf = topCall = null;
+        }
+
+        /** 從 at 這格往前插到定位；同長的留先發生的在前。 */
+        private void keep(int at, long gap) {
+            Stall stall = longest[at];
+            for (; at > 0 && longest[at - 1].gapNs < gap; at--) longest[at] = longest[at - 1];
+            longest[at] = stall;
+            stall.startNs = startNs; stall.gapNs = gap; stall.luaNs = luaNs;
+            stall.self = topSelf; stall.call = topCall; stall.callNs = topCallNs;
+            if (topSelf != null) { stall.selfNs = topSelf.frameSelfNs; stall.calls = topSelf.frameCalls; }
+        }
+
+        void add(Source source, long inclusive, long exclusive) {
+            if (marks == 0 || !attributed) return;
+            luaNs += exclusive;
+            if (source.frameMark != marks) { source.frameMark = marks; source.frameSelfNs = source.frameCalls = 0; }
+            source.frameSelfNs += exclusive;
+            source.frameCalls++;
+            if (topSelf == null || source.frameSelfNs > topSelf.frameSelfNs) topSelf = source;
+            if (topCall == null || inclusive > topCallNs) { topCall = source; topCallNs = inclusive; }
+        }
+
+        /** 在 rowsLocked 排好最後的列之後呼叫。沒掛到幀掛點（伺服器）或幀長不可信時回空的：三個欄位整組不出現。 */
+        Map<String, Object> summary(Capture capture) {
+            if (!valid || !hooked) return Map.of();
+            long frames = Math.max(0, marks - 1);
+            boolean lua = attributed && capture.filter.isEmpty() && capture.dropped == 0;
+            List<Map<String, Object>> stalls = new ArrayList<>(MAX_STALLS);
+            for (int i = 0; i < Math.min(frames, MAX_STALLS); i++) {
+                Stall stall = longest[i];
+                Map<String, Object> value = new LinkedHashMap<>();
+                value.put("atSeconds", (stall.startNs - capture.startNs) / 1_000_000_000d);
+                value.put("ms", stall.gapNs / 1_000_000d);
+                if (lua) {
+                    value.put("luaMs", stall.luaNs / 1_000_000d);
+                    if (stall.self != null) {
+                        value.put("sourceRow", stall.self.row); value.put("selfMs", stall.selfNs / 1_000_000d); value.put("calls", stall.calls);
+                        value.put("maxRow", stall.call.row); value.put("maxMs", stall.callNs / 1_000_000d);
+                    }
+                }
+                stalls.add(Collections.unmodifiableMap(value));
+            }
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("frames", frames);
+            result.put("frameSeconds", totalNs / 1_000_000_000d);
+            // 每次 snapshot 都交出同一份，呼叫者不能改到它
+            result.put("stalls", Collections.unmodifiableList(stalls));
+            return result;
+        }
+    }
+
+    private static final class Stall {
+        long startNs, gapNs, luaNs, selfNs, calls, callNs;
+        Source self, call;
     }
 
     private static final class Row {
@@ -690,7 +819,7 @@ public final class MdcProfiler {
         final String id, filter, startUtc, side, pzVersion;
         // 開錄的那條執行緒（建構在 start 裡）：到期時它還開著的入口免計（openOn）
         final ThreadState starter = LOCAL.get();
-        // 引擎摘要只看遊戲主執行緒：客戶端載入期間 Lua 事件跑在載入執行緒，那時開錄不能拿開錄的那條；伺服器指令只在主執行緒執行
+        // 引擎摘要與幀摘要只看遊戲主執行緒：客戶端載入期間 Lua 事件跑在載入執行緒，那時開錄不能拿開錄的那條；伺服器指令只在主執行緒執行
         final long engineThread = GameServer.server || GameWindow.gameThread == null
                 ? starter.threadId : GameWindow.gameThread.threadId();
         final double seconds;
@@ -708,6 +837,8 @@ public final class MdcProfiler {
         long endNs, dropped, unfinished, unattributed, internal, openSelected;
         String endUtc, stopReason;
         List<Row> finalRows;
+        FrameLog frameLog = new FrameLog();
+        Map<String, Object> frameSummary = Map.of();
         MdcProfilerJfr engine;
         ScheduledFuture<?> expiry;
         Capture(long sequence, String id, String filter, double seconds, long start, Path output,

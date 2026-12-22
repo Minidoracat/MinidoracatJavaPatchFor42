@@ -249,12 +249,6 @@ public final class MdcProfilerBehaviorTest {
                 "snapshot(1) disagrees with the full ranking: " + first + " / " + rows.getFirst() + " total=" + one.get("rowsTotal"));
     }
 
-    private static java.lang.reflect.Field field(Class<?> owner, String name) throws Exception {
-        java.lang.reflect.Field field = owner.getDeclaredField(name);
-        field.setAccessible(true);
-        return field;
-    }
-
     /** 用真編譯器與真事件表：Events.X.Add(function … end) 的列顯示事件名；同一函式註冊多個事件只多一個 +N；其他 Add 維持原名。 */
     private static void addCallbacksShowTheirEvents() throws Exception {
         LuaContext lua = context();

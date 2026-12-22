@@ -2513,11 +2513,21 @@ public final class PatchConfig {
         return patches;
     }
 
+    /** 客戶端分析器：Lua 入口之外，再把 GameWindow.frameStep 開頭唯一的 FPSTracking.frameStep 同形改道來記幀界。伺服器變體不帶 GameWindow。 */
+    public static List<Patcher.ClassPatch> clientProfiler() {
+        Patcher.ClassPatch window = new Patcher.ClassPatch("zombie/GameWindow");
+        Patcher.MethodOps frame = window.method("frameStep", "()V");
+        frame.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/FPSTracking", "frameStep", "()J",
+                "zombie/mdc/MdcProfilerHooks", "frameStep"));
+        frame.expectedHits = 1;
+        return List.of(luaEntries(), window);
+    }
+
     /**
-     * 只改 Java→VM 的單一層，避開 protectedCall[]→pcall[] 的包裝層重複計時。
+     * 客戶端與伺服器分析器共用的 Lua 入口採樣。只改 Java→VM 的單一層，避開 protectedCall[]→pcall[] 的包裝層重複計時。
      * 15 個逐方法命中點；不改 Lua VM 的 OP_CALL，也不改外部數百個 caller。
      */
-    public static List<Patcher.ClassPatch> clientProfiler() {
+    static Patcher.ClassPatch luaEntries() {
         Patcher.ClassPatch caller = new Patcher.ClassPatch("se/krka/kahlua/integration/LuaCaller");
         String thread = "Lse/krka/kahlua/vm/KahluaThread;";
         String object = "Ljava/lang/Object;";
@@ -2542,19 +2552,19 @@ public final class PatchConfig {
                 "pcallvoid", "(" + object + array + ")V");
         luaBridgeSite(caller, "pcallBoolean", "(" + thread + object + array + ")" + bool,
                 "pcallBoolean", "(" + object + array + ")" + bool);
-        return List.of(caller);
+        return caller;
     }
 
     /**
      * 伺服器分析器測試變體（build-server-profiler.ps1，不是正式包）：all() 的全部手術，GameServer 那個 ClassPatch 再加
-     * mdcprofile 指令的改道，加上 clientProfiler() 的 LuaCaller 15 站。
+     * mdcprofile 指令的改道，加上 luaEntries() 的 LuaCaller 15 站。
      * 同一個 class 只能有一個 ClassPatch，所以掛在 all() 既有的 GameServer 上；不套 clientCore（伺服器不註冊 Lua bridge）。
      */
     public static List<Patcher.ClassPatch> serverProfiler() {
         List<Patcher.ClassPatch> patches = new ArrayList<>(all());
         profileCommand(patches.stream().filter(p -> p.internalName.equals("zombie/network/GameServer"))
                 .findFirst().orElseThrow());
-        patches.addAll(clientProfiler());
+        patches.add(luaEntries());
         return patches;
     }
 
@@ -2562,9 +2572,7 @@ public final class PatchConfig {
     public static List<Patcher.ClassPatch> serverProfilerOnly() {
         Patcher.ClassPatch gameServer = new Patcher.ClassPatch("zombie/network/GameServer");
         profileCommand(gameServer);
-        List<Patcher.ClassPatch> patches = new ArrayList<>(List.of(gameServer));
-        patches.addAll(clientProfiler());
-        return patches;
+        return List.of(gameServer, luaEntries());
     }
 
     /** handleServerCommand 唯一的 findCommandCls 改道（mdcprofile 主控台／RCON 指令）。 */

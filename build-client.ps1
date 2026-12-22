@@ -350,6 +350,9 @@ $profilerTests = @(Get-ChildItem "$R\patcher\tests-profiler" -Recurse -Filter '*
 if (Test-Path "$R\patcher\tests-client-common") {
     $profilerTests += @(Get-ChildItem "$R\patcher\tests-client-common" -Recurse -Filter '*Test.java')
 }
+# 幀掛點的原版負對照：只有 core 的 view，GameWindow 是 jar 原版
+& $JAVA --enable-native-access=ALL-UNNAMED -cp "$OUT;$DIST\checks\core;$TJ" zombie.mdc.MdcProfilerFrameTest vanilla
+Assert-Ok 'MdcProfilerFrameTest vanilla'
 foreach ($test in $profilerTests) {
     $className = 'zombie.mdc.' + $test.BaseName
     # MdcPatchRuntimeTest 要建置基準 jar 的 SHA（classpath 上是測試 jar）
@@ -378,10 +381,12 @@ function Invoke-AgentLoadCheck([string]$Modules, [string[]]$ManifestIds, [string
     & $JAVA -Xverify:all "-javaagent:$agentJar=modules=$Modules" @JvmArgs -cp "$AGENT_CHECK;$GameJar" AgentLoadCheck $merged $Expect
     Assert-Ok "AgentLoadCheck $Expect modules=$Modules $($JvmArgs -join ' ')"
 }
+Invoke-AgentLoadCheck 'core' @('core') 'armed'
+Invoke-AgentLoadCheck 'core,profiler' @('core', 'profiler') 'armed'
 foreach ($variant in @('client-fixes-standard', 'client-fixes-lowmem', 'client-fixes-compat')) {
     Invoke-AgentLoadCheck "core,$variant" @('core', $variant) 'armed'
+    Invoke-AgentLoadCheck "core,profiler,$variant" @('core', 'profiler', $variant) 'armed'
 }
-Invoke-AgentLoadCheck 'core,profiler,client-fixes-standard' @('core', 'profiler', 'client-fixes-standard') 'armed'
 # 本包 premain 只能載入葉 class（錨點、helper 與 helper 的父型別）：排在後面的 agent（PZ_Optimization）看到它要換的 class
 # 已被載入就以原版執行。PreloadAgent 排在本包後面、不帶 class 名稱，只用來讀已載入的 class
 $preloadDir = Join-Path $R 'work/agentcheck-client-preload'
@@ -394,7 +399,7 @@ foreach ($variant in @('client-fixes-standard', 'client-fixes-lowmem', 'client-f
     Invoke-AgentLoadCheck "core,$variant" @('core', $variant) 'armed' -JvmArgs @("-javaagent:$preloadDir\preload-agent.jar", '-Dmdc.check.preload=1')
 }
 Invoke-AgentLoadCheck 'core,profiler,client-fixes-standard' @('core', 'profiler', 'client-fixes-standard') 'armed' -JvmArgs @("-javaagent:$preloadDir\preload-agent.jar", '-Dmdc.check.preload=1')
-Invoke-AgentLoadCheck 'core,client-fixes-standard' @('core', 'client-fixes-standard') 'off' -JvmArgs @('-Dmdc.agent=off')
+Invoke-AgentLoadCheck 'core,profiler,client-fixes-standard' @('core', 'profiler', 'client-fixes-standard') 'off' -JvmArgs @('-Dmdc.agent=off')
 # helper 定義失敗（故障注入）：不啟用、要換的 class 以原版載入。client 包定義 helper 的期間沒有 class 被換上（實測還原 0 個）；
 # 換上後再還原的路徑由 build.ps1 [5b] 的 restored 驗（伺服器包定義 helper 時會先換上父型別）
 Invoke-AgentLoadCheck 'core,profiler,client-fixes-standard' @('core', 'profiler', 'client-fixes-standard') 'disarmed' -JvmArgs @('-Dmdc.agent.testFailDefine=1')

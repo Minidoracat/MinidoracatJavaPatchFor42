@@ -95,7 +95,7 @@ package (the one that only came with `uninstall.bat`).
 | `client-fixes-standard` | Texture leak fixes, 4 GiB texture wait limit, chunk streaming log, player-built room disconnect fixes (two), vehicle animation speed-ups, vehicle teleport fix, vehicle-under-the-floor fix, floor blood speed-up, fix for ground items without a model, fix for errors when placing or removing things on a tile with furniture stacked too high, shared map marker speed-up, fix for the errors when picking up a corpse carrying a lot of items and for storing it in single player, fix for your own weapon going back into your inventory when a zombie climbs through a window (32 GB RAM or more) |
 | `client-fixes-lowmem` | The same fixes with the vanilla 64 MiB texture limit; excludes the other variants |
 | `client-fixes-compat` | Only the vehicle fixes (vehicle animation speed-up, the teleport fix, vehicle under the floor), the shared map marker speed-up and the fix for corpses carrying a lot of items. It patches fewer classes, so it is less likely to clash with a mod that replaces game classes (it still can; the installer checks); excludes the other variants |
-| `profiler` | DevProfiler for mod developers (Java → Lua call timing, CSV/JFR export); its UI is the separate mod `MinidoracatDevProfilerFor42` |
+| `profiler` | DevProfiler for mod developers (Java → Lua call timing, the five longest frames with the Lua that ran most in them, CSV/JFR export); its UI is the separate mod `MinidoracatDevProfilerFor42` |
 
 <a id="mods-that-replace-game-classes"></a>
 

@@ -34,7 +34,7 @@ irm https://github.com/Minidoracat/MinidoracatJavaPatchFor42/releases/latest/dow
 | `client-fixes-standard` | 貼圖洩漏修復、4 GiB 貼圖等待門檻、chunk 串流紀錄、自建房斷線修正（兩項）、車輛動畫加速、開車瞬移修正、車被推到地板下修正、地上血跡加速、沒有模型的地上物品修正、同一格疊太多層家具時放上或拿走東西丟例外的修正、分享地圖標記加速、物品很多的屍體抬起時跳錯誤與單機放不進容器的修正、殭屍爬窗時自己的武器被卸回背包的修正（32GB 以上 RAM） |
 | `client-fixes-lowmem` | 同一組修正，保留原版 64 MiB 貼圖門檻；與其他版本互斥 |
 | `client-fixes-compat` | 只含車輛修正（車輛動畫加速、開車瞬移、車被推到地板下）、分享地圖標記加速與物品很多的屍體的修正，修補的 class 比較少，和替換遊戲 class 的 MOD 撞到的機會較低（仍可能撞到，安裝器會核對）；與其他版本互斥 |
-| `profiler` | 給模組開發者的 DevProfiler（Java → Lua 呼叫計時、CSV／JFR 匯出）；介面是另一個 mod `MinidoracatDevProfilerFor42` |
+| `profiler` | 給模組開發者的 DevProfiler（Java → Lua 呼叫計時、最長的五幀與那幾幀跑得最多的 Lua、CSV／JFR 匯出）；介面是另一個 mod `MinidoracatDevProfilerFor42` |
 
 <a id="mods-that-replace-game-classes"></a>
 

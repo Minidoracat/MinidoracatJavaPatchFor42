@@ -19,7 +19,7 @@ public final class LoadCheck {
                 Class.forName(cls, false, cl);
                 System.out.println("load OK  " + cls);
             }
-            if (args.length == 4 && (args[3].equals("client-core") || args[3].equals("client-profiler"))) {
+            if (args.length == 4 && List.of("client-core", "client-profiler", "server-profiler").contains(args[3])) {
                 if (args[3].equals("client-core")) {
                     Class<?> runtime = Class.forName("zombie.mdc.MdcPatchRuntime", false, cl);
                     runtime.getMethod("register", Class.forName("zombie.Lua.LuaManager$Exposer", false, cl));
@@ -53,6 +53,13 @@ public final class LoadCheck {
                 var pcall = hooks.getMethod("pcall", thread, Object.class, Object[].class);
                 if (pcall.getReturnType() != Object[].class || (pcall.getModifiers() & psf) != psf) {
                     throw new NoSuchMethodException("MdcProfilerHooks.pcall");
+                }
+                // 幀掛點只有客戶端的 GameWindow 會呼叫；伺服器變體不帶那個手術，也就不驗
+                if (!args[3].equals("server-profiler")) {
+                    var frame = hooks.getMethod("frameStep", Class.forName("zombie.FPSTracking", false, cl));
+                    if (frame.getReturnType() != long.class || (frame.getModifiers() & psf) != psf) {
+                        throw new NoSuchMethodException("MdcProfilerHooks.frameStep");
+                    }
                 }
                 System.out.println(args[3] + " helper 簽名與 " + lines.size() + " 個 class 連結驗證通過");
                 return;

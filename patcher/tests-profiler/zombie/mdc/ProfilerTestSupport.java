@@ -78,6 +78,11 @@ final class ProfilerTestSupport {
     static long number(Map<String, Object> row, String key) { return ((Number) row.get(key)).longValue(); }
     static double decimal(Map<String, Object> row, String key) { return ((Number) row.get(key)).doubleValue(); }
     static Path output() { return Path.of(snapshot().get("outputDir").toString()); }
+    static java.lang.reflect.Field field(Class<?> owner, String name) throws Exception {
+        java.lang.reflect.Field field = owner.getDeclaredField(name);
+        field.setAccessible(true);
+        return field;
+    }
     static void stop() throws Exception {
         MdcProfiler.stop();
         await(() -> !"saving".equals(snapshot().get("state")), "capture writer completion");

@@ -1,9 +1,11 @@
 package zombie.mdc;
 
 import se.krka.kahlua.vm.KahluaThread;
+import zombie.FPSTracking;
 
 /**
- * patched {@code se.krka.kahlua.integration.LuaCaller} 的採樣轉接層（core module）。
+ * patched {@code se.krka.kahlua.integration.LuaCaller} 的採樣轉接層（core module），以及客戶端
+ * {@code GameWindow.frameStep} 的幀掛點 {@link #frameStep}（伺服器的兩種分析器包沒有這個掛點）。
  *
  * 只有 LuaCaller 內部那 15 個對 {@code KahluaThread.pcall/pcallvoid/pcallBoolean} 的
  * 直接呼叫被改寫成呼叫這裡的同形 static 方法：原本 {@code invokevirtual} 的 receiver
@@ -36,6 +38,13 @@ import se.krka.kahlua.vm.KahluaThread;
 public final class MdcProfilerHooks {
 
     private MdcProfilerHooks() {}
+
+    /** 原方法照跑一次、回傳值與例外原樣；成功返回才記幀界。 */
+    public static long frameStep(FPSTracking tracking) {
+        long elapsed = tracking.frameStep();
+        MdcProfiler.frame();
+        return elapsed;
+    }
 
     public static Object[] pcall(KahluaThread thread, Object functionObject, Object[] args) {
         MdcProfiler.Frame f = MdcProfiler.enter(functionObject);

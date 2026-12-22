@@ -158,9 +158,9 @@ if (-not $ProfilerOnly) {
     java -Xverify:all -cp $OUT LoadCheck "$DIST\java" $TJ "$DIST\manifest.txt"
     Assert-Ok 'LoadCheck'
 }
-# 以 client-profiler mode 驗 LuaCaller 改道目標 MdcProfilerHooks 的 9 個 overload 簽名
-java -Xverify:all -cp $OUT LoadCheck "$DIST\java" $TJ "$DIST\manifest.txt" client-profiler
-Assert-Ok 'LoadCheck client-profiler'
+# 再以 server-profiler mode 驗 LuaCaller 改道目標 MdcProfilerHooks 的 9 個 overload 簽名
+java -Xverify:all -cp $OUT LoadCheck "$DIST\java" $TJ "$DIST\manifest.txt" server-profiler
+Assert-Ok 'LoadCheck server-profiler'
 java -cp "$OUT;$ASM_CP" BytecodeVerify "$DIST\java" $TJ "$DIST\manifest.txt"
 Assert-Ok 'BytecodeVerify'
 java "-Dmdc.chunkWriteGuard.dumpDir=$R\work\smoke-dumps" -cp "$OUT;$ASM_CP" SmokeCheck "$DIST\java" $TJ $MODE
