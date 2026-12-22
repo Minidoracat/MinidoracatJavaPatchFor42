@@ -4319,6 +4319,7 @@ public final class SmokeCheck {
             failed += bloodSplatChecks(distJava, jar);
             failed += surfaceOffsetChecks(distJava, jar, true);
             failed += heldItemEquipChecks(distJava, jar);
+            failed += vehicleLightIdChecks(distJava, jar);
         }
         return failed;
     }
@@ -11375,6 +11376,79 @@ public final class SmokeCheck {
         failed += check("W124 日誌 handler 型別鎖負對照：log 的 catch 放寬成 Throwable、收窄成只有 RuntimeException 都會紅",
                 mutable && !logHandlerViolations(widened).isEmpty() && !logHandlerViolations(narrowed).isEmpty());
         return failed;
+    }
+
+    /**
+     * W126 車燈編號間隔（docs/patches.md 2ej，client，相容版不裝）：存在理由（checkLights 以 4096 + vehicleId * 10 + 序號編號，
+     * 而且 vehicleId 是 short；任一不符＝官方改了編號，先重估撤刀）、手術後只有那個常數不同、LightingJNI 其餘方法不變，
+     * 以及相鄰兩台車、第一台 12 顆燈時編號會不會重疊。
+     */
+    static int vehicleLightIdChecks(Path distJava, Path jar) throws Exception {
+        int failed = 0;
+        String cls = "zombie/iso/LightingJNI";
+        ClassNode vCls = classNodeFromJar(jar, cls);
+        ClassNode pCls = classNode(distJava, cls);
+        MethodNode vLights = declaredMethod(vCls, "checkLights", "()V");
+        MethodNode pLights = declaredMethod(pCls, "checkLights", "()V");
+        int vStride = vehicleLightStride(vLights);
+        int pStride = vehicleLightStride(pLights);
+        boolean shortId = classNodeFromJar(jar, "zombie/vehicles/BaseVehicle").fields.stream()
+                .anyMatch(f -> f.name.equals("vehicleId") && f.desc.equals("S"));
+        failed += check("W126 vanilla 前提：checkLights 恰一個 10，語境是 checkTorch(part, 4096 + vehicleId * 10 + 序號)，vehicleId 是 short",
+                vStride == 10 && countIntConst(vLights, 10) == 1 && shortId);
+
+        ClassNode moved = classNodeFromJar(jar, cls);
+        MethodNode mLights = declaredMethod(moved, "checkLights", "()V");
+        for (AbstractInsnNode in : mLights.instructions) {
+            if (in instanceof IntInsnNode push && push.getOpcode() == Opcodes.SIPUSH && push.operand == 4096) {
+                push.operand = 4097;
+            }
+        }
+        failed += check("W126 語境負對照：起始編號不是 4096 → 認不出間隔", vehicleLightStride(mLights) == -1);
+
+        failed += check("W126 手術後：checkLights 只有間隔 10 → 100，其餘指令與 frames 不變",
+                pStride == 100 && methodText(vLights).replace("BIPUSH 10\n", "BIPUSH 100\n").equals(methodText(pLights)));
+        List<String> changed = new ArrayList<>();
+        for (MethodNode v : vCls.methods) {
+            MethodNode p = declaredMethod(pCls, v.name, v.desc);
+            if (v != vLights && (p == null || !methodText(v).equals(methodText(p)))) {
+                changed.add(v.name + v.desc);
+            }
+        }
+        failed += check("W126 負對照：LightingJNI 其餘方法不變" + (changed.isEmpty() ? "" : "（變了 " + changed + "）"),
+                changed.isEmpty() && pCls.methods.size() == vCls.methods.size());
+        // 第一台車 id=7 的第 12 顆燈（序號 11）與下一台車 id=8 的第一顆燈；最大編號不溢位
+        failed += check("W126 編號：12 顆燈的車與下一台車，原版重疊、手術後不重疊；最大編號 " + (4096 + Short.MAX_VALUE * 100 + 99) + " 不溢位",
+                7 * vStride + 11 >= 8 * vStride && 7 * pStride + 11 < 8 * pStride && 4096L + Short.MAX_VALUE * (long) pStride + 99 <= Integer.MAX_VALUE);
+        return failed;
+    }
+
+    /** checkLights 內 checkTorch(VehiclePart,I) 編號的車輛間隔；語境不是 4096 + vehicleId * 間隔 + 序號，或呼叫不只一個就回 -1。 */
+    static int vehicleLightStride(MethodNode m) {
+        int stride = -1;
+        for (AbstractInsnNode in : m.instructions) {
+            if (!isCall(in, Opcodes.INVOKESTATIC, "zombie/iso/LightingJNI", "checkTorch", "(Lzombie/vehicles/VehiclePart;I)V")) {
+                continue;
+            }
+            // 由呼叫往回：iadd、iload 序號、iadd、imul、bipush 間隔、getfield vehicleId、aload 車、sipush 4096、aload 零件
+            AbstractInsnNode[] back = new AbstractInsnNode[9];
+            AbstractInsnNode at = in;
+            for (int i = 0; i < back.length && at != null; i++) {
+                back[i] = at = prevReal(at);
+            }
+            if (stride != -1 || at == null || back[0].getOpcode() != Opcodes.IADD || back[1].getOpcode() != Opcodes.ILOAD
+                    || back[2].getOpcode() != Opcodes.IADD || back[3].getOpcode() != Opcodes.IMUL
+                    || !(back[4] instanceof IntInsnNode push) || push.getOpcode() != Opcodes.BIPUSH
+                    || !(back[5] instanceof FieldInsnNode f) || f.getOpcode() != Opcodes.GETFIELD
+                    || !f.owner.equals("zombie/vehicles/BaseVehicle") || !f.name.equals("vehicleId")
+                    || back[6].getOpcode() != Opcodes.ALOAD
+                    || !(back[7] instanceof IntInsnNode base) || base.getOpcode() != Opcodes.SIPUSH || base.operand != 4096
+                    || back[8].getOpcode() != Opcodes.ALOAD) {
+                return -1;
+            }
+            stride = push.operand;
+        }
+        return stride;
     }
 
     /** 讀 PacketType.Equip 的次數，key＝「類別.方法描述」。 */
