@@ -2694,7 +2694,9 @@ Kill switches: `-Dmdc.animalSpawnGuard=0` (1+2), `-Dmdc.animalCellSave=0` (3); r
 
 SmokeCheck pins the three reasons the patch exists (`getAddList` inside the `IsoGameCharacter` constructor, both checks in each of the four constructors, `FileOutputStream` preceding serialization in `AnimalCell.save`), `tailCallOk` on all four constructors with exactly +2×RETURN real instructions, shape-preserving redirects in `checkStages` / `unload` / `worker.save`, and exactly 2 `AnimalCell.save()` call sites jar-wide. `AnimalSpawnGuardTest` (on/off): withdrawal on both unsafe/safe branches, 0,0,0 and normal construction untouched, grow/addBaby swallow only construction-failure NPEs. `MdcAnimalCellSaveTest` uses the real `AnimalCell→AnimalChunk→VirtualAnimal→IsoAnimal` serialization chain: off reproduces the vanilla exception escaping and a 0-byte file; on the exception does not escape, the old file is preserved bit-for-bit, and healthy cells overwrite normally. Full build and two install round-trips passed. **The real `IsoAnimal` constructor cannot be built in the test JVM, so the constructor tail call has structural verification only, not execution verification.**
 
-Production acceptance: when `[AnimalSpawnGuard] ctor failed` / `skip grow` appears, check position and reason; `this.adef is null`, `AnimalData.getBreed` NPEs and new `AnimalCell.load> Exception` files should stop; `[AnimalCellSave] serialize failed` should be 0 — if it appears, some other broken animal still reaches the save, but the old file was preserved.
+**Buffer overflow (2026-12-22)**: `SliceY.SliceBuffer` is a fixed 10,485,760 bytes and every animal in a cell goes through it; too many animals throw `BufferOverflowException`. Two runs on a vanilla 42.23.0 dedicated server (without this patch, only our test automation mod loaded, filled with rats): with 7,304 / 7,294 animals the file was 8,838,247 / 8,830,559 bytes; with 9,801 / 9,694 animals the save threw, the file became 0 bytes, and none of the original animals were left after a restart. In that case this patch keeps the old file and logs `serialize failed … BufferOverflowException`, but it **does not enlarge the buffer**: until the number drops, new changes in that cell cannot be saved and a restart goes back to the last successful save. This happened on the production server in December 2026 because of an unattended rat ranch (one file at 10,468,656 bytes). `scripts/animal-save-watch.py` warns when a file reaches 8 MiB.
+
+Production acceptance: when `[AnimalSpawnGuard] ctor failed` / `skip grow` appears, check position and reason; `this.adef is null`, `AnimalData.getBreed` NPEs and new `AnimalCell.load> Exception` files should stop; `[AnimalCellSave] serialize failed` should be 0 — if it appears with `BufferOverflowException`, see "Buffer overflow" above; otherwise some other broken animal still reaches the save. Either way the old file was preserved.
 
 ### 42.21 re-validation (2026-09-28)
 
@@ -3316,7 +3318,8 @@ animal. The hook itself was intact: its record is bit-identical in all three sav
   carcass. Only apop saves are affected; network packets stay vanilla (the snapshot after reattaching already carries 1).
 - Every check (flag, the three tail fields matching the carcass's current values, remaining capacity) runs before anything is modified. On any mismatch
   it throws `IOException`, W37 keeps the previous file and retries later; a record known to be wrong is never committed. `SliceY.SliceBuffer` is a fixed
-  10 MiB and the affected cell is 124 KB, so running out of room is theoretical.
+  10 MiB and the affected cell is 124 KB, far from the limit. A cell with more than eight thousand animals really can run out of room (2az, "Buffer
+  overflow"); W37 keeps the previous file in that case too.
 - Depends on W37: with W37 off, vanilla opens (truncates) the file before serializing, so a thrown exception would leave a truncated file; the patch turns
   itself off in that case.
 - Without coordinates (both axes 0, the same test vanilla `reattachBackToHook` uses) it saves as vanilla and counts `noCoords`. That cannot happen in
