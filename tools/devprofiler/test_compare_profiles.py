@@ -209,6 +209,8 @@ with tempfile.TemporaryDirectory() as tmp:
             ("never", ",30,", ",0,", "呼叫 0 次卻有一列 → 中止"),
             ("throws", ",0\n", ",31\n", "例外比次數多 → 中止"),
             ("own", "4.000000", "5.000001", "自身比總計大 → 中止"),
+            ("nolongest", "2.000000", "0.000000", "有總計但最久是 0 → 中止"),
+            ("peak", "2.000000", "0.166666", "每次都最久也湊不到總計 → 中止"),
             ("longest", "2.000000", "5.000001", "最久比總計大 → 中止")):
         broken = capture_dir(tmp, name, HEADER + FINE.replace(old, new), dict(META, rowsWritten=1))
         out = rejects(label, lambda p=broken: cp.load_rows(os.path.join(p, "summary.csv")))
@@ -226,6 +228,7 @@ with tempfile.TemporaryDirectory() as tmp:
     print("情境四：metadata 的 durationSeconds 必須是有限正數")
     for name, duration, label in (("inf_dur", float("inf"), "Infinity → 中止"),
                                   ("nan_dur", float("nan"), "NaN → 中止"),
+                                  ("tiny_dur", 1e-320, "小到除出來是無限大 → 中止"),
                                   ("zero_dur", 0, "0 秒 → 中止")):
         bad = capture_dir(tmp, name, HEADER + ROW,
                           dict(META, durationSeconds=duration, rowsWritten=1))
@@ -246,7 +249,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for keys, values in ((("dropped", "unfinished", "unattributed", "rowsWritten", "threads", "sourceLimit",
                            "engineThreadId"), ("oops", "2", -2, 1.5, True, None, [], 10 ** 400)),
                          (("sourceLimit", "engineThreadId"), (0,)),
-                         (("requestedSeconds",), ("60", 0, -1, None, float("nan"), float("inf"), 10 ** 400)),
+                         (("requestedSeconds",), ("60", 0, -1, 1e-320, None, float("nan"), float("inf"), 10 ** 400)),
                          (("captureId", "side", "pzVersion", "jvmVersion", "patchVersion", "filter"), ([], {}, 5, None)),
                          (("startUtc", "endUtc"), ("oops", "", 5, None, "2026-13-20T20:58:32Z", "2026-12-20T25:58:32Z",
                                                    "2026-12-20T20:58:32", "2026-12-20T20:58:32Z\n")),
@@ -326,7 +329,7 @@ with tempfile.TemporaryDirectory() as tmp:
            + row("MiniMap", "42/media/lua/client/Tiny.lua", 3, "tick", 1, 0.03, 0.03, 0.03)
            + row("MiniMap", "42/media/lua/client/Zero.lua", 4, "none", 1, 0, 0, 0)
            + row("named", "<named>", 0, "Map:draw", 60, 60, 60, 1)
-           + row("?", "<unknown>", 0, "lost", 6, 40, 40, 1))
+           + row("?", "<unknown>", 0, "lost", 40, 40, 40, 1))
     single = capture_dir(tmp, "single", LUA, FULL)
     code, text, _ = run_main(single)
     check(code == 0 and "42.23.0 bda9fe80f6（Java 25.0.5.1）" in text and "多人連線的客戶端" in text
@@ -388,7 +391,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check(len(longest(run_main(spiky, "--top", "2", "--sort", "calls")[1])) == 2, "--top 也管得到單次最久")
 
     print("情境九：兩份對照的 MOD 差異與合計")
-    OTHER = LUA.replace("120,200.000000,200", "120,320.000000,320") \
+    OTHER = LUA.replace("120,200.000000,200.000000,2.5", "120,320.000000,320.000000,3.0") \
         .replace("named,<named>,0,Map:draw", "NewMod,42/media/lua/N.lua,1,x")
     second = capture_dir(tmp, "second", OTHER, FULL)
     code, text, _ = run_main(single, second)
@@ -575,12 +578,20 @@ with tempfile.TemporaryDirectory() as tmp:
             "D:private.lua", "file:///private/x.lua", "~/private/x.lua", " /private/x.lua")):
         code, text, err = run_main(capture_dir(tmp, "abs%d" % n, HEADER + row(mod, path, 1, "f", 1, 5, 5, 5),
                                                dict(FULL, rowsWritten=1)))
-        check(code == 0 and "rivate" not in text + err and text.count("（本機路徑略）") == 3, "%s 的 %s：整欄遮掉" % (mod, path))
+        check(code == 0 and "rivate" not in text + err and len(re.findall(r"（本機路徑略 #\d+）", text)) == 3,
+              "%s 的 %s：整欄遮掉" % (mod, path))
         path = capture_dir(tmp, "cut%d" % n, HEADER + row(mod, path.replace("x.lua", "media/lua/My UI.lua"), 1, "f", 1, 5, 5, 5),
                            dict(FULL, rowsWritten=1))
         if "media" in open(os.path.join(path, "summary.csv"), encoding="utf-8").read():
             text = run_main(path)[1] + run_main(path, path)[1]
             check("rivate" not in text and "  media/lua/My UI.lua" in text, "切得出 media/lua/ 的只留後面")
+    # 遮掉名稱後仍是兩個檔案：各自一列、編號不同；兩份比較時同一個檔案對得上
+    twofold = capture_dir(tmp, "twofold", HEADER + row("MiniMap", "/My Games/Example/Alpha.lua", 1, "Add", 1, 180, 180, 180)
+                          + row("MiniMap", "/My Games/Example/Beta.lua", 1, "Add", 1, 100, 100, 100), dict(FULL, rowsWritten=2))
+    text = run_main(twofold)[1]
+    marks = re.findall(r"（本機路徑略 #\d+）", text)
+    check(len(set(marks)) == 2 and len(marks) == 6 and "Example" not in text, "遮掉的不同檔案不併成一列")
+    check(len(set(re.findall(r"（本機路徑略 #\d+）", run_main(twofold, twofold)[1]))) == 2, "兩份比較：同一個遮掉的檔案是同一列")
     labels = capture_dir(tmp, "labels", HEADER + row("named", "<named>", 0, "Map:draw", 1, 5, 5, 5)
                          + row("SomeMod", "42/media/lua/client/B.lua", 1, "C:x", 1, 5, 5, 5), dict(FULL, rowsWritten=2))
     check("本機路徑略" not in run_main(labels)[1] + run_main(labels, labels)[1], "標籤與函式名裡的冒號不當成路徑")

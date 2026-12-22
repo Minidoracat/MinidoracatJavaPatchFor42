@@ -107,6 +107,7 @@ LANG = "zh"
 TEXT = {
     # 共用
     "path_hidden": ("（本機路徑略）", "(local path hidden)"),
+    "file_hidden": ("（本機路徑略 #%(n)d）", "(local path hidden #%(n)d)"),
     "this_capture": ("這份錄製", "This capture"),
     "title_name": ("%(tag)s：%(name)s", "%(tag)s: %(name)s"),
     "none": ("沒有", "none"),
@@ -138,6 +139,8 @@ TEXT = {
                         "Use the tool version that belongs to the capture, or record again."),
     "meta_defects": ("%(tag)s：metadata（schemaVersion=1）格式缺損：",
                      "%(tag)s: metadata (schemaVersion=1) is damaged:"),
+    "meta_rows": ("  - rowsWritten 比 sourceLimit 大，但核心最多只收 sourceLimit 列",
+                  "  - rowsWritten is larger than sourceLimit, although the core never keeps more rows than that"),
     "meta_duration": ("  - durationSeconds 不是有限正數（實際錄製時長，每秒成本全靠它）",
                       "  - durationSeconds is not a finite positive number (the actual length, needed for every "
                       "per-second value)"),
@@ -164,9 +167,9 @@ TEXT = {
                        "The CSV is cut off or its columns are shifted. Missing values are not filled with 0, because "
                        "that would make missing cost look like an improvement."),
     "cell_format": ("%(where)s 應該是%(want)s。", "%(where)s should be %(want)s."),
-    "row_order": ("%(file)s 第 %(line)d 行的數字互相矛盾（應為：次數 ≥ 1、例外 ≤ 次數、自身 ≤ 總計、最久 ≤ 總計）。",
+    "row_order": ("%(file)s 第 %(line)d 行的數字互相矛盾（應為：次數 ≥ 1、例外 ≤ 次數、自身 ≤ 總計、最久 ≤ 總計 ≤ 次數 × 最久）。",
                   "%(file)s line %(line)d contradicts itself (expected: calls >= 1, thrown <= calls, "
-                  "self <= total, max <= total)."),
+                  "self <= total, max <= total <= calls x max)."),
     "csv_broken": ("這份 summary.csv 已被改過或寫壞了，拒絕讀取。",
                    "This summary.csv was changed or damaged, so it is not read."),
     "csv_missing": ("找不到 summary.csv：%(file)s", "summary.csv not found: %(file)s"),
@@ -568,6 +571,9 @@ class Unreadable(ValueError):
     """訊息已經是給使用者看的文字，可以直接印。"""
 
 
+HIDDEN = {}  # 遮掉的檔案 → 這次報表裡的編號：不同檔案遮成同一段字就會併成一列
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         super().error(clean(message))
@@ -629,7 +635,7 @@ def is_count(value):
 
 def is_seconds(value):
     # json 會把 NaN／Infinity 解析成 float，整數也可能大到不能換成 float；NaN 和誰比都是 False
-    return type(value) in (int, float) and 0 < value <= sys.float_info.max
+    return type(value) in (int, float) and 1e-9 <= value <= sys.float_info.max  # 核心以奈秒計時
 
 
 def is_error(value):
@@ -670,6 +676,8 @@ def meta_defects(data):
         found.append(t("meta_window"))
     if "dropped" in data and data["dropped"] < data.get("unfinished", 0):
         found.append(t("meta_unfinished"))
+    if "sourceLimit" in data and data.get("rowsWritten", 0) > data["sourceLimit"]:
+        found.append(t("meta_rows"))
     # 核心：complete = dropped == 0 && error == null，而 dropped 已含 unfinished
     lost = bool(data.get("dropped") or data.get("unfinished") or data.get("error"))
     if data["complete"] == lost and (lost or "dropped" in data and "error" in data):
@@ -756,7 +764,8 @@ def load_rows(csv_path, *, details=False):
             if "line" in fields:
                 cell(csv_path, lineno, "line", row["line"])
             if values["calls"] < 1 or values["thrown"] > values["calls"] \
-                    or max(values["exclusive_ms"], values["max_ms"]) > values["inclusive_ms"]:
+                    or max(values["exclusive_ms"], values["max_ms"]) > values["inclusive_ms"] \
+                    or values["inclusive_ms"] > values["calls"] * values["max_ms"] + 5e-7:  # 差半奈秒以內是捨入
                 die(t("row_order", file=file, line=lineno), t("csv_broken"))
             for field in SUM_FIELDS:
                 slot[field] += values[field]
@@ -842,9 +851,9 @@ def group_kind(row):
 
 
 def show_file(mod, file):
-    """遊戲安裝位置不印：絕對路徑只留 media/lua/ 以後，切不出來就整欄遮掉。"""
+    """遊戲安裝位置不印：絕對路徑只留 media/lua/ 以後，切不出來就整欄遮掉，只留編號。"""
     file = file_key(mod, file)
-    return t("path_hidden") if ABSOLUTE.match(file) else file
+    return t("file_hidden", n=HIDDEN.setdefault(file, len(HIDDEN) + 1)) if ABSOLUTE.match(file) else file
 
 
 def by_mod(row):
