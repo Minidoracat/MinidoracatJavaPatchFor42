@@ -28,6 +28,7 @@ public final class MdcProfilerJfrTest {
             Path real = realCaptureIsConsistent();
             readFailuresAreShortCodes(real);
             writeFailureKeepsLuaComplete();
+            failedReplaceKeepsTheOldFile();
             loadingThreadStartStillNamesTheGameThread();
             System.out.println("PASS profiler engine summary: recursion/self/total, thread and window filter, ranking union, hidden class names, real JFR counts, and read/write failures that leave the Lua result complete");
         } finally { clean(cache); }
@@ -198,5 +199,18 @@ public final class MdcProfilerJfrTest {
                 && !meta.has("engineRowsWritten") && "write".equals(snapshot().get("engineError")) && !snapshot().containsKey("engineRows"),
                 "a failed engine.csv was not reported: " + meta);
         require(!Files.exists(directory.resolve("engine.csv.tmp")) && !Files.exists(directory.resolve("metadata.json.tmp")), "the failed write left its temporary file");
+    }
+
+    /** 換名失敗時原本那份要還在。別的程式開著 .tmp 會讓 Windows 搬不動；其他系統擋不住，就只驗換成功。 */
+    private static void failedReplaceKeepsTheOldFile() throws Exception {
+        Path target = Files.createTempDirectory("mdc-replace").resolve("metadata.json");
+        MdcProfiler.replace(target, "old");
+        String expected = "new";
+        try (var held = new java.io.RandomAccessFile(target + ".tmp", "rw")) {
+            MdcProfiler.replace(target, "new");
+        } catch (java.io.IOException e) {
+            expected = "old";
+        }
+        require(Files.readString(target).equals(expected), "a failed replace lost the previous file");
     }
 }

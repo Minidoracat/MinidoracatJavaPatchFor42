@@ -22,10 +22,10 @@ function Get-DistProblem {
     foreach ($name in @('manifest.txt', 'agent-manifest.txt', 'mdc-javapatch-agent.jar', 'install.sh', 'uninstall.sh', 'manage-server.sh', 'mdc-i18n-server.tsv')) {
         if (-not (Test-Path "$R\dist\$name")) { return "缺 dist\${name}：先跑 build.ps1" }
     }
-    $prodJarLine = Get-Content "$R\dist\agent-manifest.txt" | Where-Object { $_ -like "jar`t*" } | Select-Object -First 1
-    if (-not $prodJarLine -or ($prodJarLine -split "`t")[1] -ne $jarSha) {
-        return "dist\ 不是用目前的 work\projectzomboid.jar 建的：先重跑 build.ps1"
-    }
+    $prod = @{}
+    foreach ($line in Get-Content "$R\dist\agent-manifest.txt") { $key, $value = $line -split "`t"; $prod[$key] = $value }
+    if ($prod['jar'] -ne $jarSha) { return "dist\ 不是用目前的 work\projectzomboid.jar 建的：先重跑 build.ps1" }
+    if ($prod['agent'] -ne (Get-FileHash -Algorithm SHA256 "$R\dist\mdc-javapatch-agent.jar").Hash) { return "dist\ 的 agent jar 和 agent-manifest.txt 對不上：先重跑 build.ps1" }
 }
 $distProblem = Get-DistProblem
 if (-not $ProfilerOnly -and $distProblem) { throw "$distProblem（差分斷言要用正式包）" }

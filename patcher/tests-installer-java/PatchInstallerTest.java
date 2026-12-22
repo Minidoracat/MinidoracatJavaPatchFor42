@@ -439,7 +439,10 @@ public final class PatchInstallerTest {
         has("Remove PZ_Optimization first");
         eq(out.contains("install the compatible version instead"), false, "pzopt + foreign loose class: status does not recommend compat");
         // 資料夾讀不到：安裝以代碼 7 停止、不改檔案、說出是哪個資料夾；status 照樣印完，只多一條警告
-        for (String dir : List.of("pzopt/overrides/zombie", "pzopt/branches/zombie", "zombie/iso")) {
+        List<String> closedDirs = new ArrayList<>(List.of("pzopt/overrides/zombie", "pzopt/branches/zombie", "zombie/iso"));
+        // agent jar 的上層進不去：不能當成沒有 agent（Windows 的 deny 只擋列目錄，讀得到檔案屬性）
+        if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) closedDirs.add("pzopt/agent");
+        for (String dir : closedDirs) {
             fresh();
             pzopt("overrides", "zombie/iso/IsoCell");
             pzopt("branches", "zombie/iso/IsoCell");

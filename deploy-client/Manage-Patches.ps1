@@ -928,7 +928,14 @@ function Get-JarPackages([string]$jarPath) {
     return $set
 }
 
-# 掃 class 用的列目錄。讀不到就以代碼 7 停止：不能證明沒有衝突，不能當成裡面沒有檔案
+# 掃 class 用的「在不在」與列目錄。讀不到就以代碼 7 停止：不能證明沒有衝突，不能當成裡面沒有檔案
+function Test-ScanPath([string]$path, [string]$type) {
+    try {
+        return Test-Path -LiteralPath $path -PathType $type -ErrorAction Stop
+    } catch {
+        Fail $EXIT_CONFLICT (T 'win.conflict.unreadable' @{ path = "$path`n$($_.Exception.Message)" })
+    }
+}
 function Get-ScanItems([string]$dir, [switch]$Recurse) {
     try {
         return @(Get-ChildItem -LiteralPath $dir -Recurse:$Recurse -Force -ErrorAction Stop)
@@ -945,7 +952,7 @@ function Get-LooseClasses([string]$gameRoot, $jarPackages) {
     $found = @()
     foreach ($t in $tops.Keys) {
         $dir = Join-Path $rootFull $t
-        if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+        if (-not (Test-ScanPath $dir Container)) { continue }
         foreach ($f in (Get-ScanItems $dir -Recurse)) {
             if (-not $f.PSIsContainer -and $f.Extension -eq '.class') { $found += $f.FullName.Substring($rootFull.Length + 1).Replace('\', '/') }
         }
@@ -960,11 +967,11 @@ function Get-LooseClasses([string]$gameRoot, $jarPackages) {
 # JVM 會順著連結載入它，衝突是真的。回傳遊戲根相對路徑（pzopt/…）。
 function Get-PzoptOverlaps([string]$gameRoot, $patched) {
     $rootFull = [System.IO.Path]::GetFullPath($gameRoot).TrimEnd('\')
-    if (-not (Test-Path -LiteralPath (Join-Path $rootFull 'pzopt\agent\pzopt-agent.jar') -PathType Leaf)) { return @() }
+    if (-not (Test-ScanPath (Join-Path $rootFull 'pzopt\agent\pzopt-agent.jar') Leaf)) { return @() }
     $found = @{}
     foreach ($sub in @('overrides', 'branches')) {
         $dir = Join-Path $rootFull "pzopt\$sub"
-        if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+        if (-not (Test-ScanPath $dir Container)) { continue }
         # Windows PowerShell 5.1 的 -Recurse 會走進 junction，所以自己一層一層走
         $queue = New-Object System.Collections.Queue
         $queue.Enqueue((New-Object System.IO.DirectoryInfo $dir))
@@ -2369,23 +2376,23 @@ function Invoke-Status {
         $pzopt = @()
         try {
             if ($installed.Count -gt 0) { $pzopt = @(Get-PzoptOverlaps $GameRoot (Get-PatchedClassSet $Manifest $installed)) }
+            if ($pzopt.Count -gt 0) {
+                $hasFullFix = @($installed | Where-Object { $_ -like 'client-fixes-*' -and $_ -ne 'client-fixes-compat' }).Count -gt 0
+                $compatOk = $false
+                if ($hasFullFix -and $null -ne $foreign -and (Get-Module $Manifest 'client-fixes-compat')) {
+                    $swapped = @($installed | ForEach-Object { if ($_ -like 'client-fixes-*') { 'client-fixes-compat' } else { $_ } })
+                    $compatSet = Get-PatchedClassSet $Manifest $swapped
+                    # 別人的 loose class 也會讓相容版裝不上（和安裝時同一套判斷）
+                    $blocked = @($foreign | Where-Object { $_ -like 'zombie/mdc/*' -or $compatSet.ContainsKey(($_ -replace '\.class$', '').Split('$')[0]) })
+                    $compatOk = $blocked.Count -eq 0 -and @(Get-PzoptOverlaps $GameRoot $compatSet).Count -eq 0
+                }
+                if ($compatOk) {
+                    Write-Warn2 (T 'win.status.pz-optimization-also-replaces-classes' @{ pzopt = $($pzopt[0]) })
+                } else {
+                    Write-Warn2 (T 'win.status.pz-optimization-also-replaces-classes-2' @{ pzopt = $($pzopt[0]) })
+                }
+            }
         } catch { $script:FailCode = $null; Write-Warn2 $_.Exception.Message }
-        if ($pzopt.Count -gt 0) {
-            $hasFullFix = @($installed | Where-Object { $_ -like 'client-fixes-*' -and $_ -ne 'client-fixes-compat' }).Count -gt 0
-            $compatOk = $false
-            if ($hasFullFix -and $null -ne $foreign -and (Get-Module $Manifest 'client-fixes-compat')) {
-                $swapped = @($installed | ForEach-Object { if ($_ -like 'client-fixes-*') { 'client-fixes-compat' } else { $_ } })
-                $compatSet = Get-PatchedClassSet $Manifest $swapped
-                # 別人的 loose class 也會讓相容版裝不上（和安裝時同一套判斷）
-                $blocked = @($foreign | Where-Object { $_ -like 'zombie/mdc/*' -or $compatSet.ContainsKey(($_ -replace '\.class$', '').Split('$')[0]) })
-                $compatOk = $blocked.Count -eq 0 -and @(Get-PzoptOverlaps $GameRoot $compatSet).Count -eq 0
-            }
-            if ($compatOk) {
-                Write-Warn2 (T 'win.status.pz-optimization-also-replaces-classes' @{ pzopt = $($pzopt[0]) })
-            } else {
-                Write-Warn2 (T 'win.status.pz-optimization-also-replaces-classes-2' @{ pzopt = $($pzopt[0]) })
-            }
-        }
         Write-Info (T 'win.status.this-package-offers-game' @{ packageversion = $(Get-Prop $Manifest 'packageVersion' (T 'win.install.not-specified')); gameversion = $(Get-Prop $Manifest 'gameVersion' '?') })
         foreach ($m in (ConvertTo-Array (Get-Prop $Manifest 'modules'))) {
             $id = Get-Prop $m 'id'

@@ -585,12 +585,12 @@ public final class MdcProfiler {
         replace(capture.output.resolve("metadata.json"), metadata.toString(2));
     }
 
-    /** 先寫 .tmp 再換名：寫到一半失敗時，不會留下看起來像成品的半截檔。 */
+    /** 先寫 .tmp 再換名：寫到一半失敗時，不會留下看起來像成品的半截檔。要用 ATOMIC_MOVE：REPLACE_EXISTING 是先刪舊檔再搬，搬失敗時連舊的那份都沒了。 */
     static void replace(Path target, String text) throws IOException {
         Path partial = target.resolveSibling(target.getFileName() + ".tmp");
         try {
             Files.writeString(partial, text, StandardCharsets.UTF_8);
-            Files.move(partial, target, StandardCopyOption.REPLACE_EXISTING);
+            Files.move(partial, target, StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException | RuntimeException e) {
             try { Files.deleteIfExists(partial); } catch (IOException ignored) { /* 留下 .tmp 不會被當成成品 */ }
             throw e;

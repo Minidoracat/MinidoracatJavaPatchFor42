@@ -10,11 +10,13 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.security.MessageDigest;
@@ -641,7 +643,14 @@ public final class PatchInstaller {
      */
     private Map<String, String> pzoptClasses() {
         Map<String, String> found = new TreeMap<>();
-        if (!Files.isRegularFile(root.resolve("pzopt/agent/pzopt-agent.jar"))) return found;
+        // 不用 isRegularFile：沒有權限時它也回 false，會把看不到 agent 當成沒有 agent
+        try {
+            if (!Files.readAttributes(root.resolve("pzopt/agent/pzopt-agent.jar"), BasicFileAttributes.class).isRegularFile()) return found;
+        } catch (AccessDeniedException e) {
+            throw new Fail(CONFLICT, T("nix.conflict.unreadable", "path", e.getMessage()));
+        } catch (IOException e) {
+            return found;
+        }
         for (String sub : List.of("overrides", "branches")) {
             Path d = root.resolve(PZOPT + sub);
             for (Path f : classFiles(d)) {

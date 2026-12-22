@@ -17,6 +17,7 @@ import java.util.regex.Pattern;
 import jdk.jfr.consumer.RecordedClass;
 import jdk.jfr.consumer.RecordedEvent;
 import jdk.jfr.consumer.RecordedFrame;
+import jdk.jfr.consumer.RecordedMethod;
 import jdk.jfr.consumer.RecordedStackTrace;
 import jdk.jfr.consumer.RecordedThread;
 import jdk.jfr.consumer.RecordingFile;
@@ -102,9 +103,10 @@ final class MdcProfilerJfr {
     private static List<String> names(List<RecordedFrame> frames) {
         List<String> names = new ArrayList<>(frames.size());
         for (RecordedFrame frame : frames) {
-            // JFR API 允許沒有類別（非 Java frame）：一個讀不出名稱的 frame 不該讓整份摘要作廢
-            RecordedClass type = frame.getMethod().getType();
-            names.add(methodName(type == null ? "<unknown>" : type.getName(), frame.getMethod().getName()));
+            // JFR API 允許沒有方法或類別（非 Java frame）：一個讀不出名稱的 frame 不該讓整份摘要作廢
+            RecordedMethod method = frame.getMethod();
+            RecordedClass type = method == null ? null : method.getType();
+            names.add(type == null ? "<unknown>" : methodName(type.getName(), method.getName()));
         }
         return names;
     }

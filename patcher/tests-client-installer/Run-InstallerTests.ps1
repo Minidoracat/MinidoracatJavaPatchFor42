@@ -1849,6 +1849,16 @@ try {
         }
     }
 
+    # agent jar 的屬性都讀不到：不能當成沒有 agent
+    Reset-GameDir
+    & $SetPzopt 'zombie/iso/IsoChunk'
+    $denyList = New-Object System.Security.AccessControl.FileSystemAccessRule ([System.Security.Principal.WindowsIdentity]::GetCurrent().User), 'ReadAndExecute', 'ContainerInherit,ObjectInherit', 'None', 'Deny'
+    & $WithClosed 'pzopt/agent' {
+        $r = Invoke-Install @('client-fixes-standard') $PkgV1
+        Check ($r.Code -eq 7 -and $r.Out.Contains('讀不到下面的檔案或資料夾') -and $r.Out.Contains('pzopt-agent.jar')) 'pzopt/agent 讀不到：代碼 7，說出讀不到哪裡'
+        Check (-not (Test-Path -LiteralPath (GameFile '.mdc-patches')) -and (Test-JsonIsOriginal)) '沒有寫入任何東西'
+    }
+
     Start-Case '99c. branches 沒撞到、agent jar 不在、branches 是連結：不擋'
     Reset-GameDir
     & $SetPzopt 'zombie/iso/IsoCell' 'branches'
