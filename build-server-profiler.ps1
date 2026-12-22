@@ -17,15 +17,18 @@ function Assert-Ok([string]$step) {
 $JAR = "$R\work\projectzomboid.jar"
 if (-not (Test-Path $JAR)) { throw '缺 work\projectzomboid.jar' }
 $jarSha = (Get-FileHash -Algorithm SHA256 $JAR).Hash.ToLower()
-if (-not $ProfilerOnly) {
-    foreach ($need in @("$R\dist\manifest.txt", "$R\dist\agent-manifest.txt")) {
-        if (-not (Test-Path $need)) { throw "缺 $need：先跑 build.ps1（差分斷言要用正式包的 manifest）" }
+# dist\（正式包）不能拿來比對與互換的原因；可以用就什麼都不回
+function Get-DistProblem {
+    foreach ($name in @('manifest.txt', 'agent-manifest.txt', 'mdc-javapatch-agent.jar', 'install.sh', 'uninstall.sh', 'manage-server.sh', 'mdc-i18n-server.tsv')) {
+        if (-not (Test-Path "$R\dist\$name")) { return "缺 dist\${name}：先跑 build.ps1" }
     }
     $prodJarLine = Get-Content "$R\dist\agent-manifest.txt" | Where-Object { $_ -like "jar`t*" } | Select-Object -First 1
     if (-not $prodJarLine -or ($prodJarLine -split "`t")[1] -ne $jarSha) {
-        throw "dist\ 不是用目前的 work\projectzomboid.jar 建的：先重跑 build.ps1"
+        return "dist\ 不是用目前的 work\projectzomboid.jar 建的：先重跑 build.ps1"
     }
 }
+$distProblem = Get-DistProblem
+if (-not $ProfilerOnly -and $distProblem) { throw "$distProblem（差分斷言要用正式包）" }
 
 # Patcher／SmokeCheck 的 mode 名稱，也是各輸出資料夾的尾碼：兩種變體互不覆蓋
 $MODE = if ($ProfilerOnly) { 'server-profiler-only' } else { 'server-profiler' }
@@ -203,12 +206,12 @@ if (-not (Test-Path -LiteralPath $bash)) { throw "找不到 Git Bash（$bash）�
 $env:MDC_DIST_DIR = $DIST -replace '\\', '/'
 try { & $bash "$R\patcher\tests\install-roundtrip.sh" } finally { Remove-Item Env:MDC_DIST_DIR }
 Assert-Ok "install-roundtrip.sh（dist-$MODE）"
-if (Test-Path "$R\dist\agent-manifest.txt") {
+if (-not $distProblem) {
     $env:MDC_DIST_DIR = $DIST -replace '\\', '/'
     try { & $bash "$R\patcher\tests\variant-menu-smoke.sh" } finally { Remove-Item Env:MDC_DIST_DIR }
     Assert-Ok 'variant-menu-smoke.sh'
 } else {
-    Write-Host '  略過 variant-menu-smoke.sh：沒有 dist\（正式包），和正式包互換的選單測試這次沒跑'
+    Write-Host "  略過 variant-menu-smoke.sh（和正式包互換的選單測試）：$distProblem"
 }
 $scope = if ($ProfilerOnly) { '只有分析器，沒有任何修補' } else { '只給隔離測試服' }
 Write-Host "完成：dist-$MODE\mdc-javapatch-agent.jar ＋ agent-manifest.txt ＋ manifest.txt ＋ install/uninstall.sh ＋ manage-server.sh ＋ mdc-i18n-server.tsv（$version；$scope）"

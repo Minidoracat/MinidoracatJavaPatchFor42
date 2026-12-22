@@ -13,6 +13,7 @@
   "nix.conflict.pzopt": "PZ_Optimization też jako pierwszy zastępuje klasę łataną przez ten\npakiet, więc nie można nałożyć łatki:\n{path}",
   "nix.conflict.remove": "{why}\nUsuń tamtego moda całkowicie i zainstaluj ponownie; albo zostaw go\ni nie instaluj tego pakietu.",
   "nix.conflict.title": "Wykryto konflikt; zatrzymano (nie zmieniono żadnych plików)",
+  "nix.conflict.unreadable": "Nie można odczytać tego pliku lub folderu, więc nie wiadomo, czy są\nklasy kolidujące z tym pakietem. Sprawdź uprawnienia i uruchom\nponownie:\n{path}",
   "nix.dir.symlink": "{dir} jest dowiązaniem symbolicznym; nie zostanie ruszony.",
   "nix.done.fixes": "Poprawki klienta ({variant})",
   "nix.exit-code": "Kod zakończenia: {code}",

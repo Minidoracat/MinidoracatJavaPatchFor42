@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import se.krka.kahlua.j2se.J2SEPlatform;
 import se.krka.kahlua.vm.JavaFunction;
+import se.krka.kahlua.vm.KahluaTable;
 import se.krka.kahlua.vm.KahluaThread;
 import se.krka.kahlua.vm.LuaClosure;
 import zombie.Lua.LuaEventManager;
@@ -302,6 +303,17 @@ public final class MdcProfilerBehaviorTest {
             capture = field(MdcProfiler.class, "last").get(null);
             require(((Map<?, ?>) field(capture.getClass(), "events").get(capture)).isEmpty(), "the event index outlived the Lua reset");
             await(() -> !"saving".equals(snapshot().get("state")), "reset writer completion");
+
+            // 事件名截到 120 字時剛好落在表情符號中間：不能留半個字元，不然 summary.csv 寫不成 UTF-8、整份錄製匯出失敗
+            String longName = "M".repeat(112) + "\uD83D\uDE00";
+            LuaEventManager.AddEvent(longName);
+            lua.env.rawset("longEvent", ((KahluaTable) lua.env.rawget("Events")).rawget(longName));
+            lua.call(lua.compile("/mods/Probe/42/media/lua/client/emoji.lua", "longEvent.Add(function() return 6 end)"));
+            start(30, "emoji");
+            LuaEventManager.triggerEvent(longName);
+            requireName("emoji.lua", "Events." + "M".repeat(112));
+            stop();
+            require("complete".equals(snapshot().get("state")), "a cut surrogate pair broke the export: " + snapshot());
 
             // 索引滿了：多出來的維持 Add，來源名額與缺漏不受影響
             StringBuilder many = new StringBuilder();

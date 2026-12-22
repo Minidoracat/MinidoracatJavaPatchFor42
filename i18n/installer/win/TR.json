@@ -4,6 +4,7 @@
   "win.chad-text.game-folder-still-has-chad": "Oyun klasöründe hâlâ Chad Optimizer dosyaları\n(chadboot/ChadBoot.jar) var, ancak başlatma ayarlarında seçeneği\nyok, bu yüzden şu an yüklenmiyor (genellikle bir Steam\ngüncellemesi veya dosya doğrulaması orijinal ayarları geri\ngetirdiği ya da kaldırıldıktan sonra dosyalar kaldığı için).\nUyumlu sürüm dahil bu paketle birlikte kullanılamaz: tekrar\naçarsanız (kendi yükleyicisiyle veya ZombieBuddy üzerinden),\nbu paketin çoğu düzeltmesi çalışmaz. Yalnızca birini kullanmayı\nplanlıyorsanız devam edin.",
   "win.chad-text.this-time-nothing-was-installed": " Bu kez hiçbir şey kurulmadı ve hiçbir dosya değiştirilmedi.",
   "win.choice.please-enter": "Lütfen girin: {valid}",
+  "win.conflict.unreadable": "Bu dosya veya klasör okunamıyor; bu yüzden bu paketle çakışan class\nolup olmadığı bilinemiyor. İzinlerini denetleyip yeniden çalıştırın:\n{path}",
   "win.done.bat-note": "ProjectZomboid64.bat yamaları yüklemez.",
   "win.done.fixes": "İstemci düzeltmeleri ({variant})",
   "win.entry-image.file-matches-neither-before-nor": "Dosya ne önceki ne de sonraki sürümle eşleşiyor, bu yüzden\nüzerine yazılmayacak veya silinmeyecek: {rel}. Günlüğü ve yedeği\nsaklayın ve elle kontrol edin.",

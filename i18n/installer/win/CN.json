@@ -4,6 +4,7 @@
   "win.chad-text.game-folder-still-has-chad": "游戏文件夹中仍有 Chad Optimizer 的文件（chadboot/ChadBoot.jar），\n但启动设置里没有它的启动参数，因此目前不会加载（通常是因为 Steam\n更新或验证文件完整性恢复了原版启动设置，或移除后残留了文件）。它\n和本包不能一起使用，兼容版也不行：如果你之后重新启用它（重新运行\n它的安装程序，或通过 ZombieBuddy 启用），本包的大多数修复都会失\n效。仅在打算只使用其中一个时继续。",
   "win.chad-text.this-time-nothing-was-installed": "本次未安装，也没有修改任何文件。",
   "win.choice.please-enter": "请输入：{valid}",
+  "win.conflict.unreadable": "读不到下面的文件或文件夹，无法确认是否有与本包冲突的 class。\n请检查其权限后再运行一次：\n{path}",
   "win.done.bat-note": "ProjectZomboid64.bat 不会加载补丁。",
   "win.done.fixes": "客户端修复（{variant}）",
   "win.entry-image.file-matches-neither-before-nor": "文件既不符合修改前版本，也不符合修改后版本，因此不会覆盖或删除：\n{rel}。请保留 journal 和备份并手动检查。",

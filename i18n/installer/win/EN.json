@@ -4,6 +4,7 @@
   "win.chad-text.game-folder-still-has-chad": "The game folder still has Chad Optimizer's files\n(chadboot/ChadBoot.jar), but the launch settings do not have its launch\noption, so it does not load now (usually because a Steam update or file\nverification put the original launch settings back, or its files were\nleft after it was removed). It and this package cannot be used together,\nnot even the compatible version: if you turn it on again (by running its\ninstaller again, or through ZombieBuddy), most of this package's fixes\nstop taking effect. Continue only if you plan to use just one of them.",
   "win.chad-text.this-time-nothing-was-installed": " This time nothing was installed and no file was changed.",
   "win.choice.please-enter": "Please enter: {valid}",
+  "win.conflict.unreadable": "Cannot read this file or folder, so cannot tell whether its classes\nconflict with this package. Check its permissions and run this again:\n{path}",
   "win.done.bat-note": "ProjectZomboid64.bat does not load the patches.",
   "win.done.fixes": "Client fixes ({variant})",
   "win.entry-image.file-matches-neither-before-nor": "File matches neither the before nor the after version, so it will not be\noverwritten or deleted: {rel}. Keep the journal and backup and check it\nmanually.",

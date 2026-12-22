@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
@@ -608,18 +609,25 @@ public final class PatchInstaller {
         return set;
     }
 
+    /** d 底下的 .class（副檔名大小寫不分、不跟連結走）。有地方讀不到就以代碼 7 停止：不能證明沒有衝突。 */
+    private List<Path> classFiles(Path d) {
+        if (!Files.isDirectory(d, LinkOption.NOFOLLOW_LINKS)) return List.of();
+        try (Stream<Path> s = Files.walk(d)) {
+            return s.filter(f -> f.toString().toLowerCase(Locale.ROOT).endsWith(".class") && Files.isRegularFile(f, LinkOption.NOFOLLOW_LINKS)).toList();
+        } catch (IOException e) {
+            throw new Fail(CONFLICT, T("nix.conflict.unreadable", "path", e.getMessage()));
+        } catch (UncheckedIOException e) {
+            throw new Fail(CONFLICT, T("nix.conflict.unreadable", "path", e.getCause().getMessage()));
+        }
+    }
+
     /** jar 裡有的頂層 package 目錄底下的 .class（遊戲根相對、正斜線）。Mac 沒出過 loose class 版，全部都是外來的。 */
-    private List<String> looseClasses(Set<String> packages) throws IOException {
+    private List<String> looseClasses(Set<String> packages) {
         Set<String> tops = new TreeSet<>();
         for (String p : packages) tops.add(p.split("/")[0]);
         List<String> found = new ArrayList<>();
         for (String t : tops) {
-            Path d = root.resolve(t);
-            if (!Files.isDirectory(d, LinkOption.NOFOLLOW_LINKS)) continue;
-            try (Stream<Path> s = Files.walk(d)) {
-                s.filter(f -> f.toString().endsWith(".class") && Files.isRegularFile(f, LinkOption.NOFOLLOW_LINKS))
-                        .forEach(f -> found.add(root.relativize(f).toString().replace('\\', '/')));
-            }
+            for (Path f : classFiles(root.resolve(t))) found.add(root.relativize(f).toString().replace('\\', '/'));
         }
         found.sort(null);
         return found;
@@ -628,18 +636,16 @@ public final class PatchInstaller {
     /**
      * PZ_Optimization（42.22 起是 Java agent）會換的 class：agent jar 在場時 pzopt/overrides/（整個換掉）與 pzopt/branches/（把改寫併進原版 class；
      * 它的 branches 設定預設開、玩家可以關，有檔案就當它會換）底下的 .class。鍵是小寫的 class 檔相對路徑，值是遊戲根相對路徑；
-     * 兩個資料夾都有的只列一次，不跟著連結走，agent jar 不在（卸載殘留）就當沒有。
+     * 兩個資料夾都有的只列一次；agent jar 不在（卸載殘留）就當沒有。這兩個資料夾和裡面的連結不跟；
+     * pzopt 本身或 agent jar 是連結時照算：JVM 會順著連結載入它，衝突是真的。
      */
-    private Map<String, String> pzoptClasses() throws IOException {
+    private Map<String, String> pzoptClasses() {
         Map<String, String> found = new TreeMap<>();
-        if (!Files.isRegularFile(root.resolve("pzopt/agent/pzopt-agent.jar"), LinkOption.NOFOLLOW_LINKS)) return found;
+        if (!Files.isRegularFile(root.resolve("pzopt/agent/pzopt-agent.jar"))) return found;
         for (String sub : List.of("overrides", "branches")) {
             Path d = root.resolve(PZOPT + sub);
-            if (!Files.isDirectory(d, LinkOption.NOFOLLOW_LINKS)) continue;
-            try (Stream<Path> s = Files.walk(d)) {
-                s.filter(f -> f.toString().toLowerCase(Locale.ROOT).endsWith(".class") && Files.isRegularFile(f, LinkOption.NOFOLLOW_LINKS))
-                        .forEach(f -> found.putIfAbsent(d.relativize(f).toString().replace('\\', '/').toLowerCase(Locale.ROOT),
-                                root.relativize(f).toString().replace('\\', '/')));
+            for (Path f : classFiles(d)) {
+                found.putIfAbsent(d.relativize(f).toString().replace('\\', '/').toLowerCase(Locale.ROOT), root.relativize(f).toString().replace('\\', '/'));
             }
         }
         return found;
@@ -648,7 +654,7 @@ public final class PatchInstaller {
     static final String PZOPT = "pzopt/";
 
     /** 蓋到這些模組要換的 class（X.class、X$*.class，大小寫不分）或落在 zombie/mdc/ 的外來 class，加上 PZ_Optimization 也換的這類 class。 */
-    private List<String> conflicts(List<String> loose, List<String> targetIds) throws IOException {
+    private List<String> conflicts(List<String> loose, List<String> targetIds) {
         Set<String> patched = new TreeSet<>();
         for (String id : targetIds) {
             for (Object c : Json.arr(manifestModule(id).get("patchedClasses"), "patchedClasses")) {
@@ -1022,7 +1028,7 @@ public final class PatchInstaller {
         }
     }
 
-    private boolean compatFits(List<String> installed, List<String> requested, List<String> loose) throws IOException {
+    private boolean compatFits(List<String> installed, List<String> requested, List<String> loose) {
         if (manifestModule(COMPAT) == null) return false;
         if (requested.stream().noneMatch(r -> r.startsWith("client-fixes-") && !r.equals(COMPAT))) return false;
         List<String> swapped = new ArrayList<>();
@@ -1214,26 +1220,27 @@ public final class PatchInstaller {
                 styled("  " + T("nix.status.active", "option", expected), expected, C_DETAIL);
             }
         }
-        List<String> loose = looseClasses(jarPackages(jar));
-        if (!loose.isEmpty()) foreignWarning(loose);
+        Set<String> packages = jarPackages(jar);
+        List<String> loose = null; // null＝讀不到：狀態照印，只是不能說相容版沒有衝突
+        try {
+            loose = looseClasses(packages);
+            if (!loose.isEmpty()) foreignWarning(loose);
+        } catch (Fail e) {
+            warn(e.getMessage());
+        }
         otherAgentsNote(otherAgents(config.allOptions()));
         String chad = chadState(config);
         if (chad != null) warn(chadText(chad, false));
         if (manifest != null) {
             List<String> known = ids.stream().filter(id -> manifestModule(id) != null).toList();
-            List<String> pzopt = conflicts(List.of(), known);
-            if (!pzopt.isEmpty()) {
-                boolean hasFullFix = known.stream().anyMatch(id -> id.startsWith("client-fixes-") && !id.equals(COMPAT));
-                boolean compatOk = false;
-                if (hasFullFix && manifestModule(COMPAT) != null) {
-                    List<String> swapped = known.stream().map(id -> id.startsWith("client-fixes-") ? COMPAT : id).toList();
-                    compatOk = conflicts(List.of(), swapped).isEmpty();
+            try {
+                List<String> pzopt = conflicts(List.of(), known);
+                if (!pzopt.isEmpty()) {
+                    boolean compatOk = loose != null && compatFits(List.of(), known, loose);
+                    warn(T(compatOk ? "nix.status.pzopt-compat" : "nix.status.pzopt-remove", "file", pzopt.get(0)));
                 }
-                if (compatOk) {
-                    warn(T("nix.status.pzopt-compat", "file", pzopt.get(0)));
-                } else {
-                    warn(T("nix.status.pzopt-remove", "file", pzopt.get(0)));
-                }
+            } catch (Fail e) {
+                warn(e.getMessage());
             }
             info("  " + T("nix.status.offers", "version", Json.str(manifest, "packageVersion", "?"), "game", Json.str(manifest, "gameVersion", "?")));
             for (Map<String, Object> m : manifestModules()) {

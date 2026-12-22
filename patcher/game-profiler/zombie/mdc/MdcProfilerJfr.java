@@ -1,11 +1,7 @@
 package zombie.mdc;
 
-import java.io.BufferedWriter;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -18,6 +14,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
+import jdk.jfr.consumer.RecordedClass;
 import jdk.jfr.consumer.RecordedEvent;
 import jdk.jfr.consumer.RecordedFrame;
 import jdk.jfr.consumer.RecordedStackTrace;
@@ -25,7 +22,7 @@ import jdk.jfr.consumer.RecordedThread;
 import jdk.jfr.consumer.RecordingFile;
 
 /**
- * 引擎熱點摘要：匯出時在背景讀剛寫好的 capture.jfr，統計開錄那條執行緒（遊戲執行緒）的 jdk.ExecutionSample，寫成 engine.csv。
+ * 引擎熱點摘要：匯出時在背景讀剛寫好的 capture.jfr，統計遊戲主執行緒的 jdk.ExecutionSample，寫成 engine.csv。
  * 這是取樣到的方法占比，不是計時，也不分 MOD。分母只有 samples；逐方法的 total 會互相重疊，不能相加。
  * 讀取、解析、寫入失敗只讓 engineStatus 變成 error，不動 Lua 結果；VirtualMachineError 照常外拋。
  */
@@ -86,22 +83,18 @@ final class MdcProfilerJfr {
         } catch (RuntimeException e) {
             return failed("parse", e);
         }
-        Path target = directory.resolve("engine.csv"), partial = directory.resolve("engine.csv.tmp");
         try {
             List<Method> written = tally.ranked(FILE_ROWS);
-            try (BufferedWriter csv = Files.newBufferedWriter(partial, StandardCharsets.UTF_8)) {
-                csv.write("method,self_samples,total_samples\n");
-                for (Method row : written) csv.write(MdcProfiler.quote(row.name) + "," + row.self + "," + row.total + "\n");
-            }
-            Files.move(partial, target, StandardCopyOption.REPLACE_EXISTING);
+            StringBuilder csv = new StringBuilder("method,self_samples,total_samples\n");
+            for (Method row : written) csv.append(MdcProfiler.quote(row.name)).append(',').append(row.self).append(',').append(row.total).append('\n');
+            MdcProfiler.replace(directory.resolve("engine.csv"), csv.toString());
             return new MdcProfilerJfr(tally, written.size());
-        } catch (IOException e) {
-            try { Files.deleteIfExists(partial); } catch (IOException ignored) { /* 留下 .tmp 不會被當成成品 */ }
+        } catch (IOException | RuntimeException e) {
             return failed("write", e);
         }
     }
 
-    private static MdcProfilerJfr failed(String code, Exception e) {
+    static MdcProfilerJfr failed(String code, Exception e) {
         System.err.println("[MinidoracatDevProfiler] engine summary failed (" + code + "): " + MdcProfiler.brief(e));
         return new MdcProfilerJfr(code);
     }
@@ -109,7 +102,9 @@ final class MdcProfilerJfr {
     private static List<String> names(List<RecordedFrame> frames) {
         List<String> names = new ArrayList<>(frames.size());
         for (RecordedFrame frame : frames) {
-            names.add(methodName(frame.getMethod().getType().getName(), frame.getMethod().getName()));
+            // JFR API 允許沒有類別（非 Java frame）：一個讀不出名稱的 frame 不該讓整份摘要作廢
+            RecordedClass type = frame.getMethod().getType();
+            names.add(methodName(type == null ? "<unknown>" : type.getName(), frame.getMethod().getName()));
         }
         return names;
     }

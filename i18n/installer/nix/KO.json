@@ -13,6 +13,7 @@
   "nix.conflict.pzopt": "PZ_Optimization도 이 패키지가 패치하는 class를 먼저 대체하므로\n패치를 적용할 수 없습니다:\n{path}",
   "nix.conflict.remove": "{why}\n해당 모드를 완전히 제거한 뒤 다시 설치하거나,\n그 모드를 유지하고 이 패키지를 설치하지 마십시오.",
   "nix.conflict.title": "충돌이 감지되어 중단되었습니다 (변경된 파일 없음)",
+  "nix.conflict.unreadable": "다음 파일 또는 폴더를 읽을 수 없어 이 패키지와 충돌하는 class가\n있는지 확인할 수 없습니다. 권한을 확인한 뒤 다시 실행하십시오:\n{path}",
   "nix.dir.symlink": "{dir} 폴더는 심볼릭 링크이므로 건드리지 않습니다.",
   "nix.done.fixes": "클라이언트 수정 ({variant})",
   "nix.exit-code": "종료 코드: {code}",

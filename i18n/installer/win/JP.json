@@ -4,6 +4,7 @@
   "win.chad-text.game-folder-still-has-chad": "ゲームフォルダに Chad Optimizer のファイル（chadboot/ChadBoot.jar）\nが残っていますが、起動設定に起動オプションがないため現在は読み込ま\nれません（通常は Steam の更新や整合性の確認で起動設定が戻ったか、\n削除後にファイルが残ったため）。互換版を含め本パッケージとは併用\nできません: 再度有効にすると（インストーラー再実行や ZombieBuddy\n経由）、本パッケージのほとんどの修正が効かなくなります。どちらか\n一方だけを使う予定の場合のみ続行してください。",
   "win.chad-text.this-time-nothing-was-installed": "今回はインストールせず、ファイルも変更していません。",
   "win.choice.please-enter": "入力してください: {valid}",
+  "win.conflict.unreadable": "次のファイルまたはフォルダを読み込めず、本パッケージと競合する\nclass の有無を確認できません。権限を確認してから再実行してください:\n{path}",
   "win.done.bat-note": "ProjectZomboid64.bat はパッチを読み込みません。",
   "win.done.fixes": "クライアント修正（{variant}）",
   "win.entry-image.file-matches-neither-before-nor": "ファイルが変更前とも変更後とも一致しないため、上書き・削除は\n行いません: {rel}。ジャーナルとバックアップを残し、手動で確認して\nください。",

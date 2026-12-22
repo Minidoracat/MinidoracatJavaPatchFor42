@@ -4,6 +4,7 @@
   "win.chad-text.game-folder-still-has-chad": "La carpeta del juego aún tiene archivos de Chad Optimizer\n(chadboot/ChadBoot.jar), pero los ajustes de inicio no tienen su\nopción de inicio, así que ahora no se carga (normalmente porque\nuna actualización de Steam o una verificación de archivos restauró\nlos ajustes de inicio, o quedaron archivos al quitarlo). No se\npuede usar junto con este paquete, ni siquiera la versión\ncompatible: si lo vuelves a activar (ejecutando su instalador de\nnuevo o mediante ZombieBuddy), la mayoría de las correcciones de\neste paquete dejarán de aplicarse. Continúa solo si planeas usar\nsolo uno de los dos.",
   "win.chad-text.this-time-nothing-was-installed": " Esta vez no se instaló nada ni se modificó ningún archivo.",
   "win.choice.please-enter": "Escribe: {valid}",
+  "win.conflict.unreadable": "No se puede leer este archivo o carpeta, así que no se sabe si hay\nclases en conflicto con este paquete. Revisa los permisos y vuelve a\nejecutarlo:\n{path}",
   "win.done.bat-note": "ProjectZomboid64.bat no carga los parches.",
   "win.done.fixes": "Correcciones de cliente ({variant})",
   "win.entry-image.file-matches-neither-before-nor": "El archivo no coincide ni con la versión anterior ni con la\nposterior, así que no se sobrescribirá ni borrará: {rel}. Conserva\nel diario y la copia de seguridad y revísalo a mano.",

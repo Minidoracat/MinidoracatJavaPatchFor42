@@ -13,6 +13,7 @@
   "nix.conflict.pzopt": "PZ_Optimization 也換本包要修補的 class，而且它先換，本包換不上：{path}",
   "nix.conflict.remove": "{why}請先把那個 MOD 完整移除後再安裝，或保留它、不裝本包。",
   "nix.conflict.title": "偵測到衝突，已中止（沒有任何檔案被更動）",
+  "nix.conflict.unreadable": "讀不到下面的檔案或資料夾，無法確認有沒有和本包衝突的 class。\n請檢查它的權限後再執行一次：\n{path}",
   "nix.dir.symlink": "{dir} 是符號連結，不會處理。",
   "nix.done.fixes": "客戶端修復（{variant}）",
   "nix.exit-code": "結束代碼：{code}",

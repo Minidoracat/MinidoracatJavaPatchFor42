@@ -6,6 +6,7 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -29,6 +30,7 @@ import jdk.jfr.Recording;
 import org.json.JSONObject;
 import se.krka.kahlua.vm.LuaClosure;
 import se.krka.kahlua.vm.Prototype;
+import zombie.GameWindow;
 import zombie.Lua.LuaEventManager;
 import zombie.ZomboidFileSystem;
 import zombie.core.Core;
@@ -400,10 +402,10 @@ public final class MdcProfiler {
                     if (labels.isEmpty() || !labels.getLast().equals(label)) labels.add(label);
                 }
             }
-            return index;
         } catch (RuntimeException e) {
-            return new IdentityHashMap<>();
+            System.err.println("[MinidoracatDevProfiler] event names incomplete: " + brief(e));
         }
+        return index;
     }
 
     private static Source sourceLocked(Capture capture, Prototype prototype) {
@@ -483,7 +485,8 @@ public final class MdcProfiler {
                 if (capture.closed) return;
                 capture.closed = true;
                 capture.endNs = System.nanoTime();
-                capture.endUtc = Instant.now().toString();
+                // 由單調時鐘推：錄製中系統校時的話，兩次 Instant.now() 之間不是實際錄製長度，引擎樣本的時間窗會跟著錯
+                capture.endUtc = Instant.parse(capture.startUtc).plusNanos(capture.endNs - capture.startNs).toString();
                 capture.stopReason = reason;
                 if (error != null && capture.error == null) capture.error = error;
                 capture.unfinished = capture.openSelected - (excused == null ? 0 : openOn(excused, capture));
@@ -532,27 +535,18 @@ public final class MdcProfiler {
             capture.recording.stop();
             capture.recording.dump(capture.output.resolve("capture.jfr"));
             capture.recording.close();
+            // 先存一份沒有引擎摘要的：這條是 daemon 執行緒，解析 JFR 時遊戲剛好關掉的話，Lua 的結果還是完整的
+            writeMetadata(capture, rows.size(), MdcProfilerJfr.unavailable());
             long engineNs = System.nanoTime();
-            capture.engine = MdcProfilerJfr.export(capture.output, capture.starter.threadId,
+            MdcProfilerJfr engine = MdcProfilerJfr.export(capture.output, capture.engineThread,
                     Instant.parse(capture.startUtc), Instant.parse(capture.endUtc));
             long doneNs = System.nanoTime();
-            JSONObject metadata = new JSONObject();
-            metadata.put("schemaVersion", 1).put("captureId", capture.id).put("side", capture.side)
-                    .put("pzVersion", capture.pzVersion).put("jvmVersion", System.getProperty("java.runtime.version"))
-                    .put("startUtc", capture.startUtc).put("endUtc", capture.endUtc)
-                    .put("durationSeconds", (capture.endNs - capture.startNs) / 1_000_000_000d)
-                    .put("requestedSeconds", capture.seconds).put("filter", capture.filter)
-                    .put("dropped", capture.dropped).put("unfinished", capture.unfinished)
-                    .put("error", capture.error == null ? JSONObject.NULL : capture.error)
-                    .put("complete", capture.dropped == 0 && capture.error == null)
-                    .put("rowsWritten", rows.size()).put("threads", capture.threadIds.size())
-                    .put("unattributed", capture.unattributed).put("internalRowsSuppressed", capture.internal)
-                    .put("patchVersion", MdcPatchBuildInfo.VERSION).put("patchBuilt", MdcPatchBuildInfo.BUILT)
-                    .put("jarSha256", MdcPatchBuildInfo.JAR_SHA256).put("stopReason", capture.stopReason).put("jfr", true)
-                    .put("sourceLimit", MAX_SOURCES).put("engineThreadId", capture.starter.threadId);
-            capture.engine.summary.forEach(metadata::put);
-            capture.engine.fileSummary.forEach(metadata::put);
-            Files.writeString(capture.output.resolve("metadata.json"), metadata.toString(2), StandardCharsets.UTF_8);
+            try {
+                writeMetadata(capture, rows.size(), engine);
+            } catch (IOException e) {
+                engine = MdcProfilerJfr.failed("write", e); // 檔案還是上面那一份：Lua 結果完整，只少引擎摘要
+            }
+            capture.engine = engine;
             capture.state = capture.error == null ? "complete" : "error";
             System.out.println("[MinidoracatDevProfiler] saved " + capture.id + " rows=" + rows.size() + " dropped=" + capture.dropped
                     + " engine=" + capture.engine.summary.get("engineStatus")
@@ -560,12 +554,46 @@ public final class MdcProfiler {
         } catch (Throwable e) {
             // Error 也要離開 saving，不然這次執行再也不能開錄；記完照常外拋
             if (capture.engine == null) capture.engine = MdcProfilerJfr.unavailable();
-            capture.error = "export-failed: " + brief(e);
-            capture.state = "error";
+            synchronized (capture.lock) {
+                capture.error = "export-failed: " + brief(e);
+                capture.state = "error";
+            }
             System.err.println("[MinidoracatDevProfiler] " + capture.error);
             if (e instanceof Error fatal) throw fatal;
         } finally {
             capture.recording.close();
+        }
+    }
+
+    private static void writeMetadata(Capture capture, int rows, MdcProfilerJfr engine) throws IOException {
+        JSONObject metadata = new JSONObject();
+        metadata.put("schemaVersion", 1).put("captureId", capture.id).put("side", capture.side)
+                .put("pzVersion", capture.pzVersion).put("jvmVersion", System.getProperty("java.runtime.version"))
+                .put("startUtc", capture.startUtc).put("endUtc", capture.endUtc)
+                .put("durationSeconds", (capture.endNs - capture.startNs) / 1_000_000_000d)
+                .put("requestedSeconds", capture.seconds).put("filter", capture.filter)
+                .put("dropped", capture.dropped).put("unfinished", capture.unfinished)
+                .put("error", capture.error == null ? JSONObject.NULL : capture.error)
+                .put("complete", capture.dropped == 0 && capture.error == null)
+                .put("rowsWritten", rows).put("threads", capture.threadIds.size())
+                .put("unattributed", capture.unattributed).put("internalRowsSuppressed", capture.internal)
+                .put("patchVersion", MdcPatchBuildInfo.VERSION).put("patchBuilt", MdcPatchBuildInfo.BUILT)
+                .put("jarSha256", MdcPatchBuildInfo.JAR_SHA256).put("stopReason", capture.stopReason).put("jfr", true)
+                .put("sourceLimit", MAX_SOURCES).put("engineThreadId", capture.engineThread);
+        engine.summary.forEach(metadata::put);
+        engine.fileSummary.forEach(metadata::put);
+        replace(capture.output.resolve("metadata.json"), metadata.toString(2));
+    }
+
+    /** 先寫 .tmp 再換名：寫到一半失敗時，不會留下看起來像成品的半截檔。 */
+    static void replace(Path target, String text) throws IOException {
+        Path partial = target.resolveSibling(target.getFileName() + ".tmp");
+        try {
+            Files.writeString(partial, text, StandardCharsets.UTF_8);
+            Files.move(partial, target, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException | RuntimeException e) {
+            try { Files.deleteIfExists(partial); } catch (IOException ignored) { /* 留下 .tmp 不會被當成成品 */ }
+            throw e;
         }
     }
 
@@ -604,7 +632,9 @@ public final class MdcProfiler {
 
     private static String clean(String value, int limit) {
         String result = value.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ');
-        return result.length() <= limit ? result : result.substring(0, limit);
+        if (result.length() <= limit) return result;
+        // 不切開代理對：剩半個字元的字串寫不成 UTF-8，整份 summary.csv 會跟著失敗
+        return result.substring(0, Character.isHighSurrogate(result.charAt(limit - 1)) ? limit - 1 : limit);
     }
     static String quote(String value) { return "\"" + value.replace("\"", "\"\"") + "\""; }
     private static String milliseconds(long value) { return BigDecimal.valueOf(value, 6).toPlainString(); }
@@ -660,6 +690,9 @@ public final class MdcProfiler {
         final String id, filter, startUtc, side, pzVersion;
         // 開錄的那條執行緒（建構在 start 裡）：到期時它還開著的入口免計（openOn）
         final ThreadState starter = LOCAL.get();
+        // 引擎摘要只看遊戲主執行緒：客戶端載入期間 Lua 事件跑在載入執行緒，那時開錄不能拿開錄的那條；伺服器指令只在主執行緒執行
+        final long engineThread = GameServer.server || GameWindow.gameThread == null
+                ? starter.threadId : GameWindow.gameThread.threadId();
         final double seconds;
         final Path output;
         final Recording recording;

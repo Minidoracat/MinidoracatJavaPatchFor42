@@ -13,6 +13,7 @@
   "nix.conflict.pzopt": "PZ_Optimization also replaces a class this package patches, and it does\nso first, so the patch cannot be applied: {path}",
   "nix.conflict.remove": "{why} Remove that mod completely, then install again; or keep it and do\nnot install this package.",
   "nix.conflict.title": "Conflict found; stopped (no files were changed)",
+  "nix.conflict.unreadable": "Cannot read this file or folder, so cannot tell whether its classes\nconflict with this package. Check its permissions and run this again:\n{path}",
   "nix.dir.symlink": "{dir} is a symbolic link; it will not be touched.",
   "nix.done.fixes": "Client fixes ({variant})",
   "nix.exit-code": "Exit code: {code}",

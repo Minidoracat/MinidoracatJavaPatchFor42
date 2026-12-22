@@ -1811,6 +1811,44 @@ try {
         Check ($r.Code -eq 0 -and $r.Out.Contains("pzopt/$sub/zombie/vehicles/BaseVehicle.class") -and $r.Out.Contains('請先移除 PZ_Optimization') -and -not $r.Out.Contains('改裝相容版')) "$sub／status：請玩家移除，不建議相容版"
     }
 
+    Start-Case '99b2. 另有別的 MOD 的 loose class 蓋到相容版要的 class：status 不建議相容版'
+    Reset-GameDir
+    $r = Invoke-Install @('client-fixes-standard') $PkgV1
+    & $SetPzopt 'zombie/iso/IsoChunk'
+    Write-TextFile (GameFile 'zombie/vehicles/BaseVehicle.class') 'foreign'
+    $r = Invoke-Status $PkgV1
+    Check ($r.Code -eq 0 -and $r.Out.Contains('請先移除 PZ_Optimization') -and -not $r.Out.Contains('改裝相容版')) 'status 請玩家移除，不建議裝不上的相容版'
+
+    Start-Case '99b3. 資料夾讀不到：安裝以代碼 7 停止、不改檔案、說出是哪個資料夾；status 照樣印完'
+    $denyList = New-Object System.Security.AccessControl.FileSystemAccessRule ([System.Security.Principal.WindowsIdentity]::GetCurrent().User), 'ListDirectory', 'Deny'
+    $WithClosed = {
+        param([string]$rel, [scriptblock]$body)
+        $acl = Get-Acl -LiteralPath (GameFile $rel)
+        $acl.AddAccessRule($denyList); Set-Acl -LiteralPath (GameFile $rel) -AclObject $acl
+        try { & $body } finally { [void]$acl.RemoveAccessRule($denyList); Set-Acl -LiteralPath (GameFile $rel) -AclObject $acl }
+    }
+    foreach ($rel in @('pzopt/overrides/zombie', 'pzopt/branches/zombie', 'zombie/iso')) {
+        Reset-GameDir
+        & $SetPzopt 'zombie/iso/IsoCell'
+        & $SetPzopt 'zombie/iso/IsoCell' 'branches'
+        New-Item -ItemType Directory -Force -Path (GameFile 'zombie/iso') | Out-Null
+        & $WithClosed $rel {
+            $r = Invoke-Install @('client-fixes-standard') $PkgV1
+            Check ($r.Code -eq 7 -and $r.Out.Contains('讀不到下面的檔案或資料夾') -and $r.Out.Contains($rel.Replace('/', '\'))) "${rel}：代碼 7，說出讀不到哪裡"
+            Check (-not (Test-Path -LiteralPath (GameFile '.mdc-patches')) -and (Test-JsonIsOriginal)) '沒有寫入任何東西'
+        }
+    }
+    foreach ($rel in @('pzopt/overrides', 'zombie/iso')) {
+        Reset-GameDir
+        $r = Invoke-Install @('client-fixes-standard') $PkgV1
+        & $SetPzopt 'zombie/iso/IsoChunk' $(if ($rel -like 'pzopt/*') { 'overrides' } else { 'branches' })
+        New-Item -ItemType Directory -Force -Path (GameFile 'zombie/iso') | Out-Null
+        & $WithClosed $rel {
+            $r = Invoke-Status $PkgV1
+            Check ($r.Code -eq 0 -and $r.Out.Contains('讀不到下面的檔案或資料夾') -and $r.Out.Contains('安裝包可提供') -and -not $r.Out.Contains('改裝相容版')) "已安裝、${rel} 讀不到：status 警告、內容完整、不建議相容版"
+        }
+    }
+
     Start-Case '99c. branches 沒撞到、agent jar 不在、branches 是連結：不擋'
     Reset-GameDir
     & $SetPzopt 'zombie/iso/IsoCell' 'branches'

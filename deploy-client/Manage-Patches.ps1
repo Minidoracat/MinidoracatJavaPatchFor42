@@ -928,6 +928,15 @@ function Get-JarPackages([string]$jarPath) {
     return $set
 }
 
+# 掃 class 用的列目錄。讀不到就以代碼 7 停止：不能證明沒有衝突，不能當成裡面沒有檔案
+function Get-ScanItems([string]$dir, [switch]$Recurse) {
+    try {
+        return @(Get-ChildItem -LiteralPath $dir -Recurse:$Recurse -Force -ErrorAction Stop)
+    } catch {
+        Fail $EXIT_CONFLICT (T 'win.conflict.unreadable' @{ path = "$dir`n$($_.Exception.Message)" })
+    }
+}
+
 # jar 裡有的頂層 package 目錄底下所有 .class（遊戲根相對、正斜線）
 function Get-LooseClasses([string]$gameRoot, $jarPackages) {
     $rootFull = [System.IO.Path]::GetFullPath($gameRoot).TrimEnd('\')
@@ -937,8 +946,8 @@ function Get-LooseClasses([string]$gameRoot, $jarPackages) {
     foreach ($t in $tops.Keys) {
         $dir = Join-Path $rootFull $t
         if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
-        foreach ($f in @(Get-ChildItem -LiteralPath $dir -Recurse -File -Filter '*.class' -Force -ErrorAction SilentlyContinue)) {
-            $found += $f.FullName.Substring($rootFull.Length + 1).Replace('\', '/')
+        foreach ($f in (Get-ScanItems $dir -Recurse)) {
+            if (-not $f.PSIsContainer -and $f.Extension -eq '.class') { $found += $f.FullName.Substring($rootFull.Length + 1).Replace('\', '/') }
         }
     }
     return @($found | Sort-Object)
@@ -947,21 +956,23 @@ function Get-LooseClasses([string]$gameRoot, $jarPackages) {
 # PZ_Optimization（42.22 起是 Java agent：pzopt/agent/pzopt-agent.jar）換掉 pzopt/overrides/ 底下的 class，並把 pzopt/branches/
 # 底下的改寫併進原版 class（它的 branches 設定預設開、玩家可以關；有檔案就當它會換，寧可多擋）。
 # 這些 class（X.class／X$*.class，大小寫不分）落在本包要修補的 class 上＝衝突：兩個一起載入時本包整包不啟用或部分換不上。
-# agent jar 不在（卸載殘留）就不算；不跟著連結走。兩個資料夾都有的 class 只列一次。回傳遊戲根相對路徑（pzopt/…）。
+# agent jar 不在（卸載殘留）就不算。兩個資料夾都有的 class 只列一次。這兩個資料夾和裡面的連結不跟；pzopt 本身或 agent jar 是連結時照算：
+# JVM 會順著連結載入它，衝突是真的。回傳遊戲根相對路徑（pzopt/…）。
 function Get-PzoptOverlaps([string]$gameRoot, $patched) {
     $rootFull = [System.IO.Path]::GetFullPath($gameRoot).TrimEnd('\')
     if (-not (Test-Path -LiteralPath (Join-Path $rootFull 'pzopt\agent\pzopt-agent.jar') -PathType Leaf)) { return @() }
     $found = @{}
     foreach ($sub in @('overrides', 'branches')) {
         $dir = Join-Path $rootFull "pzopt\$sub"
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
         # Windows PowerShell 5.1 的 -Recurse 會走進 junction，所以自己一層一層走
         $queue = New-Object System.Collections.Queue
-        $queue.Enqueue((Get-Item -LiteralPath $dir -Force -ErrorAction SilentlyContinue))
+        $queue.Enqueue((New-Object System.IO.DirectoryInfo $dir))
         while ($queue.Count -gt 0) {
             $item = $queue.Dequeue()
-            if (-not $item -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { continue }
-            if ($item.PSIsContainer) {
-                foreach ($child in @(Get-ChildItem -LiteralPath $item.FullName -Force -ErrorAction SilentlyContinue)) { $queue.Enqueue($child) }
+            if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { continue }
+            if ($item -is [System.IO.DirectoryInfo]) {
+                foreach ($child in (Get-ScanItems $item.FullName)) { $queue.Enqueue($child) }
             } elseif ($item.Extension -eq '.class') {
                 $cls = $item.FullName.Substring($dir.Length + 1).Replace('\', '/') -replace '\.class$', ''
                 if ($patched.ContainsKey($cls.Split('$')[0]) -and -not $found.ContainsKey($cls)) { $found[$cls] = "pzopt/$sub/$cls.class" }
@@ -2341,9 +2352,13 @@ function Invoke-Status {
     }
     $jarPackages = if ($jarSha) { Get-JarPackages $jarPath } else { @{} }
     $loose = Get-StateLooseFiles $state
-    Write-ForeignLooseWarning @(Get-LooseClasses $GameRoot $jarPackages | Where-Object {
-            $c = $_ -replace '\.class$', ''; $s = $c.LastIndexOf('/')
-            -not $loose.ContainsKey($_) -and $s -gt 0 -and $jarPackages.ContainsKey($c.Substring(0, $s)) })
+    $foreign = $null   # $null＝讀不到：狀態照印，只是不能說相容版沒有衝突
+    try {
+        $foreign = @(Get-LooseClasses $GameRoot $jarPackages | Where-Object { -not $loose.ContainsKey($_) })
+        Write-ForeignLooseWarning @($foreign | Where-Object {
+                $c = $_ -replace '\.class$', ''; $s = $c.LastIndexOf('/')
+                $s -gt 0 -and $jarPackages.ContainsKey($c.Substring(0, $s)) })
+    } catch { $script:FailCode = $null; Write-Warn2 $_.Exception.Message }
     Write-OtherAgentsNote $launcher.OtherAgents
     $chad = Get-ChadState $GameRoot $launcher
     if ($chad) { Write-Warn2 (Get-ChadText $chad) }
@@ -2351,13 +2366,19 @@ function Invoke-Status {
     if ($Manifest) {
         # 0.2.x 的舊版安裝不是這個包裝的，清單裡不標成已安裝
         $installed = if ($state -and -not (Test-LegacyState $state)) { @(Get-StateModuleIds $state) } else { @() }
-        $pzopt = @(if ($installed.Count -gt 0) { Get-PzoptOverlaps $GameRoot (Get-PatchedClassSet $Manifest $installed) })
+        $pzopt = @()
+        try {
+            if ($installed.Count -gt 0) { $pzopt = @(Get-PzoptOverlaps $GameRoot (Get-PatchedClassSet $Manifest $installed)) }
+        } catch { $script:FailCode = $null; Write-Warn2 $_.Exception.Message }
         if ($pzopt.Count -gt 0) {
             $hasFullFix = @($installed | Where-Object { $_ -like 'client-fixes-*' -and $_ -ne 'client-fixes-compat' }).Count -gt 0
             $compatOk = $false
-            if ($hasFullFix -and (Get-Module $Manifest 'client-fixes-compat')) {
+            if ($hasFullFix -and $null -ne $foreign -and (Get-Module $Manifest 'client-fixes-compat')) {
                 $swapped = @($installed | ForEach-Object { if ($_ -like 'client-fixes-*') { 'client-fixes-compat' } else { $_ } })
-                if (@(Get-PzoptOverlaps $GameRoot (Get-PatchedClassSet $Manifest $swapped)).Count -eq 0) { $compatOk = $true }
+                $compatSet = Get-PatchedClassSet $Manifest $swapped
+                # 別人的 loose class 也會讓相容版裝不上（和安裝時同一套判斷）
+                $blocked = @($foreign | Where-Object { $_ -like 'zombie/mdc/*' -or $compatSet.ContainsKey(($_ -replace '\.class$', '').Split('$')[0]) })
+                $compatOk = $blocked.Count -eq 0 -and @(Get-PzoptOverlaps $GameRoot $compatSet).Count -eq 0
             }
             if ($compatOk) {
                 Write-Warn2 (T 'win.status.pz-optimization-also-replaces-classes' @{ pzopt = $($pzopt[0]) })

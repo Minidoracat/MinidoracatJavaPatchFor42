@@ -13,6 +13,7 @@
   "nix.conflict.pzopt": "PZ_Optimization também substitui primeiro uma classe que este pacote\ncorrige, então o patch não pode ser aplicado:\n{path}",
   "nix.conflict.remove": "{why}\nRemova esse mod por completo e instale novamente; ou mantenha-o e\nnão instale este pacote.",
   "nix.conflict.title": "Conflito encontrado; interrompido (nenhum arquivo alterado)",
+  "nix.conflict.unreadable": "Não é possível ler este arquivo ou pasta, então não dá para saber se\nhá classes em conflito com este pacote. Verifique as permissões e\nexecute de novo:\n{path}",
   "nix.dir.symlink": "{dir} é um link simbólico; não será tocado.",
   "nix.done.fixes": "Correções do cliente ({variant})",
   "nix.exit-code": "Código de saída: {code}",

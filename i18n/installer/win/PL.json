@@ -4,6 +4,7 @@
   "win.chad-text.game-folder-still-has-chad": "W folderze gry nadal są pliki Chad Optimizer\n(chadboot/ChadBoot.jar), ale w ustawieniach uruchamiania nie ma\njego opcji, więc teraz się nie ładuje (zwykle po aktualizacji\nSteam, weryfikacji plików lub niepełnym usunięciu). Nie można go\nużywać razem z tym pakietem, nawet w wersji kompatybilnej: jeśli\nwłączysz go ponownie (przez jego instalator lub ZombieBuddy),\nwiększość poprawek tego pakietu przestanie działać. Kontynuuj\ntylko wtedy, gdy planujesz używać wyłącznie jednego z nich.",
   "win.chad-text.this-time-nothing-was-installed": " Tym razem nic nie zainstalowano i żaden plik nie został zmieniony.",
   "win.choice.please-enter": "Wpisz: {valid}",
+  "win.conflict.unreadable": "Nie można odczytać tego pliku lub folderu, więc nie wiadomo, czy są\nklasy kolidujące z tym pakietem. Sprawdź uprawnienia i uruchom\nponownie:\n{path}",
   "win.done.bat-note": "ProjectZomboid64.bat nie ładuje łatek.",
   "win.done.fixes": "Poprawki klienta ({variant})",
   "win.entry-image.file-matches-neither-before-nor": "Plik nie pasuje ani do wersji przed, ani po zmianie, więc nie\nzostanie nadpisany ani usunięty: {rel}. Zachowaj dziennik i kopię\nzapasową oraz sprawdź plik ręcznie.",

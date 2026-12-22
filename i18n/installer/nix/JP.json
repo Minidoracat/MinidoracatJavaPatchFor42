@@ -13,6 +13,7 @@
   "nix.conflict.pzopt": "PZ_Optimization も本パッケージの修正対象 class を先に置き換える\nため、パッチを適用できません:\n{path}",
   "nix.conflict.remove": "{why}\n先にその MOD を完全に削除してから再インストールするか、\nその MOD を残して本パッケージをインストールしないでください。",
   "nix.conflict.title": "競合が見つかったため中止しました（ファイルは未変更）",
+  "nix.conflict.unreadable": "次のファイルまたはフォルダを読み込めず、本パッケージと競合する\nclass の有無を確認できません。権限を確認してから再実行してください:\n{path}",
   "nix.dir.symlink": "{dir} はシンボリックリンクのため変更しません。",
   "nix.done.fixes": "クライアント修正（{variant}）",
   "nix.exit-code": "終了コード: {code}",

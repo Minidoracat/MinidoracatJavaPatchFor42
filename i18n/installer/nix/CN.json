@@ -13,6 +13,7 @@
   "nix.conflict.pzopt": "PZ_Optimization 也会先替换本包要修补的 class，导致无法应用：\n{path}",
   "nix.conflict.remove": "{why}\n请先彻底移除该模组再重新安装；或保留它，不安装本包。",
   "nix.conflict.title": "发现冲突，已停止（未修改任何文件）",
+  "nix.conflict.unreadable": "读不到下面的文件或文件夹，无法确认是否有与本包冲突的 class。\n请检查其权限后再运行一次：\n{path}",
   "nix.dir.symlink": "{dir} 是符号链接，不会处理。",
   "nix.done.fixes": "客户端修复（{variant}）",
   "nix.exit-code": "退出代码：{code}",

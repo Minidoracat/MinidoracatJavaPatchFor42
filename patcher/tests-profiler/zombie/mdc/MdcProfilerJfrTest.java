@@ -28,6 +28,7 @@ public final class MdcProfilerJfrTest {
             Path real = realCaptureIsConsistent();
             readFailuresAreShortCodes(real);
             writeFailureKeepsLuaComplete();
+            loadingThreadStartStillNamesTheGameThread();
             System.out.println("PASS profiler engine summary: recursion/self/total, thread and window filter, ranking union, hidden class names, real JFR counts, and read/write failures that leave the Lua result complete");
         } finally { clean(cache); }
     }
@@ -105,8 +106,8 @@ public final class MdcProfilerJfrTest {
             other.join();
             directory = output();
             stop();
-            // 機器被佔滿時一輪可能一個樣本都沒有；三輪都沒有就是讀錯了
-            if ("ok".equals(snapshot().get("engineStatus"))) break;
+            // 機器被佔滿時一輪可能一個樣本都沒有；三輪都沒有就是讀錯了。error 不重試，留給下面報出來
+            if (!"no_samples".equals(snapshot().get("engineStatus"))) break;
         }
         var meta = metadata(directory);
         Map<String, Object> full = snapshot(), light = MdcProfiler.snapshot(1);
@@ -168,6 +169,18 @@ public final class MdcProfilerJfrTest {
                 && Files.readString(broken.resolve("engine.csv")).equals("method,self_samples,total_samples\n"), "no samples was reported as something else: " + none.summary);
     }
 
+    /** 客戶端載入期間的 Lua 事件跑在載入執行緒；那時開錄，引擎摘要仍要看遊戲主執行緒。 */
+    private static void loadingThreadStartStillNamesTheGameThread() throws Exception {
+        Thread game = new Thread(() -> {}, "game");
+        zombie.GameWindow.gameThread = game;
+        try {
+            start(30, "EngineProbe");
+            Path directory = output();
+            stop();
+            require(metadata(directory).getLong("engineThreadId") == game.threadId(), "the summary followed the thread that started the capture");
+        } finally { zombie.GameWindow.gameThread = null; }
+    }
+
     private static void writeFailureKeepsLuaComplete() throws Exception {
         LuaContext lua = context();
         var closure = lua.compile("/mods/EngineProbe/42/media/lua/client/kept.lua", "return 1");
@@ -184,6 +197,6 @@ public final class MdcProfilerJfrTest {
         require("error".equals(meta.getString("engineStatus")) && "write".equals(meta.getString("engineError")) && !meta.has("engineSamples")
                 && !meta.has("engineRowsWritten") && "write".equals(snapshot().get("engineError")) && !snapshot().containsKey("engineRows"),
                 "a failed engine.csv was not reported: " + meta);
-        require(!Files.exists(directory.resolve("engine.csv.tmp")), "the failed write left its temporary file");
+        require(!Files.exists(directory.resolve("engine.csv.tmp")) && !Files.exists(directory.resolve("metadata.json.tmp")), "the failed write left its temporary file");
     }
 }

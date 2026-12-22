@@ -13,6 +13,7 @@
   "nix.conflict.pzopt": "PZ_Optimization da bu paketin yamaladığı bir class'ı önce\ndeğiştiriyor, bu yüzden yama uygulanamıyor:\n{path}",
   "nix.conflict.remove": "{why}\nÖnce o modu tamamen kaldırıp yeniden kurun; ya da onu tutup bu\npaketi kurmayın.",
   "nix.conflict.title": "Çakışma bulundu; durduruldu (hiçbir dosya değiştirilmedi)",
+  "nix.conflict.unreadable": "Bu dosya veya klasör okunamıyor; bu yüzden bu paketle çakışan class\nolup olmadığı bilinemiyor. İzinlerini denetleyip yeniden çalıştırın:\n{path}",
   "nix.dir.symlink": "{dir} bir sembolik bağlantı; dokunulmayacak.",
   "nix.done.fixes": "İstemci düzeltmeleri ({variant})",
   "nix.exit-code": "Çıkış kodu: {code}",

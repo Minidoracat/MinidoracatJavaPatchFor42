@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
@@ -428,6 +429,51 @@ public final class PatchInstallerTest {
             has("Remove PZ_Optimization first");
             eq(out.contains("install the compatible version instead"), false, "pzopt " + sub + ": status does not recommend compat");
         }
+        // 另有別的 MOD 的 loose class 蓋到相容版要的 class：status 不能建議相容版（照做會被安裝擋下）
+        fresh();
+        expect(0, "install", "--non-interactive", "--modules", STD);
+        pzopt("zombie/iso/IsoChunk");
+        Files.createDirectories(root.resolve("zombie/vehicles"));
+        Files.write(root.resolve("zombie/vehicles/BaseVehicle.class"), new byte[] {1});
+        expect(0, "status");
+        has("Remove PZ_Optimization first");
+        eq(out.contains("install the compatible version instead"), false, "pzopt + foreign loose class: status does not recommend compat");
+        // 資料夾讀不到：安裝以代碼 7 停止、不改檔案、說出是哪個資料夾；status 照樣印完，只多一條警告
+        for (String dir : List.of("pzopt/overrides/zombie", "pzopt/branches/zombie", "zombie/iso")) {
+            fresh();
+            pzopt("overrides", "zombie/iso/IsoCell");
+            pzopt("branches", "zombie/iso/IsoCell");
+            Files.createDirectories(root.resolve("zombie/iso"));
+            Path closed = root.resolve(dir);
+            if (!deny(closed, true)) {
+                System.out.println("SKIP unreadable " + dir + " (" + l.name() + "): permissions do not stop reading here (running as root?)");
+                continue;
+            }
+            try {
+                expect(7, "install", "--non-interactive", "--modules", STD);
+                has("Cannot read this file or folder");
+                has(closed.getFileName().toString());
+                vanilla();
+                expect(0, "status");
+                has("Cannot read this file or folder");
+                has("This package offers");
+            } finally {
+                deny(closed, false);
+            }
+        }
+        // 裝好之後才讀不到 overrides：status 結束代碼仍是 0
+        fresh();
+        expect(0, "install", "--non-interactive", "--modules", STD);
+        pzopt("zombie/iso/IsoChunk");
+        if (deny(root.resolve("pzopt/overrides"), true)) {
+            try {
+                expect(0, "status");
+                has("Cannot read this file or folder");
+                has("This package offers");
+            } finally {
+                deny(root.resolve("pzopt/overrides"), false);
+            }
+        }
         // branches 沒撞到、agent jar 不在：不擋
         fresh();
         pzopt("branches", "zombie/iso/IsoCell");
@@ -834,6 +880,19 @@ public final class PatchInstallerTest {
             Files.createSymbolicLink(root.resolve(".mdc-patches"), elsewhere);
             expect(7, "install", "--non-interactive", "--modules", STD);
             Files.delete(root.resolve(".mdc-patches"));
+            // pzopt/branches 是連結：不跟著走；pzopt 整個是連結：JVM 會順著載入它的 agent，照算衝突
+            fresh();
+            pzopt("zombie/iso/IsoCell");
+            Files.createDirectories(work.resolve("linked/zombie/iso"));
+            Files.write(work.resolve("linked/zombie/iso/IsoChunk.class"), new byte[] {1});
+            Files.createSymbolicLink(root.resolve("pzopt/branches"), work.resolve("linked"));
+            expect(0, "install", "--non-interactive", "--modules", STD);
+            fresh();
+            pzopt("zombie/iso/IsoChunk");
+            Files.move(root.resolve("pzopt"), work.resolve("pzopt-real"));
+            Files.createSymbolicLink(root.resolve("pzopt"), work.resolve("pzopt-real"));
+            expect(7, "install", "--non-interactive", "--modules", STD);
+            has("pzopt/overrides/zombie/iso/IsoChunk.class");
         } catch (UnsupportedOperationException | IOException e) {
             System.out.println("SKIP symlink case (" + l.name() + "): " + e);
         }
@@ -944,6 +1003,30 @@ public final class PatchInstallerTest {
                    "patchedClasses": ["zombie/vehicles/BaseVehicle"]}
                  ]}
                 """.formatted(jarSha, PatchInstaller.sha256(agent)));
+    }
+
+    /** 讓目前使用者列不出 dir（on=false 還原）。回傳現在是不是真的列不出：root 不受權限限制。 */
+    static boolean deny(Path dir, boolean on) throws IOException {
+        if (dir.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+            Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString(on ? "---------" : "rwxr-xr-x"));
+        } else {
+            var view = Files.getFileAttributeView(dir, java.nio.file.attribute.AclFileAttributeView.class);
+            var acl = new ArrayList<>(view.getAcl());
+            if (on) {
+                acl.add(0, java.nio.file.attribute.AclEntry.newBuilder().setType(java.nio.file.attribute.AclEntryType.DENY)
+                        .setPrincipal(dir.getFileSystem().getUserPrincipalLookupService().lookupPrincipalByName(System.getProperty("user.name")))
+                        .setPermissions(java.nio.file.attribute.AclEntryPermission.LIST_DIRECTORY).build());
+            } else {
+                acl.removeIf(e -> e.type() == java.nio.file.attribute.AclEntryType.DENY);
+            }
+            view.setAcl(acl);
+        }
+        try (Stream<Path> s = Files.list(dir)) {
+            s.count();
+            return false;
+        } catch (IOException e) {
+            return true;
+        }
     }
 
     /** 放 PZ_Optimization agent 形態的檔案：agent jar＋pzopt/overrides/ 底下的 cls.class（內容 1 byte）。 */
