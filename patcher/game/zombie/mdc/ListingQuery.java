@@ -204,7 +204,6 @@ public final class ListingQuery {
                 next.start();
             }
         } catch (Exception e) {
-            synchronized (ListingQuery.class) { discard(); }
             failure(e, false, false);
         }
     }

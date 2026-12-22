@@ -135,9 +135,9 @@ public final class ListingCase {
         boolean async = on && !id.equals("startup");
         boolean invalidates = Set.of("privateFlip", "adminFlip", "resetFlip", "debugFlip", "threadFlip", "threadClose",
                 "queuedQuit", "restart", "replace", "readyThenClose", "close").contains(id);
-        boolean transition = invalidates || Set.of("shutdown", "ipChange", "optionChange", "descriptionChange", "delayedPickup").contains(id);
+        boolean transition = invalidates || Set.of("shutdown", "ipChange", "optionChange", "descriptionChange", "unknownIpChange", "delayedPickup").contains(id);
         boolean skip = Set.of("notDue", "private", "empty", "debugOff").contains(id);
-        boolean failure = Set.of("unknown", "slowUnknown", "connect", "read", "malformed", "oversize").contains(id);
+        boolean failure = Set.of("unknown", "slowUnknown", "unknownIpChange", "connect", "read", "malformed", "oversize").contains(id);
         boolean stale = async && (transition || Set.of("late", "heldDns", "drip").contains(id));
         boolean accepted = !(skip || failure || stale);
         boolean allow = accepted && !id.equals("denied");
@@ -145,7 +145,8 @@ public final class ListingCase {
         boolean burst = Set.of("burst", "late", "heldDns", "slowUnknown", "drip", "restart", "replace").contains(id);
         long initial = burst ? 40 : 600000;
         String expectedError = switch (id) {
-            case "unknown" -> "DNS lookup failed";
+            // 查詢出錯時資格也變了：記錯誤原因，不可只剩捨棄訊息。
+            case "unknown", "unknownIpChange" -> "DNS lookup failed";
             case "connect" -> "connect timeout";
             case "read" -> "read timeout";
             // 工人在 5 秒期限後才失敗：原因仍要記下，不可只剩逾期訊息。
@@ -227,7 +228,7 @@ public final class ListingCase {
                     case "threadFlip", "threadClose", "queuedQuit" -> invalidateFromThread(id);
                     case "debugFlip" -> { debug.setValue(false); debug.setValue(true); }
                     case "unchanged" -> { options.isPublic.setValue(true); new BooleanConfigOption("Public", true).setValue(false); }
-                    case "ipChange" -> GameServer.ip = oldIp = "192.0.2.77";
+                    case "ipChange", "unknownIpChange" -> GameServer.ip = oldIp = "192.0.2.77";
                     case "optionChange" -> options.publicName.setValue("Renamed");
                     case "descriptionChange" -> options.publicDescription.setValue("Up--dated");
                     case "delayedPickup" -> {
@@ -245,16 +246,20 @@ public final class ListingCase {
             assert System.nanoTime() - start < 9_000_000_000L : "no completion";
             if (Offline.uncaught != null) throw new AssertionError(Offline.uncaught);
         } while (occupied());
-        // 工人逾期後才失敗：原因在它退出後的下一次收件才記，這裡補那一次收件。
+        // 工人逾期後才失敗：原因在它退出後的下一次收件才記。工人若在最後一輪 update() 前就退出，那一輪已收件；否則這裡補收。
         if (id.equals("slowUnknown")) {
-            long collected = ListingQuery.gate(0L);
-            assert collected == Long.MAX_VALUE && worker.get(null) == null;
+            if (worker.get(null) != null) {
+                long collected = ListingQuery.gate(0L);
+                assert collected == Long.MAX_VALUE;
+            }
+            assert worker.get(null) == null;
         }
         long gapStalls = stallCount() - stalls, snapshots = dumpCount() - dumps;
         if (log != null) {
             DebugLog.getInstance().setStdOut(System.out);
             DebugLog.getInstance().setStdErr(System.err);
             assert log.toString().contains("[W125] " + expectedError) : log;
+            assert expectedError.startsWith("discarded") || !log.toString().contains("discarded stale listing reply") : log;
         }
         if (register) s.verifyRegistration();
         assert Offline.active.get() == 0 && (!async || skip || !s.io.isAlive());
@@ -275,7 +280,7 @@ public final class ListingCase {
                 assert s.io.isDaemon() && s.io.getName().equals("ListingQuery");
                 assert !burst || dueBusy >= 4;
                 if (s.dnsDelay > 5000 || s.readDelay > 5000) assert expiredBusy >= 2;
-                assert s.closed == (Set.of("heldDns", "unknown", "slowUnknown", "connect").contains(id) ? 0 : 1);
+                assert s.closed == (Set.of("heldDns", "unknown", "slowUnknown", "unknownIpChange", "connect").contains(id) ? 0 : 1);
             }
             assert Files.isRegularFile(ini) && options.publicName.getValue().equals(async && id.equals("optionChange") ? "Renamed" : "Listing")
                     && options.publicDescription.getValue().equals(async && id.equals("descriptionChange") ? "Up--dated" : "Demo");
@@ -360,7 +365,7 @@ public final class ListingCase {
                 measure("direct", "startup");
                 for (String id : List.of("notDue", "private", "empty", "debugOff", "denied", "local", "unknown", "malformed",
                         "burst", "privateFlip", "adminFlip", "resetFlip", "debugFlip", "threadFlip", "threadClose", "queuedQuit", "unchanged",
-                        "ipChange", "optionChange", "descriptionChange", "delayedPickup", "restart", "replace", "shutdown", "readyThenClose", "close", "afterRestart"))
+                        "ipChange", "optionChange", "descriptionChange", "unknownIpChange", "delayedPickup", "restart", "replace", "shutdown", "readyThenClose", "close", "afterRestart"))
                     measure("warm", id);
                 naturalDueThenStop();
             }
