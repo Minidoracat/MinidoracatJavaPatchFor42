@@ -161,7 +161,7 @@ $testSources += @((Get-ChildItem "$R\patcher\tests-server-profiler" -Recurse -Fi
 javac -encoding UTF-8 -cp "$OUT;$DIST\java;$JAR" -d $OUT $testSources
 Assert-Ok 'javac tests'
 $cp = "$OUT;$DIST\java;$TJ"
-foreach ($test in @('zombie.mdc.MdcProfilerBehaviorTest', 'zombie.mdc.MdcProfilerExportTest')) {
+foreach ($test in @('zombie.mdc.MdcProfilerBehaviorTest', 'zombie.mdc.MdcProfilerExportTest', 'zombie.mdc.MdcProfilerJfrTest')) {
     java --enable-native-access=ALL-UNNAMED -Xverify:all -cp $cp $test
     Assert-Ok $test
 }

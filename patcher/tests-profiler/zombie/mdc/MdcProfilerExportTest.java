@@ -52,6 +52,8 @@ public final class MdcProfilerExportTest {
         require("error".equals(snapshot().get("state")), "failed export claimed success");
         require(rows().size() == 1 && number(row("failure.lua"), "calls") == 1, "export failure discarded inspectable data");
         require(!Files.exists(output.resolve("metadata.json")), "failed export left a successful completion marker");
+        require("error".equals(snapshot().get("engineStatus")) && "unavailable".equals(snapshot().get("engineError"))
+                && !snapshot().containsKey("engineSamples"), "an export that never reached the engine summary claimed one: " + snapshot());
         start(30, "ExportProbe");
         lua.call(closure);
         stop();

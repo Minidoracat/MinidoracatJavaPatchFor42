@@ -10,7 +10,7 @@ $JAVAC = Join-Path $JDK 'bin/javac.exe'
 $JAR = Join-Path $R 'work/projectzomboid.jar'
 if (-not (Test-Path -LiteralPath $JAR)) { throw '缺 work/projectzomboid.jar' }
 $GAME_VERSION = '42.23.0'
-$PACKAGE_VERSION = '0.3.17'
+$PACKAGE_VERSION = '0.3.18'
 $DIST = Join-Path $R 'dist-client-modular'
 $OUT = Join-Path $R 'work/out-client-modular'
 $GEN = Join-Path $R 'work/gen-client-modular'

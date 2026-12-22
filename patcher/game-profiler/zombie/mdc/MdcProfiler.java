@@ -29,6 +29,7 @@ import jdk.jfr.Recording;
 import org.json.JSONObject;
 import se.krka.kahlua.vm.LuaClosure;
 import se.krka.kahlua.vm.Prototype;
+import zombie.Lua.LuaEventManager;
 import zombie.ZomboidFileSystem;
 import zombie.core.Core;
 import zombie.network.GameClient;
@@ -42,11 +43,14 @@ import zombie.network.GameServer;
 public final class MdcProfiler {
     public static final int API_VERSION = 1;
     public static final int MAX_ROWS = 100;
-    static final int MAX_SOURCES = 512;
+    // 具名區段也算在內。正式服模擬（71 個 MOD）客戶端 405 個、伺服器 293 個；DevProfiler 的 View.lua 有同一個數，要一起改
+    static final int MAX_SOURCES = 2048;
     static final int MAX_DEPTH = 64;
     static final int MAX_THREADS = 32;
     private static final int MAX_SKIPPED = 2048;
     private static final int MAX_NAMED = 128;
+    // 只限制「Add → 事件名」的提示索引；超出的照舊顯示 Add，不佔來源名額
+    static final int MAX_EVENT_CALLBACKS = 4096;
     private static final long MAX_TOKEN = (1L << 53) - 1;
     private static final Object LIFECYCLE = new Object();
     private static final AtomicLong TOKENS = new AtomicLong();
@@ -82,6 +86,7 @@ public final class MdcProfiler {
                 String id = Instant.now().toString().replace(':', '-') + "-" + UUID.randomUUID();
                 Files.createDirectories(root);
                 output = Files.createDirectory(root.resolve(id));
+                Map<Prototype, List<String>> events = eventCallbacks();
                 recording = new Recording(Configuration.getConfiguration("default"));
                 recording.setName("MinidoracatDevProfiler-" + id);
                 recording.setMaxSize(64L * 1024 * 1024);
@@ -90,7 +95,7 @@ public final class MdcProfiler {
                 recording.start();
                 // JFR 的首次初始化不算成 Lua 錄製時長。
                 long now = System.nanoTime();
-                Capture capture = new Capture(++sequence, id, selected, seconds, now, output, side, pzVersion, recording);
+                Capture capture = new Capture(++sequence, id, selected, seconds, now, output, side, pzVersion, recording, events);
                 ensureWorker();
                 capture.expiry = worker.schedule(() -> finish(capture, "timeout", null, capture.starter),
                         (long) (seconds * 1_000_000_000d), TimeUnit.NANOSECONDS);
@@ -130,6 +135,7 @@ public final class MdcProfiler {
         Capture capture = current == null ? last : current;
         Map<String, Object> result = head(capture);
         result.put("ok", true);
+        result.put("sourceLimit", MAX_SOURCES);
         if (capture == null) {
             result.put("rows", List.of());
             result.put("elapsedSeconds", 0d);
@@ -140,9 +146,24 @@ public final class MdcProfiler {
             result.put("outputDir", "");
             return result;
         }
+        int wanted = Math.max(1, Math.min(MAX_ROWS, limit));
         List<Row> rows;
+        int total;
         synchronized (capture.lock) {
-            rows = capture.finalRows == null ? rowsLocked(capture) : capture.finalRows;
+            if (capture.finalRows == null && wanted == 1) {
+                // 錄製中的輪詢只要第一名與總數：一次走訪，不排序、不替每個來源配 Row（同分取先出現的，和穩定排序相同）
+                Source top = null;
+                total = 0;
+                for (Source source : capture.sources) {
+                    if (source.calls == 0) continue;
+                    total++;
+                    if (top == null || source.inclusiveNs > top.inclusiveNs) top = source;
+                }
+                rows = top == null ? List.of() : List.of(new Row(top));
+            } else {
+                rows = capture.finalRows == null ? rowsLocked(capture) : capture.finalRows;
+                total = rows.size();
+            }
             long end = capture.closed ? capture.endNs : System.nanoTime();
             result.put("elapsedSeconds", (end - capture.startNs) / 1_000_000_000d);
             result.put("remainingSeconds", capture.closed ? 0d : Math.max(0, capture.deadlineNs - end) / 1_000_000_000d);
@@ -156,11 +177,18 @@ public final class MdcProfiler {
             result.put("error", capture.error == null ? "" : capture.error);
             result.put("outputDir", capture.output.toString());
         }
-        int count = Math.min(Math.max(1, Math.min(MAX_ROWS, limit)), rows.size());
+        // engine 在 state 離開 saving 之前寫好；先看上面讀到的 state，匯出途中的快照就不會提早宣稱有引擎結果
+        if (!"recording".equals(result.get("state")) && !"saving".equals(result.get("state"))) {
+            result.putAll(capture.engine.summary);
+            if (wanted > 1 && !capture.engine.rows.isEmpty()) {
+                result.put("engineRows", capture.engine.rows.stream().map(MdcProfilerJfr.Method::values).toList());
+            }
+        }
+        int count = Math.min(wanted, rows.size());
         List<Map<String, Object>> values = new ArrayList<>(count);
         for (int i = 0; i < count; i++) values.add(rows.get(i).values());
         result.put("rows", values);
-        result.put("rowsTotal", rows.size());
+        result.put("rowsTotal", total);
         return result;
     }
 
@@ -348,6 +376,36 @@ public final class MdcProfiler {
         }
     }
 
+    /**
+     * 開錄前（遊戲執行緒上）建一次的索引：寫成 Events.X.Add(function … end) 的 callback，編譯出來的名稱都叫 Add，這裡記它註冊在哪些事件。
+     * 只是註冊提示，不是觸發紀錄：共用同一個函式的事件分不出是哪一個呼叫的。開錄後才註冊的、讀不到清單時，名稱照舊是 Add。
+     * 不留 Event、closure 與 environment；capture 收尾（含 Lua reset）就清空。
+     */
+    private static Map<Prototype, List<String>> eventCallbacks() {
+        Map<Prototype, List<String>> index = new IdentityHashMap<>();
+        try {
+            ArrayList<zombie.Lua.Event> events = new ArrayList<>();
+            LuaEventManager.getEvents(events, new HashMap<>());
+            for (zombie.Lua.Event event : events) {
+                String label = "Events." + event.name;
+                for (LuaClosure callback : event.callbacks) {
+                    if (!"Add".equals(callback.prototype.name)) continue;
+                    List<String> labels = index.get(callback.prototype);
+                    if (labels == null) {
+                        if (index.size() >= MAX_EVENT_CALLBACKS) continue;
+                        labels = new ArrayList<>(1);
+                        index.put(callback.prototype, labels);
+                    }
+                    // 同一個事件的 callback 連著走訪：只要和最後一個不同就是新的事件
+                    if (labels.isEmpty() || !labels.getLast().equals(label)) labels.add(label);
+                }
+            }
+            return index;
+        } catch (RuntimeException e) {
+            return new IdentityHashMap<>();
+        }
+    }
+
     private static Source sourceLocked(Capture capture, Prototype prototype) {
         Source known = capture.byPrototype.get(prototype);
         if (known != null) return known;
@@ -358,7 +416,9 @@ public final class MdcProfiler {
         String name = prototype.name == null ? "" : prototype.name;
         boolean internal = contains(file, "MinidoracatDevProfiler");
         boolean skipInternal = internal && !contains(capture.filter, "DevProfiler");
-        boolean matches = capture.filter.isEmpty() || contains(file, capture.filter) || contains(name, capture.filter);
+        List<String> events = capture.events.get(prototype);
+        boolean matches = capture.filter.isEmpty() || contains(file, capture.filter) || contains(name, capture.filter)
+                || events != null && events.stream().anyMatch(event -> contains(event, capture.filter));
         if (skipInternal || !matches) {
             if (capture.skipped.size() < MAX_SKIPPED) {
                 capture.skipped.put(prototype, Boolean.TRUE);
@@ -381,6 +441,7 @@ public final class MdcProfiler {
                 normalized = normalized.substring(slash + 1);
             }
         }
+        if (events != null) name = events.getFirst() + (events.size() == 1 ? "" : " +" + (events.size() - 1));
         int line = prototype.lines != null && prototype.lines.length > 0 ? Math.max(0, prototype.lines[0]) : 0;
         Source source = new Source(clean(mod, 120), clean(normalized, 512), line, clean(name, 120));
         capture.byPrototype.put(prototype, source);
@@ -428,6 +489,7 @@ public final class MdcProfiler {
                 capture.unfinished = capture.openSelected - (excused == null ? 0 : openOn(excused, capture));
                 capture.dropped += capture.unfinished;
                 capture.state = "saving";
+                capture.events.clear();
                 if (active == capture) active = null;
                 if (capture.expiry != null) capture.expiry.cancel(false);
             }
@@ -466,9 +528,14 @@ public final class MdcProfiler {
                     event.commit();
                 }
             }
+            long dumpNs = System.nanoTime();
             capture.recording.stop();
             capture.recording.dump(capture.output.resolve("capture.jfr"));
             capture.recording.close();
+            long engineNs = System.nanoTime();
+            capture.engine = MdcProfilerJfr.export(capture.output, capture.starter.threadId,
+                    Instant.parse(capture.startUtc), Instant.parse(capture.endUtc));
+            long doneNs = System.nanoTime();
             JSONObject metadata = new JSONObject();
             metadata.put("schemaVersion", 1).put("captureId", capture.id).put("side", capture.side)
                     .put("pzVersion", capture.pzVersion).put("jvmVersion", System.getProperty("java.runtime.version"))
@@ -481,14 +548,22 @@ public final class MdcProfiler {
                     .put("rowsWritten", rows.size()).put("threads", capture.threadIds.size())
                     .put("unattributed", capture.unattributed).put("internalRowsSuppressed", capture.internal)
                     .put("patchVersion", MdcPatchBuildInfo.VERSION).put("patchBuilt", MdcPatchBuildInfo.BUILT)
-                    .put("jarSha256", MdcPatchBuildInfo.JAR_SHA256).put("stopReason", capture.stopReason).put("jfr", true);
+                    .put("jarSha256", MdcPatchBuildInfo.JAR_SHA256).put("stopReason", capture.stopReason).put("jfr", true)
+                    .put("sourceLimit", MAX_SOURCES).put("engineThreadId", capture.starter.threadId);
+            capture.engine.summary.forEach(metadata::put);
+            capture.engine.fileSummary.forEach(metadata::put);
             Files.writeString(capture.output.resolve("metadata.json"), metadata.toString(2), StandardCharsets.UTF_8);
             capture.state = capture.error == null ? "complete" : "error";
-            System.out.println("[MinidoracatDevProfiler] saved " + capture.id + " rows=" + rows.size() + " dropped=" + capture.dropped);
-        } catch (Exception e) {
+            System.out.println("[MinidoracatDevProfiler] saved " + capture.id + " rows=" + rows.size() + " dropped=" + capture.dropped
+                    + " engine=" + capture.engine.summary.get("engineStatus")
+                    + " dumpMs=" + (engineNs - dumpNs) / 1_000_000 + " engineMs=" + (doneNs - engineNs) / 1_000_000);
+        } catch (Throwable e) {
+            // Error 也要離開 saving，不然這次執行再也不能開錄；記完照常外拋
+            if (capture.engine == null) capture.engine = MdcProfilerJfr.unavailable();
             capture.error = "export-failed: " + brief(e);
             capture.state = "error";
             System.err.println("[MinidoracatDevProfiler] " + capture.error);
+            if (e instanceof Error fatal) throw fatal;
         } finally {
             capture.recording.close();
         }
@@ -531,9 +606,9 @@ public final class MdcProfiler {
         String result = value.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ');
         return result.length() <= limit ? result : result.substring(0, limit);
     }
-    private static String quote(String value) { return "\"" + value.replace("\"", "\"\"") + "\""; }
+    static String quote(String value) { return "\"" + value.replace("\"", "\"\"") + "\""; }
     private static String milliseconds(long value) { return BigDecimal.valueOf(value, 6).toPlainString(); }
-    private static String brief(Exception error) { return clean(error.getClass().getSimpleName() + ": " + error.getMessage(), 240); }
+    static String brief(Throwable error) { return clean(error.getClass().getSimpleName() + ": " + error.getMessage(), 240); }
 
     static final class Frame {
         final ThreadState owner;
@@ -590,6 +665,7 @@ public final class MdcProfiler {
         final Recording recording;
         final IdentityHashMap<Prototype, Source> byPrototype = new IdentityHashMap<>();
         final IdentityHashMap<Prototype, Boolean> skipped = new IdentityHashMap<>();
+        final Map<Prototype, List<String>> events;
         final Map<String, Source> named = new HashMap<>();
         final List<Source> sources = new ArrayList<>();
         final Set<Long> threadIds = new HashSet<>();
@@ -599,9 +675,11 @@ public final class MdcProfiler {
         long endNs, dropped, unfinished, unattributed, internal, openSelected;
         String endUtc, stopReason;
         List<Row> finalRows;
+        MdcProfilerJfr engine;
         ScheduledFuture<?> expiry;
         Capture(long sequence, String id, String filter, double seconds, long start, Path output,
-                String side, String pzVersion, Recording recording) {
+                String side, String pzVersion, Recording recording, Map<Prototype, List<String>> events) {
+            this.events = events;
             this.sequence = sequence; this.id = id; this.filter = filter; this.seconds = seconds;
             this.startNs = start; this.deadlineNs = start + (long) (seconds * 1_000_000_000d);
             this.output = output; this.side = side; this.pzVersion = pzVersion; this.recording = recording;

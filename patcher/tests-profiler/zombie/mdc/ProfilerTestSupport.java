@@ -51,9 +51,7 @@ final class ProfilerTestSupport {
             thread.debugOwnerThread = Thread.currentThread();
         }
         LuaClosure compile(String file, String text) throws Exception {
-            LuaClosure closure = LuaCompiler.loadis(new StringReader(text), file, env);
-            closure.prototype.origin = new se.krka.kahlua.vm.ChunkOrigin(file, file, null);
-            return closure;
+            return LuaCompiler.loadis(new StringReader(text), file, env, new se.krka.kahlua.vm.ChunkOrigin(file, file, null));
         }
         Object[] call(LuaClosure closure) { return caller.pcall(thread, closure, new Object[0]); }
     }

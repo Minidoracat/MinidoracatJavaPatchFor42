@@ -2,6 +2,7 @@ package zombie.mdc;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -11,6 +12,8 @@ import se.krka.kahlua.j2se.J2SEPlatform;
 import se.krka.kahlua.vm.JavaFunction;
 import se.krka.kahlua.vm.KahluaThread;
 import se.krka.kahlua.vm.LuaClosure;
+import zombie.Lua.LuaEventManager;
+import zombie.Lua.LuaManager;
 import static zombie.mdc.ProfilerTestSupport.*;
 
 public final class MdcProfilerBehaviorTest {
@@ -23,6 +26,8 @@ public final class MdcProfilerBehaviorTest {
             delegateFailurePassesThroughUnchanged();
             nestedAndRecursiveAccounting();
             identitiesAndFilterQuota();
+            sourceLimitAndSingleRowSnapshot();
+            addCallbacksShowTheirEvents();
             threadsAndNamedTokens();
             deadlineWithoutPolling();
             stopDuringCallbackIsIncomplete();
@@ -33,7 +38,7 @@ public final class MdcProfilerBehaviorTest {
             failedStartLeavesNoFolder(cache);
             require(!Boolean.TRUE.equals(MdcProfiler.start(Double.NaN, "").get("ok")), "NaN duration accepted");
             require(!Boolean.TRUE.equals(MdcProfiler.start(301, "").get("ok")), "unbounded duration accepted");
-            System.out.println("PASS profiler behavior: real Kahlua return/failure/nesting, identity/filter quotas, thread/token ownership, autonomous deadline, game-thread deadline excuse, incomplete and next-capture isolation");
+            System.out.println("PASS profiler behavior: real Kahlua return/failure/nesting, identity/filter quotas, source limit and single-row snapshot, event names for Add callbacks, thread/token ownership, autonomous deadline, game-thread deadline excuse, incomplete and next-capture isolation");
         } finally { clean(cache); }
     }
 
@@ -196,6 +201,126 @@ public final class MdcProfilerBehaviorTest {
         require(MdcProfiler.beginNamed("Other:excluded") == 0, "excluded named region was recorded");
         require(((Number) snapshot().get("dropped")).longValue() == 0, "excluded named region counted as a lost sample after quota filled");
         stop();
+    }
+
+    /** 真的塞滿 MAX_SOURCES 個不同 prototype：第 2049 個（含具名區段）才算缺漏；snapshot(1) 的第一名與總數和完整排行一致。 */
+    private static void sourceLimitAndSingleRowSnapshot() throws Exception {
+        LuaContext lua = context();
+        start(300, "Probe");
+        require(MdcProfiler.snapshot(1).get("rowsTotal").equals(0) && ((List<?>) MdcProfiler.snapshot(1).get("rows")).isEmpty(),
+                "an empty capture invented a row");
+        LuaClosure early = lua.compile("/mods/Probe/42/media/lua/client/early.lua", "return 1");
+        for (int i = 0; i < MdcProfiler.MAX_SOURCES - 1; i++) {
+            lua.call(i == 0 ? early : lua.compile("/mods/Probe/42/media/lua/client/file" + i + ".lua", "return 1"));
+        }
+        long token = MdcProfiler.beginNamed("Probe:last-slot");
+        // 還開著、沒有任何一次完成的來源不算列
+        singleRowMatchesFullRanking(MdcProfiler.MAX_SOURCES - 1);
+        MdcProfiler.endNamed(token);
+        singleRowMatchesFullRanking(MdcProfiler.MAX_SOURCES);
+        require(((Number) snapshot().get("dropped")).longValue() == 0, "a source within the limit was dropped");
+        lua.call(lua.compile("/mods/Probe/42/media/lua/client/over.lua", "return 1"));
+        require(MdcProfiler.beginNamed("Probe:over") == 0, "a named region was recorded past the source limit");
+        lua.call(early);
+        singleRowMatchesFullRanking(MdcProfiler.MAX_SOURCES);
+        require(((Number) snapshot().get("dropped")).longValue() == 2, "the 2049th source was not reported as dropped");
+        // 全部同分：和完整排行的穩定排序一樣，取先出現的
+        Object capture = field(MdcProfiler.class, "active").get(null);
+        for (Object source : (List<?>) field(capture.getClass(), "sources").get(capture)) field(source.getClass(), "inclusiveNs").setLong(source, 5);
+        singleRowMatchesFullRanking(MdcProfiler.MAX_SOURCES);
+        require(row("early.lua").equals(rows().getFirst()), "equal sources lost their order");
+        Path directory = output();
+        stop();
+        singleRowMatchesFullRanking(MdcProfiler.MAX_SOURCES);
+        var meta = metadata(directory);
+        require(meta.getInt("rowsWritten") == MdcProfiler.MAX_SOURCES && meta.getInt("sourceLimit") == 2048
+                && meta.getLong("dropped") == 2 && !meta.getBoolean("complete"), "a full capture was exported wrong: " + meta);
+        try (var lines = Files.lines(directory.resolve("summary.csv"))) {
+            require(lines.count() == MdcProfiler.MAX_SOURCES + 1, "summary.csv lost rows");
+        }
+    }
+
+    private static void singleRowMatchesFullRanking(int total) {
+        Map<String, Object> one = MdcProfiler.snapshot(1), full = snapshot();
+        List<?> first = (List<?>) one.get("rows"), rows = (List<?>) full.get("rows");
+        require(first.size() == 1 && first.getFirst().equals(rows.getFirst()) && one.get("rowsTotal").equals(total)
+                && full.get("rowsTotal").equals(total) && one.get("sourceLimit").equals(2048),
+                "snapshot(1) disagrees with the full ranking: " + first + " / " + rows.getFirst() + " total=" + one.get("rowsTotal"));
+    }
+
+    private static java.lang.reflect.Field field(Class<?> owner, String name) throws Exception {
+        java.lang.reflect.Field field = owner.getDeclaredField(name);
+        field.setAccessible(true);
+        return field;
+    }
+
+    /** 用真編譯器與真事件表：Events.X.Add(function … end) 的列顯示事件名；同一函式註冊多個事件只多一個 +N；其他 Add 維持原名。 */
+    private static void addCallbacksShowTheirEvents() throws Exception {
+        LuaContext lua = context();
+        lua.env.rawset("Events", LuaManager.platform.newTable());
+        try {
+            for (String name : List.of("MdcProbeTick", "MdcProbeDraw", "MdcProbeLate", "MdcProbeMany")) LuaEventManager.AddEvent(name);
+            lua.call(lua.compile("/mods/Probe/42/media/lua/client/single.lua", "Events.MdcProbeTick.Add(function() return 1 end)"));
+            // 同一個 prototype：Tick 註冊兩次、Draw 一次
+            lua.call(lua.compile("/mods/Probe/42/media/lua/client/shared.lua",
+                    "for _, e in ipairs({Events.MdcProbeTick, Events.MdcProbeTick, Events.MdcProbeDraw}) do e.Add(function() return 2 end) end"));
+            lua.call(lua.compile("/mods/Probe/42/media/lua/client/named.lua", "local function onTick() return 3 end; Events.MdcProbeTick.Add(onTick)"));
+            lua.call(lua.compile("/mods/Probe/42/media/lua/client/other.lua",
+                    "local holder = { Add = function(f) kept = f end }; holder.Add(function() return 4 end)"));
+            LuaClosure kept = (LuaClosure) lua.env.rawget("kept");
+            require("Add".equals(kept.prototype.name), "the compiler stopped naming the callback Add: " + kept.prototype.name);
+            LuaClosure late = lua.compile("/mods/Probe/42/media/lua/client/late.lua", "Events.MdcProbeLate.Add(function() return 5 end)");
+
+            start(30, "");
+            lua.call(late);
+            for (String name : List.of("MdcProbeTick", "MdcProbeDraw", "MdcProbeLate")) LuaEventManager.triggerEvent(name);
+            lua.call(kept);
+            requireName("single.lua", "Events.MdcProbeTick");
+            requireName("shared.lua", "Events.MdcProbeTick +1");
+            require(number(row("shared.lua"), "calls") == 3, "a shared callback was split or merged wrong: " + row("shared.lua"));
+            requireName("named.lua", "onTick");
+            requireName("other.lua", "Add");
+            require(rows().stream().anyMatch(row -> row.get("file").toString().endsWith("late.lua") && "Add".equals(row.get("name"))),
+                    "a callback registered after the start should keep its own name: " + rows());
+            Path directory = output();
+            Object capture = field(MdcProfiler.class, "last").get(null);
+            require(!((Map<?, ?>) field(capture.getClass(), "events").get(capture)).isEmpty(), "the event index was not built");
+            stop();
+            require(Files.readString(directory.resolve("summary.csv")).contains("\"Events.MdcProbeTick +1\""), "summary.csv and the snapshot name a source differently");
+
+            // 重錄會重建索引；以任一個註冊的事件名都搜得到，原名 Add 也照舊
+            start(30, "probedraw");
+            for (String name : List.of("MdcProbeTick", "MdcProbeDraw", "MdcProbeLate")) LuaEventManager.triggerEvent(name);
+            require(rows().size() == 1, "the event filter matched the wrong sources: " + rows());
+            requireName("shared.lua", "Events.MdcProbeTick +1");
+            stop();
+            start(30, "Add");
+            for (String name : List.of("MdcProbeTick", "MdcProbeDraw", "MdcProbeLate")) LuaEventManager.triggerEvent(name);
+            require(rows().size() == 3, "the original name is no longer searchable: " + rows());
+            requireName("late.lua", "Events.MdcProbeLate");
+            MdcProfiler.onLuaReset();
+            capture = field(MdcProfiler.class, "last").get(null);
+            require(((Map<?, ?>) field(capture.getClass(), "events").get(capture)).isEmpty(), "the event index outlived the Lua reset");
+            await(() -> !"saving".equals(snapshot().get("state")), "reset writer completion");
+
+            // 索引滿了：多出來的維持 Add，來源名額與缺漏不受影響
+            StringBuilder many = new StringBuilder();
+            for (int i = 0; i <= MdcProfiler.MAX_EVENT_CALLBACKS; i++) many.append("Events.MdcProbeMany.Add(function() return ").append(i).append(" end)\n");
+            LuaEventManager.ResetCallbacks();
+            lua.call(lua.compile("/mods/Probe/42/media/lua/client/many.lua", many.toString()));
+            var callbacks = LuaEventManager.AddEvent("MdcProbeMany").callbacks;
+            require(callbacks.size() == MdcProfiler.MAX_EVENT_CALLBACKS + 1, "the overflow fixture did not register: " + callbacks.size());
+            start(30, "Probe");
+            lua.call(callbacks.get(MdcProfiler.MAX_EVENT_CALLBACKS - 1));
+            lua.call(callbacks.getLast());
+            require(rows().stream().map(row -> row.get("name")).collect(java.util.stream.Collectors.toSet()).equals(java.util.Set.of("Add", "Events.MdcProbeMany"))
+                    && ((Number) snapshot().get("dropped")).longValue() == 0, "a full event index changed the samples: " + rows());
+            stop();
+        } finally { LuaEventManager.Reset(); }
+    }
+
+    private static void requireName(String file, String name) {
+        require(name.equals(row(file).get("name")), file + " should be named " + name + ": " + row(file));
     }
 
     private static void threadsAndNamedTokens() throws Exception {
