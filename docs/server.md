@@ -29,6 +29,7 @@
 ## 選用工具
 
 - **主迴圈健康檢查**（`scripts/pz-health-watch.py`，Linux／LinuxGSM）：透過本機 RCON 的 `players` 確認主迴圈確實回應，連續三次失敗才重啟：先停服，等舊 JVM 真的結束（300 秒還在就 SIGKILL）才開服。測試：`python3 scripts/test_pz_health_watch.py`。
+- **動物存檔監看**（`scripts/animal-save-watch.py`）：一格 cell 的動物最多存 10 MiB，超過就整格存不進去。任一 `apop_*.bin` 達 8 MiB，或 console 出現 `[AnimalCellSave] serialize failed`，就發一張 Discord 卡片（同一個檔同一種問題一天一次，卡片不寫位置），排程每 10 分鐘跑一次。測試：`python3 scripts/test_animal_save_watch.py`。
 - **Native 快照**（`scripts/native_snapshot.py`）：每次遊戲更新後對伺服器的 native 函式庫做雜湊與符號差異比對；官方會單獨更新這些函式庫，jar 不變不代表它們沒變。
 
 ## 專案結構

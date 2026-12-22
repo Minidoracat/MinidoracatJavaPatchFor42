@@ -47,6 +47,10 @@ Not patches, but part of the same work on a busy server:
   `players` to prove the main loop responds, and restarts only after three consecutive failures: stop,
   wait until the old JVM has exited (SIGKILL after 300 s), then start. Test:
   `python3 scripts/test_pz_health_watch.py`.
+- **Animal save watch** (`scripts/animal-save-watch.py`): the animals of one cell must fit in 10 MiB, or
+  the whole cell cannot be saved. Posts a Discord card when any `apop_*.bin` reaches 8 MiB or the console
+  shows `[AnimalCellSave] serialize failed` (once a day per file and problem, without the location). Run it
+  every 10 minutes. Test: `python3 scripts/test_animal_save_watch.py`.
 - **Native snapshot** (`scripts/native_snapshot.py`): hashes and symbol-diffs the server's native libraries
   after each game update, since TIS updates them independently of the jar.
 
