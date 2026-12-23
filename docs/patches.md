@@ -6182,7 +6182,7 @@ BIG 行：每次啟動前 3 次過半或重找過多（`cause=half`／`reloc`）
 - `ItemStatsPacket.processServer` 頭部 `MdcItemStatsGuard.statsBegin(packet, connection)`（HeadCall slots 0、2；新 ClassPatch）。
 - `SyncItemActivatedPacket.processServer` 頭部 `activatedBegin`（同上；新 ClassPatch）。
 - `SyncItemFieldsPacket.processServer` 頭部改呼叫 `fieldsBegin`（沿用 W102 的 ClassPatch 與命中點）：第一個呼叫就是 W102 的 `MdcItemModDataGuard.begin`，第二個是 W114 的 `MdcReadPagesGuard.begin`（[2dv](#2dv)），第三個是 W115 的 `MdcClothingStateGuard.fields`（[2dw](#2dw)），之後才在自己的開關之後處理數值。
-- `SyncItemFieldsPacket.parse` 頭部 `parseBegin`（記下這一包與連線），唯一的 `FluidContainer.load` 同形改道 `fluidLoad`：先把客戶端的液體容器讀進暫存容器（讀掉同樣的位元組，格式錯照原版外拋），on 時伺服器那份只在送出者身上、量變少時調整量。observe、off 與 `EditItem` 連線照原版整份載入；沒經過 `parseBegin` 時當成別人的容器。
+- `SyncItemFieldsPacket.parse` 頭部 `parseBegin`（記下這一包與連線；同一個方法裡的 `getItemWithID` 改道屬於 W127，[2ek](#2ek)），唯一的 `FluidContainer.load` 同形改道 `fluidLoad`：先把客戶端的液體容器讀進暫存容器（讀掉同樣的位元組，格式錯照原版外拋），on 時伺服器那份只在送出者身上、量變少時調整量。observe、off 與 `EditItem` 連線照原版整份載入；沒經過 `parseBegin` 時當成別人的容器。
 
 helper 出例外時（on）把這一包的耐久、電量、溫度與潮濕改成伺服器的值，原版的液體與食物段不套用（已經採用的隨身液體減量照樣保留），記 `anomaly`；`LinkageError` 以外的 `Error` 照常外拋。
 
@@ -6209,7 +6209,7 @@ console（`kept`／`logged`、`anomaly` 合計每 10 秒最多 20 行；observe 
 
 **部署**：manifest 新增 `zombie/network/packets/MdcItemStatsGuard.class` 與兩個 patched class（`zombie/network/packets/ItemStatsPacket.class`、`zombie/network/packets/SyncItemActivatedPacket.class`），`SyncItemFieldsPacket.class` 換新（92 個 patched class、285 個命中點、120 個 helper）。只進伺服器包。
 
-**退場**：官方在伺服器端驗證這三個封包帶的物品數值，或 SmokeCheck 的上游指紋／SHA 鎖轉紅時重估。撤刀步驟：刪 `ItemStatsPacket`、`SyncItemActivatedPacket` 兩個 ClassPatch；刪 `SyncItemFieldsPacket.parse` 的 HeadCall 與改道；`build.ps1` helper 清單刪 `MdcItemStatsGuard`、刪 [9zzs/10]；SmokeCheck 刪 W112 段與 `ITEM_STATS_LOCKED`。`processServer` 的頭部與 W114（[2dv](#2dv)）、W115（[2dw](#2dw)）共用：只有 W114 與 W115 都已撤除時，HeadCall 與 W102 檢查的頭部才能改回 `MdcItemModDataGuard.begin`；只要 W114 或 W115 還在，HeadCall 要改指向只依序呼叫仍留著的那些 `begin`／`fields` 的入口（Patcher 每個方法只能掛一個 HeadCall），W102 檢查的頭部改成驗這個入口，另外把 W114／W115 用到的 `MdcItemStatsGuard.own`、`exempt` 搬進留存的 helper，`ITEM_STATS_LOCKED` 裡的 `SyncItemFieldsPacket.processServer` 與 `ContainerID.findObject` 搬進對應的鎖，W114／W115 的 SmokeCheck 契約與行為測試跟著改。
+**退場**：官方在伺服器端驗證這三個封包帶的物品數值，或 SmokeCheck 的上游指紋／SHA 鎖轉紅時重估。撤刀步驟（以下是 W127（[2ek](#2ek)）也撤掉的做法；W127 還在時，先把它用到的 `statsBegin`、`parseBegin`、`own`、`exempt` 搬進它自己的 helper，`ItemStatsPacket` 的 ClassPatch 與 `SyncItemFieldsPacket.parse` 的 HeadCall 留著、改指新位置，`parse` 只刪 `fluidLoad` 改道並把 `expectedHits` 減 1，`parse` 的完整形狀檢查與 `ITEM_STATS_LOCKED` 裡 `ItemStatsPacket` 的 `processServer`／`parse`、`SyncItemFieldsPacket` 的 `processServer`／`parse`、`ContainerID.findObject` 五個鎖搬到 W127 的檢查，`ItemRangeGuardTest` 裡 W112 關掉的模式與 W112 液體量的斷言一起改）：刪 `ItemStatsPacket`、`SyncItemActivatedPacket` 兩個 ClassPatch；刪 `SyncItemFieldsPacket.parse` 的 HeadCall 與改道；`build.ps1` helper 清單刪 `MdcItemStatsGuard`、刪 [9zzs/10]；SmokeCheck 刪 W112 段與 `ITEM_STATS_LOCKED`。`processServer` 的頭部與 W114（[2dv](#2dv)）、W115（[2dw](#2dw)）共用：只有 W114 與 W115 都已撤除時，HeadCall 與 W102 檢查的頭部才能改回 `MdcItemModDataGuard.begin`；只要 W114 或 W115 還在，HeadCall 要改指向只依序呼叫仍留著的那些 `begin`／`fields` 的入口（Patcher 每個方法只能掛一個 HeadCall），W102 檢查的頭部改成驗這個入口，另外把 W114／W115 用到的 `MdcItemStatsGuard.own`、`exempt` 搬進留存的 helper，`ITEM_STATS_LOCKED` 裡的 `SyncItemFieldsPacket.processServer` 與 `ContainerID.findObject` 搬進對應的鎖，W114／W115 的 SmokeCheck 契約與行為測試跟著改。
 
 ---
 
@@ -6745,6 +6745,48 @@ DevProfiler 在客戶端分得出哪個 MOD 的哪個檔案吃掉多少 Lua 時�
 **部署**：client 包 0.3.19 起的標準版與省記憶體版。patched class +1（`LightingJNI`）、命中點 +1、helper 0。
 
 **退場**：官方改了 `checkLights` 的編號算法，SmokeCheck 的原版前提轉紅時重估。撤刀時刪掉：`PatchConfig.client` 的 `LightingJNI` ClassPatch 與 `clientCompat` 說明裡的 W126；SmokeCheck 的 `vehicleLightIdChecks`、`vehicleLightStride` 與註冊。
+
+---
+
+<a id="2ek"></a>
+## 2ek. 物品同步的位置驗證（W127，server，預設 observe）
+
+強化伺服器端 `SyncItemFields` 與 `ItemStats` 兩個封包的驗證：封包指到的物品不在送出者身上時，伺服器量它離送出者多遠。預設只記錄。缺口細節不在公開文件描述。
+
+**檢查**：
+- 量的是送出者到物品所在位置的水平直線距離與高低差，門檻是 8 格與 1.5 層，剛好等於也算在範圍內。同一條連線有兩個以上的角色（分割畫面）時，任一個在範圍內就算。
+- 位置取伺服器解析出的實物：櫃子、屍體、地上的東西取所在格子的中心，車上的容器（含放在車上的袋子裡）取車中心。
+- 送出者自己身上（含背包裡的袋子）的物品不量；坐在同一輛車裡直接算在範圍內；有 `EditItem` 權限的連線照原版。
+- observe（預設）：照原版收，只記錄。on：超出範圍的整筆不套用、不轉發；量不出位置或檢查自己出例外時也不收。off：照原版，只在第一包印一次模式，之後不記錄。
+- on 的已知代價：在箱子旁打開改名視窗、走遠之後才按確定，那次改名伺服器不收；自己的畫面會先顯示新名稱，等伺服器下次同步那件物品才變回來。
+
+**手術**（1 個新命中點，不新增 patched class）：
+- `SyncItemFieldsPacket.parse` 唯一的 `ItemContainer.getItemWithID` 同形改道 `MdcItemRangeGuard.fieldsItem`。不收時回 null 並把封包的容器改成「沒有」，原版就不讀後面的內容，接著被原版自己的一致性檢查擋下。原版的 `not consistent` 紀錄由抑噪刀攔掉；封包裡的名稱、筆記與 modData 也先清掉，不會印出來。
+- `ItemStatsPacket` 沿用 W112 的頭部掛點（[2dt](#2dt)）：`MdcItemStatsGuard.statsBegin` 第一個呼叫是 `MdcItemRangeGuard.statsRefused`，在 W112 自己的開關之前，所以關掉 W112 不影響這一刀。不收時把封包的容器改成「沒有」，原版就不套用也不轉發。
+
+console（逐筆行每 10 秒最多 20 行，超過的計入 `suppressed`；不記物品名稱、筆記內容）：
+
+```text
+[MinidoracatJavaPatch][ItemFieldRange] 首次生效 mode=observe range=8.0 z=1.5 reflect=ok.
+[MinidoracatJavaPatch][ItemFieldRange] would-refuse via=<fields|stats> where=<容器類型> dist=<格> dz=<層> at=<x,y,z> item=<物品類型>#<id> connectionPlayers=<…> over=<n> unmeasured=<n> suppressed=<n> anomalies=<n> unlogged=<n>.
+[MinidoracatJavaPatch][ItemFieldRange] unmeasured via=<…> where=<容器類型> reason=<noPlace|noPlayer> item=<物品類型>#<id> connectionPlayers=<…> over=<n> …
+[MinidoracatJavaPatch][ItemFieldRange] anomaly via=<…> where=<容器類型> reason=<例外類別> item=<物品類型>#<id> connectionPlayers=<…> over=<n> …
+[MinidoracatJavaPatch][ItemFieldRange] stats mode=observe fields{own=<n> exempt=<n> sameVehicle=<n> <容器類型>=<=2:<n>,<=3:<n>,…,>25:<n>,dz>1.5:<n> …} stats{…} over=<n> unmeasured=<n> suppressed=<n> anomalies=<n> unlogged=<n>.
+```
+
+on 時 `would-refuse` 改印 `refused`。`stats` 行是開服以來的累計，從第一包起每 5 分鐘最多一行、由下一包帶出；距離桶的上界是 2、3、4、5、6、8、12、25 格，`dz>1.5` 的包也算在距離桶裡。`over` 是超出範圍的包數，`unmeasured` 是量不出位置的包數，`anomalies` 是檢查自己出例外的包數，`unlogged` 是日誌寫不出來的次數；on 不收的包數是前三個相加。
+
+**開關**：`-Dmdc.itemFieldRange=observe|on|off`，預設 observe，`0` 也是 off，其他值一律當 observe，需重啟。
+
+**守門與驗證**：
+- SmokeCheck：上游指紋——`SyncItemFields.parse` 恰 1 處 `getItemWithID`，在液體與地圖內容之前。10 個原版方法本體 SHA 鎖（各配負對照）：`SyncItemFieldsPacket.isConsistent`，`ContainerID` 的 `copy`、`getVehicle`，`Player.copy`，`ItemContainer` 的 `getItemWithID`、`getOutermostContainer`、`getVehicle`，`IsoMovingObject.getSquare`，`IsoObject.getSquare`，`InventoryItem.getWorldItem`；兩個封包的 `processServer`、`parse` 與 `ContainerID.findObject` 在 W112 的鎖裡。手術後 `parse` 的完整形狀由 W112 的檢查比對。helper 契約：catch 型別、日誌都在 try 內、`statsRefused` 是 `statsBegin` 的第一個呼叫且前面沒有跳轉（含負對照）。
+- `ItemRangeGuardTest`（`build.ps1` [9zzzc/10]，observe、on、off、on 但 W112 關掉、jar 原版、logthrow 六個 JVM，自驗 argv）：真 `write` 寫出的位元組走真 `PacketType.onServerPacket`（授權、parse、一致性檢查、套用、轉發），封包物件重複使用。櫃子、屍體、地上、地上的袋子、地板、車廂、車上的袋子各跑 2 格內與 25 格外；門檻兩側（8.0／8.01 格、兩軸各 6 格、高低差 1.5／2）；封包座標與實物不同；坐在同一輛車與別輛車；分割畫面；`EditItem`；自己身上；量不出位置；量測時拋例外；`parse` 當下寫入的地圖註記與液體；該轉發的照轉發、不收的不轉發，不收之後下一包的轉發對象不變；計數、累計行、限流；log 不含封包帶的文字。off 與 jar 原版照原版（負對照）。logthrow：日誌拋例外時照樣不收、原版照常跑完，`OutOfMemoryError` 照常外拋。
+- 實機 E2E（2026-12-23，9950X3D，42.23.0 專用伺服器加一個客戶端，agent jar `87bd12f4`；情境不公開；帶 agent 的四輪都是 `[mdc-agent] ARMED: 98 patched classes`、零連結錯誤，五輪都 `RESULT PASS`）：木箱、木箱裡的袋子、屍體、地上的工具、食物與袋子、車廂、車上的袋子各放一件，範圍內的一組離 2～4.52 格。on（`jp526-on-1223d`，28 項檢查）範圍內的改名與「不用於製作」都收，坐在車裡改車廂裡的物品也收；超出範圍的 11 包都不收、各記一行 `refused`，其中一包是改名視窗開著、人移到 25.08 格外才按確定。observe（`jp526-obs-1223d`，28 項）結果同原版，同樣 11 包各記一行 `would-refuse`，滿 5 分鐘後印出一行 `stats`，`unmeasured`、`suppressed`、`anomalies`、`unlogged` 都是 0。off（`jp526-off-1223d`，22 項）與有 `EditItem` 權限的管理員（`jp526-adm-1223d`，開關 on，22 項）結果同原版、沒有逐筆行。原版對照是 `jp526-van-1223f`（28 項；情境傳送太多次會被反作弊踢，所以這輪設 `AntiCheatSpeed=3` 只記錄，其他四輪是 2、沒有觸發）。on、observe 與原版三輪掛了 MOD：站在 rSemiTruck 的 `Base.SemiTrailerVan` 拖車尾（離車中心 3.25 格）搬東西、改名，替 Vanilla Foods Expanded 的食盒加註記，都照收。
+- 8 格對車夠不夠：用腳本算過原版與本機 730 個 Workshop 項目裡 28,855 個車輛互動區，外角離車中心最遠 7.28 格。
+
+**部署**：manifest 新增 `zombie/network/packets/MdcItemRangeGuard.class`，`SyncItemFieldsPacket.class` 與 `MdcItemStatsGuard.class` 換新（98 個 patched class、322 個命中點、132 個 helper）。只進伺服器包。
+
+**退場**：官方在伺服器端補上這兩個封包的檢查，或 SmokeCheck 的上游指紋／SHA 鎖轉紅時重估。撤刀步驟：刪 `SyncItemFieldsPacket.parse` 的 `getItemWithID` 改道（`expectedHits` 3 → 2）；刪 `MdcItemStatsGuard.statsBegin` 第一行；`build.ps1` helper 清單刪 `MdcItemRangeGuard`、刪 [9zzzc/10] 與 `patcher/tests/item-range-guard`；SmokeCheck 刪 `checkItemRangeGuard`、`ITEM_RANGE_LOCKED` 與 W112 `parse` 比對裡的那一行替換。
 
 ---
 

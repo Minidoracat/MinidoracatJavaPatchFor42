@@ -171,6 +171,7 @@ $helperEntries = @(
     'zombie/mdc/ZombieReuseOwner.class',
     'zombie/network/packets/MdcItemModDataGuard.class',
     'zombie/network/packets/MdcItemStatsGuard.class',
+    'zombie/network/packets/MdcItemRangeGuard.class',
     'zombie/network/packets/MdcReadPagesGuard.class',
     'zombie/network/packets/MdcClothingStateGuard.class',
     'zombie/network/packets/MdcObjectModDataGuard.class',
@@ -1237,6 +1238,21 @@ java -Xverify:all "-Dmdc.bleedBloodSync=off" -cp "$R\work\out;$ASM_CP;$R\dist\ja
 Assert-Ok "BleedBloodSyncTest（off，kill switch 原版負對照）"
 java -Xverify:all -cp "$R\work\out;$ASM_CP;$R\dist\java;$TJ" zombie.mdc.BleedBloodSyncTest "$TJ" "$R\dist\java" logthrow
 Assert-Ok "BleedBloodSyncTest（logthrow，日誌丟例外與 OOM）"
+
+Write-Host "[9zzzc/10] 物品同步封包的伺服器端驗證（W127）：真 write 的位元組走真 PacketType.onServerPacket（授權、parse、一致性檢查、processServer、轉發），封包物件重複使用；櫃子、屍體、地上、地上的袋子、地板、車廂、車上的袋子各跑 2 格內與 25 格外；門檻 8 格與 1.5 層的兩側、封包座標與實物不同、同車、分割畫面、EditItem、自己身上、量不出位置、量測時拋例外、parse 當下寫入的地圖註記與液體；observe（出貨組態）照原版收且計數與累計行正確、on 不收也不轉發、off 與 jar 原版照收（負對照）、W112 關掉時這刀照擋；log 不含封包帶的文字；logthrow：日誌拋例外時照樣不收、Error 照常外拋..."
+$irCp = "$R\work\out;$R\dist\java;$TJ"
+java -Xverify:all -cp $irCp zombie.network.packets.ItemRangeGuardTest observe
+Assert-Ok "ItemRangeGuardTest（observe，不帶旗標＝出貨組態）"
+java -Xverify:all "-Dmdc.itemFieldRange=on" -cp $irCp zombie.network.packets.ItemRangeGuardTest on
+Assert-Ok "ItemRangeGuardTest（on）"
+java -Xverify:all "-Dmdc.itemFieldRange=off" -cp $irCp zombie.network.packets.ItemRangeGuardTest off
+Assert-Ok "ItemRangeGuardTest（off，kill switch）"
+java -Xverify:all "-Dmdc.itemFieldRange=on" "-Dmdc.itemStatsGuard=off" -cp $irCp zombie.network.packets.ItemRangeGuardTest w112off
+Assert-Ok "ItemRangeGuardTest（w112off，W112 關掉時這刀照擋）"
+java -Xverify:all -cp "$R\work\out;$TJ" zombie.network.packets.ItemRangeGuardTest vanilla
+Assert-Ok "ItemRangeGuardTest（vanilla，jar 原版負對照）"
+java -Xverify:all "-Dmdc.itemFieldRange=on" -cp $irCp zombie.network.packets.ItemRangeGuardTest logthrow
+Assert-Ok "ItemRangeGuardTest（logthrow on，日誌拋例外）"
 
 Write-Host "[10/10] entity removal 尺度 benchmark（時間只報告，不設機器相依閾值）..."
 java -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.FastIdentityArrayRemovalBenchmark
