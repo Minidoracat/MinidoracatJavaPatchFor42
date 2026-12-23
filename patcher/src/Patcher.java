@@ -162,6 +162,18 @@ public final class Patcher {
      */
     record TailCall(String helperOwner, String helperName, String helperDesc) {}
 
+    /**
+     * 建構子中途丟例外時的收尾（W129 首用）：從 {@code super(...)} 返回之後到方法結尾包一個 catch-any，handler 加在方法最後：
+     * {@code [F_FULL locals={owner} stack={Throwable}]; aload_0; invokestatic helper(Throwable, owner)Throwable; athrow}。
+     * 原碼與原 frames 一條不動；super() 返回後 slot 0 就是初始化完的 this，範圍內每一點都能併進 handler 的 frame。
+     * helper 回傳要拋的例外（照原版就回傳收到的那個）。super() 自己丟的例外不在範圍內。
+     */
+    record CtorCatch(String owner, String superOwner, String helperOwner, String helperName) {
+        String helperDesc() {
+            return "(Ljava/lang/Throwable;L" + owner + ";)Ljava/lang/Throwable;";
+        }
+    }
+
     static final class MethodOps {
         final String name, desc;
         final List<Site> redirects = new ArrayList<>();
@@ -170,6 +182,7 @@ public final class Patcher {
         HeadCall headCall = null;
         HeadIntFilter headIntFilter = null;
         TailCall tailCall = null;
+        CtorCatch ctorCatch = null;
         CountClamp countClamp = null;
         FieldGetSwap fieldGetSwap = null;
         final List<FieldPutWrap> fieldPutWraps = new ArrayList<>();
@@ -216,6 +229,8 @@ public final class Patcher {
         int clampState = 0;
         int clampCountSlot = -1;
         int clampOffsetSlot = -1;
+        /** CtorCatch 的 handler；null＝還沒看到 super()。 */
+        org.objectweb.asm.Label ctorCatchHandler = null;
         MethodSurgeon(MethodVisitor mv, MethodOps ops) {
             super(Opcodes.ASM9, mv);
             this.ops = ops;
@@ -257,6 +272,18 @@ public final class Patcher {
 
         @Override
         public void visitMaxs(int maxStack, int maxLocals) {
+            CtorCatch cc = ops.ctorCatch;
+            if (cc != null) {
+                if (ctorCatchHandler == null) {
+                    throw new IllegalStateException("CtorCatch 找不到 " + cc.superOwner() + ".<init>：" + ops.name + ops.desc);
+                }
+                super.visitLabel(ctorCatchHandler);
+                super.visitFrame(Opcodes.F_FULL, 1, new Object[]{cc.owner()}, 1, new Object[]{"java/lang/Throwable"});
+                super.visitVarInsn(Opcodes.ALOAD, 0);
+                super.visitMethodInsn(Opcodes.INVOKESTATIC, cc.helperOwner(), cc.helperName(), cc.helperDesc(), false);
+                super.visitInsn(Opcodes.ATHROW);
+                maxStack = Math.max(maxStack, 2);
+            }
             // 頭部插入峰值＝載入的 slot 數（單 slot 版=1）；HeadIntFilter 的 this＋int 峰值為 2
             int minimum;
             if (ops.headCall != null) {
@@ -279,6 +306,18 @@ public final class Patcher {
                 }
             }
             super.visitMethodInsn(opcode, owner, name, desc, itf);
+            CtorCatch cc = ops.ctorCatch;
+            if (cc != null && opcode == Opcodes.INVOKESPECIAL && name.equals("<init>") && owner.equals(cc.superOwner())) {
+                // 命中數和 RETURN 共用一個計數，多一個 super 類別的建構呼叫、少一個 RETURN 會互相抵銷，所以這裡自己守恰一次。
+                if (ctorCatchHandler != null) {
+                    throw new IllegalStateException("CtorCatch 有兩個 " + cc.superOwner() + ".<init>：" + ops.name + ops.desc);
+                }
+                ctorCatchHandler = new org.objectweb.asm.Label();
+                org.objectweb.asm.Label start = new org.objectweb.asm.Label();
+                super.visitTryCatchBlock(start, ctorCatchHandler, ctorCatchHandler, null);   // ASM 規定先於 label
+                super.visitLabel(start);
+                ops.actualHits++;
+            }
             CountClamp c = ops.countClamp;
             clampState = c != null && opcode == Opcodes.INVOKESTATIC && c.siteOwner().equals(owner)
                     && c.siteName().equals(name) && c.siteDesc().equals(desc) ? 1 : 0;

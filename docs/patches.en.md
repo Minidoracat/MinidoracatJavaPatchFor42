@@ -2679,7 +2679,7 @@ Production acceptance: correct package loaded, both switches `mode=1`, `scopeErr
 2. Callers (`grow`, `addBaby`) immediately NPE on `getData()`; `grow` throws before `parent.delete()`, so the chick stays in the world and retries every frame.
 3. `AnimalCell.save()` opens `new FileOutputStream` (truncating) before serializing, and serialization only catches IOException.
 
-**Correction to 2av**: W33's attribution "baby breed not found → null breed → null data" is wrong: the `AnimalData` constructor picks a random breed when breed is null (`Rand.Next(0, size+1)`, with a 1/(n+1) chance of IndexOutOfBounds) and never leaves data null. The 2026-09-24 `getData() is null` was also a failed constructor check. W33 remains as a conservative skip on breed mismatch.
+**Correction to 2av**: W33's attribution "baby breed not found → null breed → null data" is wrong: the `AnimalData` constructor picks a random breed when breed is null (`Rand.Next(0, size+1)`, with a 1/(n+1) chance of IndexOutOfBounds, handled by W129 below) and never leaves data null. The 2026-09-24 `getData() is null` was also a failed constructor check. W33 remains as a conservative skip on breed mismatch.
 
 No log shows which branch caused the first failure (`DebugType.Animal` is off by default; the vanilla water branch prints nothing). This patch's `ctor failed reason=` distinguishes water / chickenpocalypse / noInit.
 
@@ -2743,6 +2743,34 @@ New Patcher form `FieldGetRedirect`: replaces `GETFIELD owner.name:desc` with `I
 Live E2E (`animal-water-drop-mp`, rewritten to pick up and drop the vanilla way): on the vanilla map the water squares on that bank are all deep water (`solidtrans`, not walkable), so the scenario lays the neighbouring land's floor over one water square, giving a square where `isWaterSquare()` holds, the player can stand and `canDropOnFloor` holds. A hen spawns on the land to the north; the player stands on the water square, picks it up with `ISPickupAnimal` and drops it with `ISInventoryPaneContextMenu.dropItem`. With the fix: `drop moved from=<water square> pos=<land to the north>`, both the server and the client see the hen on that land square, no animal is on the water square, the square unloads normally after the player leaves, and there are zero `textureSkinned` NPEs (RESULT PASS, 4 checks). With the pre-fix package (same as production): `drop discarded` and neither the server nor the client can find the hen (RESULT FAIL, 2 of 4 checks), which is what the player saw.
 
 **42.22.2 re-validation (2026-11-10)**: the two `IsoMovingObject.removeFromWorld` redirects in `IsoChunk.removeFromWorld` are at offsets 332 and 510 (506 in 42.21); `GETFIELD x`/`y` (105, 109) and `copyFrom` (144) in `AddWorldInventoryItem` are unchanged, the only difference being the `getObjects` return type `PZArrayList` → `List`. `AnimalCell.save` bumps the apop version 249 → 251; `MdcAnimalCellSave` only calls `cell.save(out)` and is unaffected (`MdcAnimalCellSaveTest`'s version assertion follows). `AnimalSpawnGuardTest` uses `ArrayList`; everything else is rebuilt as is.
+
+### Missing breed, and a constructor that throws halfway (W129, 2026-12-23)
+
+**Symptom** ([issue #12](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/12)): after removing a mod that added a breed to an existing animal type, each saved animal of that breed, and each animal spawned with a breed name that does not exist, has a 1/(number of breeds + 1) chance of throwing `IndexOutOfBoundsException` halfway through construction (cows have 3 breeds, about 1/4; raccoons have 1, about 1/2). The unfinished animal stays in the world, every later tick throws and game time stops. A broken animal definition (for example a missing growth stage) ends the same way.
+
+**Root cause (42.23.0, javap)**:
+1. When the breed is null, the `AnimalData` constructor picks a random one with `breeds.get(Rand.Next(0, breeds.size() + 1))` (offset 131). `Rand.Next` excludes the upper bound, so it can return `size`, which is one past the end.
+2. By then `super()` has already put the `IsoAnimal` into the cell and onto the square. `afterCtor` runs before each RETURN and only covers constructors that return early after a failed check; an exception never reaches a RETURN.
+3. An unfinished animal still has ID -1, because the ID is assigned in `init()`. The duplicate-ID check in the constructor also compares -1, so once one unfinished animal is left behind, every new animal within 4 squares is treated as a duplicate and is not finished either.
+
+**Patch** (added):
+9. The only `Rand.Next(II)I` in the `AnimalData` constructor is redirected to `AnimalSpawnGuard.breedIndex`: it draws as vanilla does and draws once more, in the correct range, only when the result is out of bounds. The upper bound is not simply lowered by 1, because the same seed gives different results for different bounds and animals that never failed would change breed. A type with no breeds at all still goes out of bounds as in vanilla and is handled by the next item. Loading from a save (`IsoAnimal.load`) uses the same path.
+10. The four positional constructors get a catch-any from the return of `super()` to the end of the method. The handler calls `ctorThrew`, which withdraws the object from objectList/addList, the square and `AnimalInstanceManager`, then rethrows the original exception. It does not return normally: vanilla callers already stop on the exception, but if they received an unfinished animal they would call `addToWorld()` and put it back into the world.
+11. `grow`/`addBaby` run during the world update, so the failure is swallowed there as it is for early returns, but only for the very exception object this construction threw; any other exception propagates. A young animal whose growth threw is retried after 10 minutes: vanilla retries every tick, and every attempt leaves a whole animal in `IsoWorld.survivorDescriptors` and in the `AnimLayer` pool, which vanilla never releases.
+
+New Patcher form `CtorCatch`: a label after `super(...)` and a handler at the end of the method (`F_FULL`, `aload_0; invokestatic; athrow`); no original instruction or frame changes. The hit count is the number of RETURNs + 1 (4/4/3/3), and the build stops unless there is exactly one `super()`. Same kill switch, `-Dmdc.animalSpawnGuard=0`.
+
+**Gates and verification**: SmokeCheck pins the reason the patch exists (`size() + 1` directly before `get`; if TIS removes it the check fails and the patch should go), that the `AnimalData` constructor differs only by that redirect, and that the four constructors have no try-catch in vanilla and exactly one, with the right range, after surgery. `AnimalCtorThrowTest` runs the real `AnimalData` constructor with 4,000 seeds:
+
+| Breeds | Vanilla out of bounds (throws) | Throws with the patch | Seeds that never failed: breed and later random numbers |
+|---|---|---|---|
+| 1 | 1,984 | 0 | all identical |
+| 3 | 1,000 | 0 | all identical |
+| 7 | 494 | 0 | all identical |
+
+The same test checks the four real `IsoAnimal` constructors: after surgery the exception goes to `ctorThrew` exactly once and the same exception is rethrown; in vanilla it is thrown directly. `AnimalSpawnGuardTest` on/off now also covers withdrawal from all three places, the next animal not hitting the duplicate-ID check, `grow`/`addBaby` swallowing this failure while other exceptions propagate, no rebuild on the next tick, and construction at 0,0,0 (an animal growing up inside a container).
+
+**Limits**: an exception thrown by `super()` itself is not covered. A saved animal whose breed no longer exists becomes a random breed; the old one is not remembered. When the *type* an animal should grow into does not exist (not the breed), `grow` throws before construction and this patch does not handle it.
 
 <a id="2ba"></a>
 ## 2ba. Snapshot of the livestock-zone list during offline catch-up (W38, server; fixed upstream in 42.23.0, retired)

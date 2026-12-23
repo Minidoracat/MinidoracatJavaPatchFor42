@@ -3117,7 +3117,7 @@ NPE 38,291 次。每次都打斷 `IngameState.updateInternal` 在 `IsoWorld.upda
 2. 呼叫端（`grow`、`addBaby`）緊接 `getData()` NPE；`grow` 在 `parent.delete()` 之前拋出，小雞留在世界每幀重試。
 3. `AnimalCell.save()` 先 `new FileOutputStream`（截斷）才序列化，序列化只 catch IOException。
 
-**2av 更正**：W33 當時歸因「幼崽品種查不到→null 品種→data null」不成立：`AnimalData` 建構子在品種為 null 時改抽隨機品種（`Rand.Next(0, size+1)`，有 1/(n+1) 機率 IndexOutOfBounds），不會留下
+**2av 更正**：W33 當時歸因「幼崽品種查不到→null 品種→data null」不成立：`AnimalData` 建構子在品種為 null 時改抽隨機品種（`Rand.Next(0, size+1)`，有 1/(n+1) 機率 IndexOutOfBounds，W129 處理，見本節「2026-12-23」），不會留下
 data null。9/24 的 `getData() is null` 同樣是建構檢查失敗。W33 保留為品種不符的保守跳過。
 
 第一次失敗走哪個分支沒有 log 可證（`DebugType.Animal` 預設關、water 分支原版不印任何字）。本刀的
@@ -3193,6 +3193,34 @@ Patcher 新形態 `FieldGetRedirect`：把 `GETFIELD owner.name:desc` 換成 `IN
 實機 E2E（`animal-water-drop-mp` 改成照原版抓起再扔掉）：原版地圖河岸的水格都是深水（`solidtrans`，人走不上去），情境在一格水格上疊一層旁邊陸地的地板，做出 `isWaterSquare()` 成立、人站得上去、`canDropOnFloor` 成立的格子；在北邊陸地生一隻母雞，玩家站上水格用 `ISPickupAnimal` 抓起，再用 `ISInventoryPaneContextMenu.dropItem` 扔掉。修補後：`drop moved from=<水格> pos=<北邊陸地>`，伺服器與客戶端都看到母雞在那格陸地，水格上沒有動物，玩家離開後那一格照常卸載，零 `textureSkinned` NPE（RESULT PASS，4 項檢查）。修補前的包（與正式服相同）：`drop discarded`，伺服器與客戶端都找不到母雞（RESULT FAIL，4 項檢查錯 2 項），就是玩家遇到的情形。
 
 **2026-11-10 42.22.2 對版**：`IsoChunk.removeFromWorld` 兩個 `IsoMovingObject.removeFromWorld` 改道在 offset 332、510（42.21 是 506），`AddWorldInventoryItem` 的 `GETFIELD x`／`y`（105、109）與 `copyFrom`（144）不變，差異只有 `getObjects` 回傳型別 `PZArrayList`→`List`；`AnimalCell.save` 的 apop 版號 249→251，`MdcAnimalCellSave` 只呼叫 `cell.save(out)`，不受影響（`MdcAnimalCellSaveTest` 的版號斷言跟著改）。`AnimalSpawnGuardTest` 改用 `ArrayList`，其餘照原樣重建。
+
+### 2026-12-23 動物的品種不存在、建構到一半丟例外（W129）
+
+**現象**（[issue #12](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/12)）：移除一個替既有種類加品種的 MOD 之後，存檔裡那個品種的動物，或用不存在的品種名生動物，每隻有 1／（品種數＋1）的機率建到一半丟 `IndexOutOfBoundsException`（牛有 3 個品種，約 1/4；浣熊 1 個，約 1/2）。沒建好的動物留在世界裡，之後每個 tick 都丟例外，遊戲時間停住。動物定義寫壞（例如少了成長階段）也是同一種結果。
+
+**根因（42.23.0，javap）**：
+1. `AnimalData` 建構子在品種為 null 時隨機換一個：`breeds.get(Rand.Next(0, breeds.size() + 1))`（offset 131）。`Rand.Next` 不含上限，所以會抽到 `size`，正好越界。
+2. 這時 `IsoAnimal` 的 `super()` 已經把物件放進 cell 與格子。`afterCtor` 掛在 RETURN 前，只管「檢查失敗、提早返回」；中途丟例外不經過 RETURN，撤不到。
+3. 沒建好的動物編號還是 -1（`init()` 裡才配發）。建構子的同編號檢查比的也是 -1，所以留下一隻之後，4 格內每一隻新動物都會被當成重複而建不完。
+
+**手術**（追加）：
+9. `AnimalData` 建構子唯一的 `Rand.Next(II)I` 同形改道 `AnimalSpawnGuard.breedIndex`：先照原版抽，抽到越界的那個值才在正確範圍重抽一次。不直接把上限減 1：同一個種子在不同上限會抽出不同結果，原本不會出錯的動物也會換成別的品種。種類沒有任何品種時照原版越界，由下一項收尾。讀存檔（`IsoAnimal.load`）也走這裡。
+10. 四個帶座標建構子從 `super()` 返回到方法結尾包一個 catch-any，handler 交給 `ctorThrew`：從 objectList／addList、格子與 `AnimalInstanceManager` 撤出，再把原例外原樣拋出。不改成正常返回：原版呼叫端收到例外本來就會停手，若拿到一隻沒建好的動物，會接著 `addToWorld()` 把牠放回世界。
+11. `grow`／`addBaby` 在世界更新途中，所以和提早返回一樣把這次吞掉，但只認這次建構丟的那個例外物件，其他例外照樣穿透。丟過例外的幼體隔 10 分鐘才再試長大：原版每個 tick 都會重試，而每建一次就有一整隻動物留在 `IsoWorld.survivorDescriptors` 與 `AnimLayer` 的物件池裡，原版不會釋放。
+
+Patcher 新形態 `CtorCatch`：在 `super(...)` 之後放 label，handler 加在方法最後（`F_FULL`、`aload_0; invokestatic; athrow`），原碼與原 frames 一條不動。命中數＝RETURN 數＋1（4/4/3/3），`super()` 不是恰好一個就中止建置。Kill switch 同 `-Dmdc.animalSpawnGuard=0`。
+
+**守門與驗證**：SmokeCheck 釘存在理由（`size() + 1` 緊接 `get`，官方拿掉就變紅＝撤刀）、`AnimalData` 建構子只差那一個改道、四個建構子原版沒有 try-catch 而手術後恰一個且範圍正確。`AnimalCtorThrowTest` 用真的 `AnimalData` 建構子跑 4,000 個種子：
+
+| 品種數 | 原版越界（丟例外） | 修補後丟例外 | 原版沒越界的種子：品種與後續亂數 |
+|---|---|---|---|
+| 1 | 1,984 | 0 | 全部相同 |
+| 3 | 1,000 | 0 | 全部相同 |
+| 7 | 494 | 0 | 全部相同 |
+
+同一支測試另用真的四個 `IsoAnimal` 建構子確認：手術後先交給 `ctorThrew` 恰一次、再拋同一個例外；原版直接拋出。`AnimalSpawnGuardTest` on／off 加測：丟例外的物件從三處撤出、下一隻不會撞編號、`grow`／`addBaby` 吞掉這次而別的例外照樣穿透、下一個 tick 不重建、座標 0,0,0（容器裡的動物長大）也認得出來。
+
+**限制**：`super()` 自己丟的例外不在範圍內。存檔裡品種不存在的動物會換成隨機品種，原本的品種不會記住。成長目標的「種類」不存在（不是品種）時 `grow` 在建構之前就丟例外，本刀不處理。
 
 <a id="2ba"></a>
 ## 2ba. 畜牧區離線補算快照（W38，server；42.23.0 官方已修，退役）

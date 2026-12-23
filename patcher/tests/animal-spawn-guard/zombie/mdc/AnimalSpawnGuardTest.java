@@ -32,8 +32,8 @@ import zombie.popman.animal.AnimalInstanceManager;
  * W37 AnimalSpawnGuard 行為驗證（無參數＝啟用、{@code off}＝kill switch）。
  * 鎖：建構失敗（data null、帶座標）從 addList／objectList（依 isSafeToAdd）撤出，並撤出格子的
  * movingObjects（IsoGameCharacter 建構子的 setMovingSquareNow；留著會被 getAnimals 看到）；(IsoCell) 載入用
- * 0,0,0 與正常建構不碰；grow／addBaby 只吞「本次呼叫有建構失敗」的 NPE，其餘例外穿透；水格放下的動物（adef null）
- * 不放回格子、註銷 AnimalInstanceManager、不送 DropAnimal；chunk 卸載只吞 adef null 動物的例外；off 全直通。
+ * 0,0,0 與正常建構不碰；grow／addBaby 只吞「本次呼叫有建構失敗」的 NPE 與建構子中途丟的那個例外（W129），
+ * 其餘例外穿透；水格放下的動物（adef null）不放回格子、註銷 AnimalInstanceManager、不送 DropAnimal；chunk 卸載只吞 adef null 動物的例外；off 全直通。
  * 放下到水格旁的陸地格（真 IsoGridSquare：水格＝地板 FloorMaterial=Water，鄰格查 ServerMap 替身，碰撞讀 collideMatrix）：
  * 鄰格是水、被圍欄擋住、有實心物都跳過，選第一個能放的；不是水格、四周沒有陸地都回原格；dropPlace 把原版指回水格的
  * current 換回陸地格，dropSend 送陸地格。
@@ -115,6 +115,58 @@ public final class AnimalSpawnGuardTest {
         }
         expect("非 NPE 例外穿透", ise);
 
+        // W129：建構子中途丟的例外（不限 NPE）經 ctorThrew 照拋出來，grow／addBaby 同樣吞掉；data 已掛上也要撤出。
+        Fake thrower = fake(cell, 103, 102);
+        set(thrower, "data", raw(AnimalData.class));
+        IsoGridSquare throwSq = square();
+        IndexOutOfBoundsException fromCtor = new IndexOutOfBoundsException("Index 3 out of bounds for length 3");
+        AnimalInstanceManager.getInstance().add(thrower, (short) 78);   // init() 最後一步已登記
+        FakeData growsThrowing = data(chick, () -> {
+            objects.add(thrower);
+            place(thrower, throwSq);
+            if (AnimalSpawnGuard.ctorThrew(fromCtor, thrower) != fromCtor) {
+                throw new AssertionError("ctorThrew 要回傳原例外");
+            }
+            throw fromCtor;
+        });
+        boolean ioobe = false;
+        try {
+            AnimalSpawnGuard.grow(growsThrowing, "hen");
+        } catch (IndexOutOfBoundsException e) {
+            ioobe = e == fromCtor;
+        }
+        expect(off ? "off：建構子中途丟的例外原樣穿透 grow" : "grow 吞掉建構子中途丟的例外", ioobe == off);
+        expect(off ? "off：建到一半的物件留在 objectList、格子與 AnimalInstanceManager" : "建到一半的物件自 objectList、格子與 AnimalInstanceManager 撤出",
+                objects.contains(thrower) == off && throwSq.getMovingObjects().contains(thrower) == off
+                        && (AnimalInstanceManager.getInstance().get((short) 78) == thrower) == off);
+        try {
+            AnimalSpawnGuard.grow(growsThrowing, "hen");
+        } catch (IndexOutOfBoundsException e) {
+            // off：照原版每次都丟
+        }
+        expect(off ? "off：下一個 tick 照原版再建一次" : "建構子丟過例外的，下一個 tick 不再建", growsThrowing.calls == (off ? 2 : 1));
+
+        // 容器裡的動物在 0,0,0 建新動物：沒進 cell 與格子（不碰清單），grow 一樣要認得出這次失敗。
+        Fake atOrigin = fake(cell, 0, 0);
+        objects.add(atOrigin);
+        FakeData growsAtOrigin = data(chick, () -> {
+            AnimalSpawnGuard.ctorThrew(fromCtor, atOrigin);
+            throw fromCtor;
+        });
+        ioobe = false;
+        try {
+            AnimalSpawnGuard.grow(growsAtOrigin, "hen");
+        } catch (IndexOutOfBoundsException e) {
+            ioobe = true;
+        }
+        expect(off ? "off：0,0,0 的例外穿透" : "0,0,0 建構丟例外：grow 吞掉、不碰 cell 清單", ioobe == off && objects.contains(atOrigin));
+
+        FakeData nested = data(chick, () -> {
+            AnimalSpawnGuard.ctorThrew(fromCtor, fake(cell, 103, 101));   // 例：Lua 事件裡另一隻建構失敗、例外已被接走
+            throw new NullPointerException("unrelated");
+        });
+        expect("建構子丟的例外被別人接走後，另一個 NPE 穿透", throwsNpe(() -> AnimalSpawnGuard.grow(nested, "hen")));
+
         FakeData ok = data(chick, () -> {});
         AnimalSpawnGuard.grow(ok, "hen");
         expect("正常 grow 委派一次", ok.calls == 1);
@@ -133,6 +185,18 @@ public final class AnimalSpawnGuardTest {
             npe = true;
         }
         expect(off ? "off：addBaby NPE 穿透" : "addBaby 建構失敗回 null", off ? npe : !npe && r == null);
+        mother.baby = () -> {
+            AnimalSpawnGuard.ctorThrew(fromCtor, fake(cell, 101, 100));
+            throw fromCtor;
+        };
+        ioobe = false;
+        r = mother;
+        try {
+            r = AnimalSpawnGuard.addBaby(mother);
+        } catch (IndexOutOfBoundsException e) {
+            ioobe = e == fromCtor;
+        }
+        expect(off ? "off：addBaby 建構子丟的例外穿透" : "addBaby 建構子丟例外回 null", off ? ioobe : !ioobe && r == null);
         IsoAnimal marker = fake(cell, 3, 3);
         mother.baby = null;
         mother.result = marker;
@@ -193,6 +257,17 @@ public final class AnimalSpawnGuardTest {
         expect("四周沒有陸地：回原格（照舊建構失敗、丟棄）", AnimalSpawnGuard.landFor(lake) == lake
                 && AnimalSpawnGuard.dropX(lake) == 320 && AnimalSpawnGuard.dropY(lake) == 420);
 
+        // 建構子的同編號檢查：編號在 init() 才配發，這時新舊都還是 -1，所以只會撞到留在 4 格內、沒建好的動物；
+        // 留下一隻，附近之後每一隻都建不完。撤出了就不會連鎖（Fake 的編號都相同）。
+        IsoGridSquare spawnSq = grid(340, 440, false);
+        Fake leftover = fake(cell, 340, 440);
+        place(leftover, spawnSq);
+        AnimalSpawnGuard.ctorThrew(fromCtor, leftover);
+        Fake next = fake(cell, 340, 440);
+        place(next, spawnSq);
+        expect(off ? "off：留下的那隻讓下一隻撞編號、也建不完" : "撤出後，同一格的下一隻不會撞到同編號",
+                next.checkForChickenpocalypse(null) == off);
+
         Fake moved = fake(cell, 301, 400);
         set(moved, "adef", raw(AnimalDefinitions.class));
         place(moved, east);                              // 建構子在陸地格建好
@@ -225,7 +300,7 @@ public final class AnimalSpawnGuardTest {
         }
 
         if (!off) {
-            expect("swallowed=2 anomalies=0", AnimalSpawnGuard.swallowedForTest() == 2
+            expect("swallowed=5 anomalies=0", AnimalSpawnGuard.swallowedForTest() == 5
                     && AnimalSpawnGuard.anomaliesForTest() == 0);
         }
         if (failed > 0) {
@@ -315,9 +390,13 @@ public final class AnimalSpawnGuardTest {
     }
 
     /** IsoGameCharacter 建構子的 current＝格子＋setMovingSquareNow。 */
-    private static void place(IsoAnimal a, IsoGridSquare sq) throws Exception {
-        set(a, "current", sq);
-        set(a, "movingSq", sq);
+    private static void place(IsoAnimal a, IsoGridSquare sq) {
+        try {
+            set(a, "current", sq);
+            set(a, "movingSq", sq);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
         sq.getMovingObjects().add(a);
     }
 
