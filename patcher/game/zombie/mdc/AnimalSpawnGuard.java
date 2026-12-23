@@ -50,7 +50,7 @@ import zombie.popman.animal.AnimalInstanceManager;
  * (5) W129（2026-12-23，issue #12）建構到一半丟例外：{@code init()} 裡抽到不存在的品種、或動物定義寫壞時，物件同樣已在
  * cell 與格子裡。四個建構子 super() 之後包 catch-any，{@link #ctorThrew} 撤出物件後照拋原例外。不改成「當作提早結束」返回：
  * 原版呼叫端本來就會收到這個例外而停手；若改成返回，它會拿著半成品繼續 addToWorld，又把牠放回世界。
- * {@link #grow}／{@link #addBaby} 在世界更新途中，和提早結束一樣把這次吞掉；長大隔 {@link #GROW_RETRY_MS} 才再試。
+ * {@link #grow}／{@link #addBaby} 在世界更新途中，和提早結束一樣把這次吞掉；長大隔 {@link #GROW_RETRY_NS} 才再試。
  * (6) W129 品種不存在時隨機換一個：原版抽 {@code Rand.Next(0, size+1)}，1/(size+1) 機率越界；{@link #breedIndex} 重抽。
  * kill switch {@code -Dmdc.animalSpawnGuard=0}（(1)–(6) 一起）。
  */
