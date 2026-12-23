@@ -1165,6 +1165,9 @@ public final class PatchConfig {
         // W115：衣物狀態同步驗證（docs/patches.md 2dw），同一個 ClassPatch。fieldsBegin 第三行呼叫 MdcClothingStateGuard.fields（補丁與補丁外觀
         // 留伺服器值、洞與血髒照規則合併）；processClothing 裡唯一的 Clothing.removeAllPatches 與 Clothing.addPatchForSync 改道同名 helper；
         // processServer 裡唯一的 sendToRelativeClients 改道 forward（on 時衣物處理出過例外的那一包不轉發）。
+        // W127：物品同步的距離檢查（docs/patches.md 2ek），同一個 ClassPatch。parse 裡唯一的 ItemContainer.getItemWithID 改道
+        // MdcItemRangeGuard.fieldsItem（量送出者到物品的距離；on 時太遠就回 null 並把封包的容器改成沒有，原版一致性檢查就不派送）；
+        // ItemStats 由 W112 的 statsBegin 第一行呼叫 statsRefused。-Dmdc.itemFieldRange=observe|on|off，預設 observe。
         String itemStatsGuard = "zombie/network/packets/MdcItemStatsGuard";
         Patcher.ClassPatch itemFields = new Patcher.ClassPatch("zombie/network/packets/SyncItemFieldsPacket");
         Patcher.MethodOps itemFieldsServer = itemFields.method("processServer",
@@ -1181,7 +1184,9 @@ public final class PatchConfig {
                 "(Lzombie/network/packets/SyncItemFieldsPacket;Lzombie/network/IConnection;)V", new int[]{0, 2});
         itemFieldsParse.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/entity/components/fluids/FluidContainer",
                 "load", "(Ljava/nio/ByteBuffer;I)V", itemStatsGuard, "fluidLoad"));
-        itemFieldsParse.expectedHits = 2;   // parseBegin＋fluidLoad
+        itemFieldsParse.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/inventory/ItemContainer",
+                "getItemWithID", "(I)Lzombie/inventory/InventoryItem;", "zombie/network/packets/MdcItemRangeGuard", "fieldsItem"));
+        itemFieldsParse.expectedHits = 3;   // parseBegin＋W127 fieldsItem＋fluidLoad
         Patcher.MethodOps itemFieldsChar = itemFields.method("setAlreadyReadPagesForCharacter", "(Lzombie/inventory/InventoryItem;)V");
         itemFieldsChar.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/characters/IsoGameCharacter",
                 "setAlreadyReadPages", "(Ljava/lang/String;I)V", "zombie/network/packets/MdcReadPagesGuard", "charPages"));
@@ -1196,7 +1201,7 @@ public final class PatchConfig {
 
         // W112：ItemStatsPacket.processServer 頭部 statsBegin(packet, connection)（slots 0、2）：applyItemStats 之前改寫封包欄位——
         // 耐久與電量（自己身上只收較低的）、液體（容量與成分留伺服器的，自己身上量只收較少的）、食物欄位（isFood=false 整段不套用、
-        // 轉發也不帶；名稱照原版直接套用）、溫度與潮濕（伺服器值）；轉發用同一份封包。
+        // 轉發也不帶；名稱照原版直接套用）、溫度與潮濕（伺服器值）；轉發用同一份封包。W127 的距離檢查在 statsBegin 第一行。
         Patcher.ClassPatch itemStats = new Patcher.ClassPatch("zombie/network/packets/ItemStatsPacket");
         Patcher.MethodOps itemStatsServer = itemStats.method("processServer",
                 "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V");

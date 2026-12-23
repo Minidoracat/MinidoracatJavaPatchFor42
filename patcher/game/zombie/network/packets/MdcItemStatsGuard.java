@@ -46,8 +46,9 @@ public final class MdcItemStatsGuard {
     private static final Field ACTIVATED_PLAYER = activatedPlayerField();
 
     // 封包處理在主迴圈單執行緒（同 W82）：parse 的情境、這一包的記錄與計數都用 static。
-    private static SyncItemFieldsPacket parsePacket;
-    private static IConnection parseConnection;
+    /** W127 {@code MdcItemRangeGuard.fieldsItem} 也讀這兩個。 */
+    static SyncItemFieldsPacket parsePacket;
+    static IConnection parseConnection;
     private static final StringBuilder NOTE = new StringBuilder();
     private static boolean loud;
     private static boolean announced;
@@ -61,8 +62,11 @@ public final class MdcItemStatsGuard {
     private MdcItemStatsGuard() {
     }
 
-    /** {@code ItemStatsPacket.processServer} 頭部。不得把例外丟給原版。 */
+    /** {@code ItemStatsPacket.processServer} 頭部：先跑 W127 的距離檢查，再夾數值。不得把例外丟給原版。 */
     public static void statsBegin(ItemStatsPacket p, UdpConnection c) {
+        if (MdcItemRangeGuard.statsRefused(p, c)) {   // W127，自帶開關；不收時容器已改成「沒有」，原版不套用也不轉發
+            return;
+        }
         announce();
         if (MODE == OFF) {
             return;
@@ -252,7 +256,7 @@ public final class MdcItemStatsGuard {
         }
     }
 
-    /** {@code SyncItemFieldsPacket.parse} 頭部：記下這一包，給 {@link #fluidLoad} 判斷歸屬與權限。 */
+    /** {@code SyncItemFieldsPacket.parse} 頭部：記下這一包，給 {@link #fluidLoad} 與 W127 的 {@code fieldsItem} 判斷歸屬與權限。 */
     public static void parseBegin(SyncItemFieldsPacket p, IConnection c) {
         parsePacket = p;
         parseConnection = c;

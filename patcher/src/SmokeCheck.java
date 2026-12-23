@@ -4169,6 +4169,7 @@ public final class SmokeCheck {
         // W82（checkLightSettings）已於 42.23.0-RC2 退役（官方已修）
         failed += checkItemModDataGuard(jar, distJava);
         failed += checkItemStatsGuard(jar, distJava);
+        failed += checkItemRangeGuard(jar, distJava);
         failed += checkReadPagesGuard(jar, distJava);
         failed += checkClothingStateGuard(jar, distJava);
         failed += checkObjectModDataGuard(jar, distJava);
@@ -8097,6 +8098,7 @@ public final class SmokeCheck {
         String fields = "zombie/network/packets/SyncItemFieldsPacket";
         String act = "zombie/network/packets/SyncItemActivatedPacket";
         String load = "INVOKEVIRTUAL zombie/entity/components/fluids/FluidContainer.load (Ljava/nio/ByteBuffer;I)V";
+        String find = "INVOKEVIRTUAL zombie/inventory/ItemContainer.getItemWithID (I)Lzombie/inventory/InventoryItem;";
         String vStats = methodText(methodFromJar(jar, stats, "processServer", serverDesc));
         String apply = stats + ".applyItemStats (Lzombie/inventory/InventoryItem;)V";
         int applyAt = vStats.indexOf(apply);
@@ -8124,12 +8126,14 @@ public final class SmokeCheck {
                 && headCallSlotsOk(pAct, guard, "activatedBegin", actBegin, 0, 2)
                 && methodText(pAct).equals("    ALOAD 0\n    ALOAD 2\n    INVOKESTATIC " + guard + ".activatedBegin " + actBegin + "\n" + vAct)
                 && otherMethodsSame(jar, distJava, act, "processServer", serverDesc));
-        failed += check("W112 手術後：SyncItemFields.parse 頭部 aload_0／aload_2／parseBegin，唯一的 FluidContainer.load 同形改道 fluidLoad，"
-                        + "其餘指令與 frames 不變（processServer 頭部見 W102 檢查）",
+        failed += check("W112 手術後：SyncItemFields.parse 頭部 aload_0／aload_2／parseBegin，唯一的 FluidContainer.load 同形改道 fluidLoad、"
+                        + "唯一的 getItemWithID 同形改道 W127 的 fieldsItem，其餘指令與 frames 不變（processServer 頭部見 W102 檢查）",
                 headCallSlotsOk(pParse, guard, "parseBegin", parseBegin, 0, 2)
                 && methodText(pParse).equals(afterTryBlocks(vParse, "    ALOAD 0\n    ALOAD 2\n    INVOKESTATIC " + guard + ".parseBegin " + parseBegin + "\n")
                         .replace(insnLine(load), insnLine("INVOKESTATIC " + guard
-                        + ".fluidLoad (Lzombie/entity/components/fluids/FluidContainer;Ljava/nio/ByteBuffer;I)V"))));
+                        + ".fluidLoad (Lzombie/entity/components/fluids/FluidContainer;Ljava/nio/ByteBuffer;I)V"))
+                        .replace(insnLine(find), insnLine("INVOKESTATIC zombie/network/packets/MdcItemRangeGuard"
+                        + ".fieldsItem (Lzombie/inventory/ItemContainer;I)Lzombie/inventory/InventoryItem;"))));
         ClassNode g = classNode(distJava, guard);
         String bad = teleportHandlerViolations(g);
         MethodNode fb = declaredMethod(g, "fieldsBegin", "(L" + fields + ";Lzombie/core/raknet/UdpConnection;)V");
@@ -8169,6 +8173,97 @@ public final class SmokeCheck {
             bAnn.tryCatchBlocks.clear();
         }
         failed += check("W112 例外型別鎖負對照：announce 的 DebugLog.log 拿掉 try 會紅", cleared && !teleportHandlerViolations(bare).isEmpty());
+        return failed;
+    }
+
+    /**
+     * W127：42.23.0 原版本體（去 debug 的 methodText SHA-256）。不收的一包靠 {@code isConsistent} 看容器是不是「沒有」、
+     * {@code ContainerID.copy} 整份換掉容器定位（含玩家）；位置靠 {@code getVehicle}（vid 找車）、{@code getOutermostContainer}＋
+     * {@code ItemContainer.getVehicle}（車上的袋子找回車）、{@code IsoMovingObject.getSquare}（屍體）。兩個 {@code processServer}、
+     * {@code parse} 與 {@code ContainerID.findObject} 已在 W112 的鎖（{@link #ITEM_STATS_LOCKED}）裡，W112 撤刀時要搬過來；
+     * {@code PacketType.onServerPacket} 在 W113 的鎖裡。官方補上自己的檢查時，那幾個鎖會紅：先重估撤刀，不改斷言。
+     */
+    static final String[][] ITEM_RANGE_LOCKED = {
+            {"zombie/network/packets/SyncItemFieldsPacket", "isConsistent", "(Lzombie/network/IConnection;)Z",
+                    "585597726ded763b3f5c1971677ab9cf9ab550ecd3d0ed4fb9329cf415d00884"},
+            {"zombie/network/fields/ContainerID", "copy", "(Lzombie/network/fields/ContainerID;)V",
+                    "088ad163ecba1a26947ce2ff0bbfb7579f44a26331e1e7249a55d0824d3bd9c0"},
+            {"zombie/network/fields/ContainerID", "getVehicle", "()Lzombie/vehicles/BaseVehicle;",
+                    "0b4fe188991223381a20c452292bdc7fc01b27994ab4dc7f05d0f6acff80b96c"},
+            {"zombie/network/fields/character/Player", "copy", "(Lzombie/network/fields/character/Player;)V",
+                    "ef0ebbebc25d8d05e3d2aa42c7fa8ffd82c58c98e23ff522fc6101269c128c28"},
+            {"zombie/inventory/ItemContainer", "getItemWithID", "(I)Lzombie/inventory/InventoryItem;",
+                    "133f04f9fbce9318984590415a1fac0296b83fb90b29093c3456f31e18aca838"},
+            {"zombie/inventory/ItemContainer", "getOutermostContainer", "()Lzombie/inventory/ItemContainer;",
+                    "db3e8298f0fdb8b843131e30d073b4ff23913112ab19d84bc08104bf58beae63"},
+            {"zombie/inventory/ItemContainer", "getVehicle", "()Lzombie/vehicles/BaseVehicle;",
+                    "736dbf5ceba28c5b2d7b9a03750c7edf4927839d7991056dd46ef5e9b327fbe1"},
+            {"zombie/iso/IsoMovingObject", "getSquare", "()Lzombie/iso/IsoGridSquare;",
+                    "0e72758f631a45974ca0b938517c422d9ae3cf164935e760d1ea7355ac44f268"},
+            {"zombie/iso/IsoObject", "getSquare", "()Lzombie/iso/IsoGridSquare;",
+                    "9bf8335a7efbaa971a0f6c9958737b62c40bc1d749073707105c7e057494b234"},
+            {"zombie/inventory/InventoryItem", "getWorldItem", "()Lzombie/iso/objects/IsoWorldInventoryObject;",
+                    "9e6c394dfa593bce9b9130e2004df1b636d9d38ed45c16021a446d2fe5370aaf"},
+    };
+
+    /**
+     * W127 物品同步封包的距離檢查：存在理由（SyncItemFields.parse 找到物品後就把地圖註記與液體寫進去，找物品只有一處）、改道點的形狀、
+     * helper 契約（statsBegin 的第一個呼叫是 statsRefused、不在 try 內、前面沒有跳轉）、負對照。
+     */
+    static int checkItemRangeGuard(Path jar, Path distJava) throws Exception {
+        int failed = 0;
+        String guard = "zombie/network/packets/MdcItemRangeGuard";
+        String fields = "zombie/network/packets/SyncItemFieldsPacket";
+        String stats = "zombie/network/packets/ItemStatsPacket";
+        String parseDesc = "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V";
+        String find = insnLine("INVOKEVIRTUAL zombie/inventory/ItemContainer.getItemWithID (I)Lzombie/inventory/InventoryItem;");
+        String mapLoad = "zombie/inventory/types/MapItem.loadData (Ljava/nio/ByteBuffer;I)V";
+        String vParse = methodText(methodFromJar(jar, fields, "parse", parseDesc));
+        failed += check("W127 上游指紋：SyncItemFields.parse 恰 1 處 getItemWithID，之後才有 FluidContainer.load 與 MapItem.loadData",
+                hasOnce(vParse, find) && vParse.indexOf(find) < vParse.indexOf("FluidContainer.load ")
+                && vParse.indexOf(find) < vParse.indexOf(mapLoad));
+        failed += shaLocks(jar, "W127", ITEM_RANGE_LOCKED);
+        String pParse = methodText(method(distJava, fields, "parse", parseDesc));
+        failed += check("W127 手術後：parse 裡沒有原版的 getItemWithID、恰 1 處 fieldsItem（整段形狀見 W112 檢查）",
+                !pParse.contains(find) && hasOnce(pParse, insnLine("INVOKESTATIC " + guard
+                        + ".fieldsItem (Lzombie/inventory/ItemContainer;I)Lzombie/inventory/InventoryItem;")));
+        String beginDesc = "(L" + stats + ";Lzombie/core/raknet/UdpConnection;)V";
+        MethodNode sb = declaredMethod(classNode(distJava, "zombie/network/packets/MdcItemStatsGuard"), "statsBegin", beginDesc);
+        MethodInsnNode first = null;
+        for (AbstractInsnNode in = sb == null ? null : sb.instructions.getFirst(); in != null && first == null; in = in.getNext()) {
+            if (in instanceof MethodInsnNode mi) {
+                first = mi;
+            }
+        }
+        boolean outsideTry = first != null;
+        for (TryCatchBlockNode t : sb == null ? List.<TryCatchBlockNode>of() : sb.tryCatchBlocks) {
+            int at = sb.instructions.indexOf(first);
+            if (sb.instructions.indexOf(t.start) <= at && at < sb.instructions.indexOf(t.end)) {
+                outsideTry = false;
+            }
+        }
+        ClassNode g = classNode(distJava, guard);
+        String bad = teleportHandlerViolations(g);
+        failed += check("W127 helper 契約：catch 只有 RuntimeException／LinkageError／ReflectiveOperationException（沒有 Throwable、Error、catch-all），"
+                        + "每個 DebugLog.log 都在含 RuntimeException＋LinkageError 的 try 內；W112 statsBegin 的第一個呼叫是 statsRefused、"
+                        + "不在 try 內、前面沒有跳轉或 return" + bad,
+                bad.isEmpty() && first != null && first.getOpcode() == Opcodes.INVOKESTATIC && first.owner.equals(guard)
+                && first.name.equals("statsRefused") && outsideTry && straightTo(sb, first));
+        ClassNode widened = classNode(distJava, guard);
+        ClassNode unguarded = classNode(distJava, guard);
+        MethodNode wFields = widened.methods.stream().filter(m -> m.name.equals("fieldsItem")).findFirst().orElse(null);
+        MethodNode uLine = unguarded.methods.stream().filter(m -> m.name.equals("line")).findFirst().orElse(null);
+        boolean mutable = wFields != null && !wFields.tryCatchBlocks.isEmpty() && uLine != null && !uLine.tryCatchBlocks.isEmpty();
+        if (mutable) {
+            wFields.tryCatchBlocks.get(0).type = "java/lang/Throwable";
+            uLine.tryCatchBlocks.clear();
+        }
+        failed += check("W127 例外型別鎖負對照：fieldsItem 的 catch 放寬成 Throwable、line 的 log 拿掉 try 都會紅",
+                mutable && !teleportHandlerViolations(widened).isEmpty() && !teleportHandlerViolations(unguarded).isEmpty());
+        if (first != null) {
+            sb.instructions.insertBefore(first, new InsnNode(Opcodes.RETURN));   // sb 是這次讀出的副本
+        }
+        failed += check("W127 頭部負對照：statsBegin 在 statsRefused 前插一個 return 會紅", first != null && !straightTo(sb, first));
         return failed;
     }
 
