@@ -68,8 +68,9 @@ public final class AnimalSpawnGuard {
      * 長大時建構丟例外（定義寫壞，重啟前不會好）隔多久再試。原版每個 tick 都會再呼叫 grow，而每建一次就有一整隻動物
      * 留在 {@code IsoWorld.survivorDescriptors} 與 {@code AnimLayer} 的池裡，原版不會釋放。
      */
-    private static final long GROW_RETRY_MS = 600_000L;
-    private static final WeakHashMap<AnimalData, Long> GROW_RETRY = new WeakHashMap<>();
+    static final long GROW_RETRY_NS = 600_000_000_000L;
+    /** 上次丟例外的 {@code System.nanoTime()}；只在主執行緒讀寫。 */
+    static final WeakHashMap<AnimalData, Long> GROW_RETRY = new WeakHashMap<>();
     // 讀存檔（拖車、雞舍、背包裡的動物）在背景執行緒，也會重抽品種。
     private static final AtomicLong BREED_REDRAWS = new AtomicLong();
 
@@ -111,10 +112,9 @@ public final class AnimalSpawnGuard {
 
     /** 沒建好的動物撤出世界；{@code thrown} 為 null＝建構子提早結束，否則是中途丟出的例外。 */
     private static void withdraw(IsoAnimal animal, Throwable thrown) {
-        // IsoGameCharacter 建構子只在 (x,y,z) 非 0 時加入 cell；(IsoCell) 載入用建構子走 0,0,0，提早結束是正常的。
+        // (IsoCell) 載入用建構子走 0,0,0，提早結束是正常的。丟例外的一律撤：0,0,0 不進 cell，但原點格已載入時仍會掛上格子。
         float x = animal.getX(), y = animal.getY(), z = animal.getZ();
-        boolean placed = (int) x != 0 || (int) y != 0 || (int) z != 0;
-        if (!placed && thrown == null) {
+        if (thrown == null && (int) x == 0 && (int) y == 0 && (int) z == 0) {
             return;
         }
         ctorFailures++;
@@ -135,7 +135,7 @@ public final class AnimalSpawnGuard {
             anomalies++;
         }
         try {
-            if (placed && cell != null) {
+            if (cell != null) {
                 if (cell.isSafeToAdd()) {
                     hit = cell.getObjectList().remove(animal);
                 }
@@ -144,7 +144,7 @@ public final class AnimalSpawnGuard {
             if (hit) {
                 removed++;
             }
-            if (placed && !"chickenpocalypse".equals(reason)) {
+            if (!"chickenpocalypse".equals(reason)) {
                 animal.removeFromSquare();
                 if (onSquare) {
                     squareRemoved++;
@@ -166,9 +166,12 @@ public final class AnimalSpawnGuard {
 
     /** {@code AnimalData.checkStages} 內唯一 grow 呼叫。 */
     public static void grow(AnimalData data, String newType) {
-        Long retryAt = GROW_RETRY.isEmpty() ? null : GROW_RETRY.get(data);
-        if (retryAt != null && System.currentTimeMillis() < retryAt) {
-            return;
+        Long threwAt = GROW_RETRY.isEmpty() ? null : GROW_RETRY.get(data);
+        if (threwAt != null) {
+            if (System.nanoTime() - threwAt < GROW_RETRY_NS) {
+                return;
+            }
+            GROW_RETRY.remove(data);
         }
         long before = ctorFailures;
         try {
@@ -178,7 +181,7 @@ public final class AnimalSpawnGuard {
                 throw e;
             }
             if (ctorThrown != null) {
-                GROW_RETRY.put(data, System.currentTimeMillis() + GROW_RETRY_MS);
+                GROW_RETRY.put(data, System.nanoTime());
             }
         }
     }

@@ -2768,9 +2768,9 @@ New Patcher form `CtorCatch`: a label after `super(...)` and a handler at the en
 | 3 | 1,000 | 0 | all identical |
 | 7 | 494 | 0 | all identical |
 
-The same test checks the four real `IsoAnimal` constructors: after surgery the exception goes to `ctorThrew` exactly once and the same exception is rethrown; in vanilla it is thrown directly. `AnimalSpawnGuardTest` on/off now also covers withdrawal from all three places, the next animal not hitting the duplicate-ID check, `grow`/`addBaby` swallowing this failure while other exceptions propagate, no rebuild on the next tick, and construction at 0,0,0 (an animal growing up inside a container).
+The same test checks the four real `IsoAnimal` constructors: after surgery the exception goes to `ctorThrew` exactly once and the same exception is rethrown; in vanilla it is thrown directly. `AnimalSpawnGuardTest` on/off now also covers withdrawal from all three places, the next animal not hitting the duplicate-ID check, `grow`/`addBaby` swallowing this failure while other exceptions propagate, no rebuild on the next tick, a normal retry after 10 minutes, and withdrawal at 0,0,0 (an animal growing up inside a container).
 
-**Limits**: an exception thrown by `super()` itself is not covered. A saved animal whose breed no longer exists becomes a random breed; the old one is not remembered. When the *type* an animal should grow into does not exist (not the breed), `grow` throws before construction and this patch does not handle it.
+**Limits**: an exception thrown by `super()` itself is not covered. A saved animal whose breed no longer exists becomes a random breed; the old one is not remembered. The save format has one extra field for breeds with wool, so if only one of the two breeds has wool, vanilla misreads the rest of that animal's fields; this patch does not handle that. When the *type* an animal should grow into does not exist (not the breed), `grow` throws before construction and this patch does not handle it.
 
 <a id="2ba"></a>
 ## 2ba. Snapshot of the livestock-zone list during offline catch-up (W38, server; fixed upstream in 42.23.0, retired)

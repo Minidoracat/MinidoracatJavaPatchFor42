@@ -145,11 +145,19 @@ public final class AnimalSpawnGuardTest {
             // off：照原版每次都丟
         }
         expect(off ? "off：下一個 tick 照原版再建一次" : "建構子丟過例外的，下一個 tick 不再建", growsThrowing.calls == (off ? 2 : 1));
+        if (!off) {
+            FakeData recovers = data(chick, () -> {});
+            AnimalSpawnGuard.GROW_RETRY.put(recovers, System.nanoTime() - AnimalSpawnGuard.GROW_RETRY_NS);
+            AnimalSpawnGuard.grow(recovers, "hen");
+            expect("滿 10 分鐘後照常再建，成功就不留紀錄", recovers.calls == 1 && !AnimalSpawnGuard.GROW_RETRY.containsKey(recovers)
+                    && AnimalSpawnGuard.GROW_RETRY.containsKey(growsThrowing));
+        }
 
-        // 容器裡的動物在 0,0,0 建新動物：沒進 cell 與格子（不碰清單），grow 一樣要認得出這次失敗。
+        // 容器裡的動物在 0,0,0 建新動物：不進 cell，原點格已載入時仍會掛上格子；grow 一樣要認得出這次失敗。
         Fake atOrigin = fake(cell, 0, 0);
-        objects.add(atOrigin);
+        IsoGridSquare originSq = square();
         FakeData growsAtOrigin = data(chick, () -> {
+            place(atOrigin, originSq);
             AnimalSpawnGuard.ctorThrew(fromCtor, atOrigin);
             throw fromCtor;
         });
@@ -159,7 +167,8 @@ public final class AnimalSpawnGuardTest {
         } catch (IndexOutOfBoundsException e) {
             ioobe = true;
         }
-        expect(off ? "off：0,0,0 的例外穿透" : "0,0,0 建構丟例外：grow 吞掉、不碰 cell 清單", ioobe == off && objects.contains(atOrigin));
+        expect(off ? "off：0,0,0 的例外穿透、留在格子" : "0,0,0 建構丟例外：grow 吞掉、自格子撤出",
+                ioobe == off && originSq.getMovingObjects().contains(atOrigin) == off);
 
         FakeData nested = data(chick, () -> {
             AnimalSpawnGuard.ctorThrew(fromCtor, fake(cell, 103, 101));   // 例：Lua 事件裡另一隻建構失敗、例外已被接走
