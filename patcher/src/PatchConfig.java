@@ -1423,11 +1423,22 @@ public final class PatchConfig {
                 {"(Lzombie/iso/IsoCell;IIILjava/lang/String;Lzombie/characters/animals/datas/AnimalBreed;)V", "2"},
                 {"(Lzombie/iso/IsoCell;IIILjava/lang/String;Lzombie/characters/animals/datas/AnimalBreed;Z)V", "2"},
         };
+        // W129（docs/patches.md 2az「2026-12-23」）：同四個建構子在 super() 之後中途丟例外（品種抽到越界、動物定義寫壞）時，
+        // 物件一樣已經進了 cell 與格子；ctorThrew 撤出後照拋原例外。
         for (String[] ctor : animalCtors) {
             Patcher.MethodOps ops = animal.method("<init>", ctor[0]);
             ops.tailCall = new Patcher.TailCall(spawnGuard, "afterCtor", "(Lzombie/characters/animals/IsoAnimal;)V");
-            ops.expectedHits = Integer.parseInt(ctor[1]);   // RETURN 數（javap）
+            ops.ctorCatch = new Patcher.CtorCatch("zombie/characters/animals/IsoAnimal", "zombie/characters/IsoPlayer",
+                    spawnGuard, "ctorThrew");
+            ops.expectedHits = Integer.parseInt(ctor[1]) + 1;   // RETURN 數（javap）＋super() 恰 1
         }
+        // W129：品種不存在時隨機換一個，原版 AnimalData 建構子抽 Rand.Next(0, size+1)（offset 131），多抽的那個值越界。
+        // 同形改道 breedIndex：只有抽到越界那個值才重抽，其他結果與亂數順序和原版相同。讀存檔（IsoAnimal.load）也走這裡。
+        Patcher.MethodOps breedFallback = animalData.method("<init>",
+                "(Lzombie/characters/animals/IsoAnimal;Lzombie/characters/animals/datas/AnimalBreed;)V");
+        breedFallback.redirects.add(new Patcher.Site(Opcodes.INVOKESTATIC,
+                "zombie/core/random/Rand", "Next", "(II)I", spawnGuard, "breedIndex"));
+        breedFallback.expectedHits = 1;
         Patcher.MethodOps stages = animalData.method("checkStages", "()V");
         stages.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
                 "zombie/characters/animals/datas/AnimalData", "grow", "(Ljava/lang/String;)V", spawnGuard, "grow"));

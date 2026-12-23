@@ -1,7 +1,11 @@
 package zombie.mdc;
 
+import java.util.WeakHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+
 import zombie.characters.animals.IsoAnimal;
 import zombie.characters.animals.datas.AnimalData;
+import zombie.core.random.Rand;
 import zombie.debug.DebugLog;
 import zombie.iso.IsoCell;
 import zombie.iso.IsoGridSquare;
@@ -43,7 +47,12 @@ import zombie.popman.animal.AnimalInstanceManager;
  * 放下的雞都被 (3) 丟掉）：new IsoAnimal 的兩個座標參數改讀 {@link #dropX}／{@link #dropY}，建構子直接在
  * {@link #landFor} 選的陸地格建好；原版接著 setSquare／setCurrent 又指回水格，{@link #dropPlace} 換回陸地格、
  * {@link #dropSend} 送陸地格（客戶端照封包裡的格子建動物）。找不到陸地格照 (3) 丟棄。
- * kill switch {@code -Dmdc.animalSpawnGuard=0}（(1)–(4) 一起）。
+ * (5) W129（2026-12-23，issue #12）建構到一半丟例外：{@code init()} 裡抽到不存在的品種、或動物定義寫壞時，物件同樣已在
+ * cell 與格子裡。四個建構子 super() 之後包 catch-any，{@link #ctorThrew} 撤出物件後照拋原例外。不改成「當作提早結束」返回：
+ * 原版呼叫端本來就會收到這個例外而停手；若改成返回，它會拿著半成品繼續 addToWorld，又把牠放回世界。
+ * {@link #grow}／{@link #addBaby} 在世界更新途中，和提早結束一樣把這次吞掉；長大隔 {@link #GROW_RETRY_NS} 才再試。
+ * (6) W129 品種不存在時隨機換一個：原版抽 {@code Rand.Next(0, size+1)}，1/(size+1) 機率越界；{@link #breedIndex} 重抽。
+ * kill switch {@code -Dmdc.animalSpawnGuard=0}（(1)–(6) 一起）。
  */
 public final class AnimalSpawnGuard {
 
@@ -53,21 +62,63 @@ public final class AnimalSpawnGuard {
 
     // 帶座標的動物建構、grow／addBaby、放下動物與 chunk 卸載都在主執行緒。
     private static long ctorFailures, removed, squareRemoved, swallowed, dropDiscarded, dropMoved, unsent, unloadBroken, anomalies;
+    /** 最近一次建構子中途丟出的例外：grow／addBaby 用它認出「這個例外就是這次建構丟的」。 */
+    private static Throwable ctorThrown;
+    /**
+     * 長大時建構丟例外（定義寫壞，重啟前不會好）隔多久再試。原版每個 tick 都會再呼叫 grow，而每建一次就有一整隻動物
+     * 留在 {@code IsoWorld.survivorDescriptors} 與 {@code AnimLayer} 的池裡，原版不會釋放。
+     */
+    static final long GROW_RETRY_NS = 600_000_000_000L;
+    /** 上次丟例外的 {@code System.nanoTime()}；只在主執行緒讀寫。 */
+    static final WeakHashMap<AnimalData, Long> GROW_RETRY = new WeakHashMap<>();
+    // 讀存檔（拖車、雞舍、背包裡的動物）在背景執行緒，也會重抽品種。
+    private static final AtomicLong BREED_REDRAWS = new AtomicLong();
 
     // landFor 檢查的鄰格：先上下左右，再斜角。
     private static final int[][] NEIGHBOURS = {{0, -1}, {0, 1}, {-1, 0}, {1, 0}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
 
     /** IsoAnimal 帶座標建構子每個 RETURN 前。 */
     public static void afterCtor(IsoAnimal animal) {
-        if (!ENABLED || animal.getData() != null) {
-            return;
+        if (ENABLED && animal.getData() == null) {
+            withdraw(animal, null);
         }
-        // IsoGameCharacter 建構子只在 (x,y,z) 非 0 時加入 cell；(IsoCell) 載入用建構子走 0,0,0。
+    }
+
+    /** W129：同四個建構子 super() 之後的 catch-any；回傳值由建構子拋出，一律是原例外。 */
+    public static Throwable ctorThrew(Throwable e, IsoAnimal animal) {
+        if (ENABLED) {
+            withdraw(animal, e);
+        }
+        return e;
+    }
+
+    /**
+     * W129：{@code AnimalData} 建構子內唯一 {@code Rand.Next(0, breeds.size() + 1)}（品種不存在時隨機挑一個）。
+     * 抽到越界的那個值才重抽，所以原版不會出錯的亂數種子，結果與之後的亂數順序都和原版相同；
+     * 直接把範圍改小會讓同一個種子挑到別的品種。沒有任何品種（size=0）時照原版越界。
+     */
+    public static int breedIndex(int min, int max) {
+        int index = Rand.Next(min, max);
+        if (!ENABLED || index < max - 1 || max == 1) {
+            return index;
+        }
+        long redraws = BREED_REDRAWS.incrementAndGet();
+        if (redraws <= DETAIL_LIMIT || redraws % 1000 == 0) {
+            log("breed redraw breeds=" + (max - 1) + " redraws=" + redraws
+                    + "（動物的品種不存在，隨機換一個；原版這次會抽到越界，動物建到一半丟例外）");
+        }
+        return Rand.Next(min, max - 1);
+    }
+
+    /** 沒建好的動物撤出世界；{@code thrown} 為 null＝建構子提早結束，否則是中途丟出的例外。 */
+    private static void withdraw(IsoAnimal animal, Throwable thrown) {
+        // (IsoCell) 載入用建構子走 0,0,0，提早結束是正常的。丟例外的一律撤：0,0,0 不進 cell，但原點格已載入時仍會掛上格子。
         float x = animal.getX(), y = animal.getY(), z = animal.getZ();
-        if ((int) x == 0 && (int) y == 0 && (int) z == 0) {
+        if (thrown == null && (int) x == 0 && (int) y == 0 && (int) z == 0) {
             return;
         }
         ctorFailures++;
+        ctorThrown = thrown;
         IsoCell cell = null;
         String reason = "unknown";
         boolean hit = false, onSquare = false;
@@ -75,7 +126,8 @@ public final class AnimalSpawnGuard {
             cell = animal.getCell();
             // 先定 reason：撤出格子後 current 會清成 null。
             IsoGridSquare sq = animal.getCurrentSquare();
-            reason = sq != null && sq.isWaterSquare() ? "water"
+            reason = thrown != null ? "threw " + thrown
+                    : sq != null && sq.isWaterSquare() ? "water"
                     : cell != null && cell.getRemoveList().contains(animal) ? "chickenpocalypse"
                     : "noInit";
             onSquare = sq != null && sq.getMovingObjects().contains(animal);
@@ -98,11 +150,14 @@ public final class AnimalSpawnGuard {
                     squareRemoved++;
                 }
             }
+            if (thrown != null) {
+                unregister(animal);   // init() 最後一步才登記；之後丟例外才會有
+            }
             if (ctorFailures <= DETAIL_LIMIT || ctorFailures % 1000 == 0) {
                 DebugLog.log(TAG + "ctor failed reason=" + reason + " pos=" + (int) x + "," + (int) y + "," + (int) z
                         + " removedFromWorld=" + hit + " removedFromSquare=" + onSquare + " failures=" + ctorFailures
                         + " removed=" + removed + " squareRemoved=" + squareRemoved + " swallowed=" + swallowed
-                        + "（原版會留下 adef/data 為 null 的動物，每 tick 打斷世界更新）");
+                        + "（原版會留下沒建好的動物，每 tick 打斷世界更新）");
             }
         } catch (RuntimeException | LinkageError e) {
             anomalies++;
@@ -111,12 +166,22 @@ public final class AnimalSpawnGuard {
 
     /** {@code AnimalData.checkStages} 內唯一 grow 呼叫。 */
     public static void grow(AnimalData data, String newType) {
+        Long threwAt = GROW_RETRY.isEmpty() ? null : GROW_RETRY.get(data);
+        if (threwAt != null) {
+            if (System.nanoTime() - threwAt < GROW_RETRY_NS) {
+                return;
+            }
+            GROW_RETRY.remove(data);
+        }
         long before = ctorFailures;
         try {
             data.grow(newType);
-        } catch (NullPointerException e) {
-            if (!swallow(before, "grow", data.parent, newType)) {
+        } catch (RuntimeException e) {
+            if (!swallow(e, before, "grow", data.parent, newType)) {
                 throw e;
+            }
+            if (ctorThrown != null) {
+                GROW_RETRY.put(data, System.nanoTime());
             }
         }
     }
@@ -126,16 +191,18 @@ public final class AnimalSpawnGuard {
         long before = ctorFailures;
         try {
             return mother.addBaby();
-        } catch (NullPointerException e) {
-            if (!swallow(before, "addBaby", mother, null)) {
+        } catch (RuntimeException e) {
+            if (!swallow(e, before, "addBaby", mother, null)) {
                 throw e;
             }
             return null;
         }
     }
 
-    private static boolean swallow(long before, String site, IsoAnimal parent, String newType) {
-        if (!ENABLED || ctorFailures == before) {
+    /** 只吞這次建構失敗造成的：提早結束後呼叫端的 NPE，或建構子中途丟的那個例外本身。 */
+    private static boolean swallow(RuntimeException e, long before, String site, IsoAnimal parent, String newType) {
+        if (!ENABLED || ctorFailures == before
+                || !(ctorThrown == null ? e instanceof NullPointerException : e == ctorThrown)) {
             return false;
         }
         swallowed++;
@@ -144,8 +211,9 @@ public final class AnimalSpawnGuard {
                 DebugLog.log(TAG + "skip " + site + " parent=" + parent.getAnimalType() + "#" + parent.getAnimalID()
                         + (newType == null ? "" : " newType=" + newType)
                         + " pos=" + (int) parent.getX() + "," + (int) parent.getY() + "," + (int) parent.getZ()
-                        + " swallowed=" + swallowed + "（新動物建構失敗，原版會在此 NPE 打斷該 tick；下次 update 重試）");
-            } catch (RuntimeException | LinkageError e) {
+                        + " swallowed=" + swallowed + "（新動物建構失敗，原版的例外會在此打斷該 tick；"
+                        + (newType == null ? "這隻幼崽不會出生）" : ctorThrown == null ? "下次 update 重試）" : "10 分鐘後重試）"));
+            } catch (RuntimeException | LinkageError logError) {
                 anomalies++;
             }
         }
@@ -286,14 +354,19 @@ public final class AnimalSpawnGuard {
             if (threw && animal.getCell() != null) {
                 animal.getCell().getObjectList().remove(animal);
             }
-            AnimalInstanceManager aim = AnimalInstanceManager.getInstance();
-            if (aim.get(animal.getOnlineID()) == animal) {
-                aim.remove(animal);
-            }
+            unregister(animal);
         } catch (RuntimeException | LinkageError e) {
             anomalies++;
         }
         return threw;
+    }
+
+    /** 沒登記過的動物 onlineID 是預設值，查到的是別隻：指著牠本身才註銷。 */
+    private static void unregister(IsoAnimal animal) {
+        AnimalInstanceManager aim = AnimalInstanceManager.getInstance();
+        if (aim.get(animal.getOnlineID()) == animal) {
+            aim.remove(animal);
+        }
     }
 
     private static String describe(IsoAnimal animal) {
@@ -329,6 +402,7 @@ public final class AnimalSpawnGuard {
     static long dropMovedForTest() { return dropMoved; }
     static long unsentForTest() { return unsent; }
     static long unloadBrokenForTest() { return unloadBroken; }
+    static long breedRedrawsForTest() { return BREED_REDRAWS.get(); }
 
     private AnimalSpawnGuard() {}
 }

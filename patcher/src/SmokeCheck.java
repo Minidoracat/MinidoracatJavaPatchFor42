@@ -3511,10 +3511,31 @@ public final class SmokeCheck {
             failed += check("W37 vanilla 建構子 " + ctorDesc + " 含 chickenpocalypse＋water 兩項檢查",
                     countExactCalls(vCtor, Opcodes.INVOKEVIRTUAL, animalCls, "checkForChickenpocalypse", "(L" + animalCls + ";)Z") == 1
                     && countExactCalls(vCtor, Opcodes.INVOKEVIRTUAL, animalCls, "checkForWater", "()Z") == 1);
-            failed += check("W37 建構子 " + ctorDesc + " 每個 RETURN 前 afterCtor、真指令恰 +2×RETURN",
+            failed += check("W37／W129 建構子 " + ctorDesc + " 每個 RETURN 前 afterCtor、真指令恰 +2×RETURN 再加 handler 3 條",
                     tailCallOk(pCtor, spawnHelper, "afterCtor", afterCtorDesc)
-                    && realInsnCount(pCtor) == realInsnCount(vCtor) + 2 * returns);
+                    && realInsnCount(pCtor) == realInsnCount(vCtor) + 2 * returns + 3);
+            failed += check("W129 建構子 " + ctorDesc + " 原版沒有 try-catch；手術後唯一的 catch-any 從 super() 返回處包到方法結尾，"
+                            + "handler＝aload_0、ctorThrew、athrow 且在最後",
+                    vCtor.tryCatchBlocks.isEmpty() && ctorCatchOk(pCtor, "zombie/characters/IsoPlayer", spawnHelper, "ctorThrew",
+                            "(Ljava/lang/Throwable;L" + animalCls + ";)Ljava/lang/Throwable;"));
         }
+        // W129：存在理由＝品種不存在時抽 Rand.Next(0, breeds.size() + 1)（TIS 拿掉 +1 就紅＝撤刀）。
+        String breedCtorDesc = "(L" + animalCls + ";Lzombie/characters/animals/datas/AnimalBreed;)V";
+        MethodNode vBreedCtor = methodFromJar(jar, adCls, "<init>", breedCtorDesc);
+        boolean offByOne = false;
+        for (AbstractInsnNode in : vBreedCtor.instructions) {
+            if (isCall(in, Opcodes.INVOKESTATIC, "zombie/core/random/Rand", "Next", "(II)I")) {
+                AbstractInsnNode add = prevReal(in), one = prevReal(add);
+                offByOne = add.getOpcode() == Opcodes.IADD && one.getOpcode() == Opcodes.ICONST_1
+                        && isCall(prevReal(one), Opcodes.INVOKEVIRTUAL, "java/util/ArrayList", "size", "()I")
+                        && isCall(nextReal(in), Opcodes.INVOKEVIRTUAL, "java/util/ArrayList", "get", "(I)Ljava/lang/Object;");
+            }
+        }
+        failed += check("W129 vanilla AnimalData 建構子以 breeds.get(Rand.Next(0, breeds.size() + 1)) 挑品種（多抽一個）", offByOne);
+        failed += check("W129 AnimalData 建構子唯一 Rand.Next(II)I 同形改道，其餘指令與 frames 保留",
+                methodText(vBreedCtor).replace("INVOKESTATIC zombie/core/random/Rand.Next (II)I",
+                        "INVOKESTATIC " + spawnHelper + ".breedIndex (II)I")
+                        .equals(methodText(method(distJava, adCls, "<init>", breedCtorDesc))));
         failed += check("W37 checkStages 唯一 grow 同形改道，其餘指令與 frames 保留",
                 methodText(methodFromJar(jar, adCls, "checkStages", "()V")).replace(
                         "INVOKEVIRTUAL " + adCls + ".grow (Ljava/lang/String;)V",
@@ -5655,6 +5676,26 @@ public final class SmokeCheck {
             }
         }
         return returns > 0 && countExactCalls(m, Opcodes.INVOKESTATIC, owner, name, desc) == returns;
+    }
+
+    /**
+     * CtorCatch 結構鎖（W129 起）：恰一個 catch-any，範圍從 super 建構子呼叫的下一條真指令到 handler；
+     * handler 是方法最後三條真指令 aload_0；invokestatic helper；athrow。
+     */
+    static boolean ctorCatchOk(MethodNode m, String superOwner, String owner, String name, String desc) {
+        if (m.tryCatchBlocks.size() != 1) {
+            return false;
+        }
+        var block = m.tryCatchBlocks.get(0);
+        AbstractInsnNode load = nextReal(block.handler);
+        AbstractInsnNode call = load == null ? null : nextReal(load);
+        AbstractInsnNode last = call == null ? null : nextReal(call);
+        return block.type == null && block.end == block.handler
+                && prevReal(block.start) instanceof MethodInsnNode sup && sup.getOpcode() == Opcodes.INVOKESPECIAL
+                && sup.owner.equals(superOwner) && sup.name.equals("<init>")
+                && countExactCalls(m, Opcodes.INVOKESPECIAL, superOwner, "<init>", sup.desc) == 1
+                && isVar(load, Opcodes.ALOAD, 0) && isCall(call, Opcodes.INVOKESTATIC, owner, name, desc)
+                && last != null && last.getOpcode() == Opcodes.ATHROW && nextReal(last) == null;
     }
 
     /** 統計方法內對指定欄位的任何存取（GETFIELD/PUTFIELD/GETSTATIC/PUTSTATIC）。 */

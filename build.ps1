@@ -566,6 +566,13 @@ java -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.AnimalSpawnGuardTest
 Assert-Ok "AnimalSpawnGuardTest（on，出貨組態）"
 java "-Dmdc.animalSpawnGuard=0" -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.AnimalSpawnGuardTest off
 Assert-Ok "AnimalSpawnGuardTest（animalSpawnGuard=0 kill switch）"
+# W129：品種不存在時不再抽到越界（同種子沒越界的結果與原版相同）；建構子中途丟例外先收尾再照拋。
+java -Xverify:all -cp "$R\work\out;$ASM_CP;$R\dist\java;$TJ" zombie.mdc.AnimalCtorThrowTest "$TJ" "$R\dist\java" on
+Assert-Ok "AnimalCtorThrowTest（on，出貨組態）"
+java -Xverify:all "-Dmdc.animalSpawnGuard=0" -cp "$R\work\out;$ASM_CP;$R\dist\java;$TJ" zombie.mdc.AnimalCtorThrowTest "$TJ" "$R\dist\java" off
+Assert-Ok "AnimalCtorThrowTest（animalSpawnGuard=0 kill switch）"
+java -Xverify:all -cp "$R\work\out;$ASM_CP;$TJ" zombie.mdc.AnimalCtorThrowTest "$TJ" "$R\dist\java" vanilla
+Assert-Ok "AnimalCtorThrowTest（vanilla，原版越界負對照）"
 # off 組態重現原版事故（例外外拋＋apop 截成 0 bytes），on 保留舊檔。
 java -cp "$R\work\out;$R\dist\java;$TJ" zombie.characters.animals.MdcAnimalCellSaveTest on
 Assert-Ok "MdcAnimalCellSaveTest（on，出貨組態）"
