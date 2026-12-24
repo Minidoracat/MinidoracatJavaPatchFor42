@@ -7881,6 +7881,44 @@ Console (one line the first time a name is checked, then only on a hit; at most 
 
 ---
 
+<a id="2ep"></a>
+## 2ep. Animals about to enter a hutch are no longer stored twice when the chunk unloads (W133, server, default on)
+
+**Symptom** ([issue #13](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/13)): the hutch is open and the player leaves while the poultry is walking back to it. At the moment the server unloads that area, an animal that has just reached the hutch door is stored both outside and inside the hutch, so there is one more when the player returns. The animal after it on the same square is stored in neither place and is gone. It mostly happens at night, when the poultry walks back together. The extra animal has the same animal ID and genes, and then grows and lays eggs as usual.
+
+**Root cause**: `AnimalPopulationManager.removeChunkFromWorld` walks the animals of each square by index and calls `unloaded()` → `n_addAnimal()` (stores the animal in the off-chunk animal data, javap offset 139) → `setDefaultState()` (offset 150) for each. Changing the state runs `exit` of the walking states (`AnimalPathFindState`, `AnimalWalkState`, `AnimalFollowWallState`), which calls `BaseAnimalBehavior.doBehaviorAction()`. When the pending action is `ENTERHUTCH`, the hutch is open and not full, and the distance is below 2 tiles, it calls `IsoHutch.addAnimalInside()` on the spot and takes the animal off the square:
+- This animal is now in the off-chunk data and in the hutch, and both copies are saved.
+- The square's list is one shorter while the index still goes up by 1, so the next animal is skipped and never stored in the off-chunk data. The chunk cleanup that follows still takes it out of the world, so it is gone when the player returns.
+
+`virtualizeAnimal` (an animal walks out of the loaded area) takes the animal off the square before changing the state; `getCurrentSquare()` is null by then, so it cannot enter a hutch and does not have this problem.
+
+**Surgery** (1 new patch site, in the `AnimalPopulationManager` ClassPatch of [W56](#2bt); `expectedHits` of that method goes from 1 to 2): the only `IsoAnimal.setDefaultState()` in `removeChunkFromWorld` is redirected to `HutchUnloadGuard.setDefaultState` with the same shape. A pending `ENTERHUTCH` is cancelled first (`setDoingBehavior(false)`, `resetBehaviorAction()`, the same result as when a vanilla hutch refuses the animal), then the state changes as in vanilla. The animal stays outside only, and walks into the hutch again as in vanilla once the player is back. Other pending actions (eating, drinking, mating and so on) are left alone.
+
+**Not covered**: animals that were already doubled are not deleted, and animals that are already gone are not brought back.
+
+Console (one line the first time an animal is unloaded, then only on a cancel; the first 20 lines are printed one by one, after that at most one line every 5 minutes, and the next unload prints one `total` line for what was held back):
+
+```text
+[MinidoracatJavaPatch][HutchUnloadGuard] 首次生效（-Dmdc.hutchUnloadGuard=0|off 照原版）mode=<on|off>
+[MinidoracatJavaPatch][HutchUnloadGuard] cancel animal=<animal ID> door=<true|false> cancelled=N atDoor=N anomalies=N
+[MinidoracatJavaPatch][HutchUnloadGuard] total cancelled=N atDoor=N anomalies=N
+[MinidoracatJavaPatch][HutchUnloadGuard] anomaly reason=<exception class> cancelled=N atDoor=N anomalies=N
+```
+
+`cancelled` counts the cancelled actions; most of those animals were still on their way. `atDoor` counts the ones that met vanilla's conditions for entering (walking, less than 2 tiles from the door, hutch open and not full). It is the upper limit of what vanilla would have doubled: with two such animals in a row on one square vanilla skips the second, and vanilla also refuses when the last positions are held by animals in the nest boxes. `anomalies` counts failures of the check itself or of writing to the console; the action is cancelled before anything is counted, so a counting failure does not double an animal, and the state changes as in vanilla.
+
+**Switch**: `-Dmdc.hutchUnloadGuard=0|off` is vanilla, default on (also for unknown values), needs a restart.
+
+**Guards and verification**:
+- SmokeCheck: SHA locks on the 12 vanilla method bodies on this path (`removeChunkFromWorld`, `doBehaviorAction`, `enterHutch`, `resetBehaviorAction`, `setDoingBehavior`, `exit` of the three states, and the 4 methods between changing the state and `exit`), each with a negative control. The reason for the patch (vanilla still stores first and changes the state afterwards). The 10 places in the whole jar that run the pending action are locked one by one (the three `exit` methods and seven `try*` methods that eat or drink on the spot); one more turns the build red. After surgery only the two redirects differ. Helper contract, with negative controls.
+- `HutchUnloadGuardTest` (`build.ps1` [9zzzh/10]; four JVMs: on, throwing log, off, vanilla jar; argv self-checked): the real `removeChunkFromWorld`, animal storage, `exit` of the three states, `doBehaviorAction` and `IsoHutch.addAnimalInside`. Four animals on one square with the second at the door: with the patch off and on the vanilla jar the second has two copies and the third is gone (negative control); with the patch on each has exactly one. Eighteen animals on two squares with nine at the door: off and the vanilla jar give 9 extra copies and lose 8; on gives exactly 18. Hutch closed, full, too far away, not on a square, no hutch, or not walking yet: the same number of copies as in vanilla. The other 10 actions are left untouched. When the action is queued again after a cancel, the same animal still walks into the hutch. A failure while counting or an exception from the log changes no copies; an `OutOfMemoryError` from the log is still thrown.
+
+**Deployment**: the manifest gains `zombie/mdc/HutchUnloadGuard.class` and `AnimalPopulationManager.class` changes (100 patched classes, 338 patch sites, 138 helpers). Server package only.
+
+**Retirement**: re-evaluate when TIS changes any method on this path (a SmokeCheck SHA lock or the reason for the patch turns red). Swapping "store" and "change the state" alone is not enough, because a list that gets shorter during the walk still skips the next animal; remove the patch only when `HutchUnloadGuardTest vanilla` gives exactly one copy of each animal on the new version. To remove the patch: delete `patcher/game/zombie/mdc/HutchUnloadGuard.java`; the `setDefaultState` redirect in `PatchConfig` (`expectedHits` back to 1, keep the `unloaded` one of W56); the `build.ps1` helper entry and [9zzzh/10]; `patcher/tests/hutch-unload-guard`; `checkHutchUnload` (with its call), `hutchUnloadViolations` and `HUTCH_UNLOAD_LOCKED` in SmokeCheck (and drop the `setDefaultState` replacement from the W56 comparison); and the entries in the README, `docs/catalog` (entry and the three numbers at the top) and this section.
+
+---
+
 <a id="3"></a>
 ## 3. Post-deployment verification checklist
 

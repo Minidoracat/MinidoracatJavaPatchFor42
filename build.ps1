@@ -213,6 +213,7 @@ $helperEntries = @(
     'zombie/mdc/LogRotate.class',
     'zombie/mdc/LogLineGuard.class',
     'zombie/mdc/NameGuard.class',
+    'zombie/mdc/HutchUnloadGuard.class',
     'zombie/mdc/PatchInfo.class'
 )
 $manifestLines = foreach ($entry in $helperEntries) {
@@ -1319,6 +1320,17 @@ java -Xverify:all "-Dmdc.nameGuard=off" -cp $ngCp zombie.mdc.NameGuardTest off
 Assert-Ok "NameGuardTest（off，kill switch）"
 java -Xverify:all -cp "$R\work\out;$TJ" zombie.mdc.NameGuardTest vanilla
 Assert-Ok "NameGuardTest（vanilla，jar 原版負對照）"
+
+Write-Host "[9zzzh/10] 區塊卸載時正要進雞舍的動物不再存兩份（W133）：真 removeChunkFromWorld、真動物資料儲存、真三個狀態 exit、真 doBehaviorAction 與 IsoHutch.addAnimalInside；4 隻同格 1 隻在門口、18 隻分兩格 9 隻在門口：on 每隻恰一份，off 與 jar 原版多出幾份並弄丟同格下一隻（負對照）；雞舍關著、滿了、太遠、沒在走路時三種組態結果相同；其他十種待辦原封不動；取消後重新排入照樣進得去；沒有 behavior 的動物、計數出錯、日誌丟例外都不影響，日誌丟 OutOfMemoryError 照常往外丟..."
+$hugCp = "$R\work\out;$R\dist\java;$TJ"
+java -Xverify:all -cp $hugCp zombie.characters.animals.HutchUnloadGuardTest on
+Assert-Ok "HutchUnloadGuardTest（on，出貨組態）"
+java -Xverify:all -cp $hugCp zombie.characters.animals.HutchUnloadGuardTest logthrow
+Assert-Ok "HutchUnloadGuardTest（logthrow，日誌丟例外）"
+java -Xverify:all "-Dmdc.hutchUnloadGuard=off" -cp $hugCp zombie.characters.animals.HutchUnloadGuardTest off
+Assert-Ok "HutchUnloadGuardTest（off，kill switch）"
+java -Xverify:all -cp "$R\work\out;$TJ" zombie.characters.animals.HutchUnloadGuardTest vanilla
+Assert-Ok "HutchUnloadGuardTest（vanilla，jar 原版負對照）"
 
 Write-Host "[10/10] entity removal 尺度 benchmark（時間只報告，不設機器相依閾值）..."
 java -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.FastIdentityArrayRemovalBenchmark
