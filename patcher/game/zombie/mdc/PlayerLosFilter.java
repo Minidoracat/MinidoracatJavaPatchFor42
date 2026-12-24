@@ -769,7 +769,7 @@ public final class PlayerLosFilter {
         }
         disabled = true;
         try {
-            DebugLog.log(TAG + "停用（本次啟動改回原版迭代器）：視窗外物件 isCouldSee=true player=" + f.p.getUsername()
+            DebugLog.log(TAG + "停用（本次啟動改回原版迭代器）：視窗外物件 isCouldSee=true player=" + LogLineGuard.name(f.p.getUsername())
                     + "/" + f.p.getOnlineID() + " px=" + f.px + " py=" + f.py + " pz=" + f.pz
                     + " obj=" + o.getClass().getSimpleName() + "@" + sq.x + "," + sq.y + "," + sq.z);
         } catch (RuntimeException e) {

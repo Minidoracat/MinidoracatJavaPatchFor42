@@ -16,10 +16,10 @@
 - **移除**：`uninstall.sh` 把 `serverfiles/mdc-javapatch/` 整個搬到 `patch-disabled-*`，下次開服就是原版；不用重寫 JVM 設定。執行中的 JVM 不受影響：agent jar 在開服時就開著，搬走後照常可讀，沒有 loose class 時代「刪檔後冷路徑 `NoClassDefFoundError`」的問題。kill switch：`-Dmdc.agent=off`。
 - **伺服器選單與一步更新**：`manage-server.sh` 是給服主的選單（安裝或更新、停用、狀態、語言，12 種語言），它呼叫的就是同一份 `install.sh`／`uninstall.sh`，只用 `MDC_RESULT_FILE` 拿回結果代號再翻成所選語言。已經裝了另一版時，選單用 `MDC_UPDATE=1` 跑 `install.sh`：新包先過同樣三道閘、複製到暫存目錄，才把舊包搬到 `patch-disabled-<時間>-update`、新包換上；換不上就把舊包搬回原位，連搬回都失敗才印出兩個路徑請服主手動搬。換包的那一瞬間正好開服，那次會以原版啟動。不設 `MDC_UPDATE` 時 `install.sh` 的行為和輸出與以前逐位元組相同（`deploy/install-gate-test.sh` 的 I 段釘住）。
 
-修改不是重編譯反編譯原始碼（那條路充滿反編譯器假象），而是**bytecode 手術**：用 ASM 讀 jar 內的原版 class，只做兩種「堆疊形狀與指令長度都不變」的修改，原 class 的 StackMapFrames／max stack 原樣保留，JVM 驗證器看到的結構與原版同構：
+修改不是重編譯反編譯原始碼（那條路充滿反編譯器假象），而是**bytecode 手術**：用 ASM 讀 jar 內的原版 class，只做兩種「堆疊形狀不變、指令長度通常也不變」的修改，原 class 的 StackMapFrames／max stack 原樣保留，JVM 驗證器看到的結構與原版同構：
 
 1. **log 呼叫改道（redirect）**：把 `INVOKEVIRTUAL DebugType.warn(...)` 這類指令原地換成 `INVOKESTATIC zombie/mdc/LogFilter.warnFmt(...)`（receiver 變第一參數，淨堆疊效果相同）。過濾邏輯在 `LogFilter.java`——普通 Java 類、javac 對遊戲 jar
-   編譯、隨 patch 一起出貨。**只攔已知噪音（完整字面值 equals／前綴 startsWith），其餘一律轉發原始呼叫——寧漏不誤**。
+   編譯、隨 patch 一起出貨。**只攔已知噪音（完整字面值 equals／前綴 startsWith），其餘一律轉發原始呼叫——寧漏不誤**。字串串接（`INVOKEDYNAMIC`）也能這樣改道（W128 起）：描述子相同，堆疊與 frames 一樣不變，指令由 5 bytes 變 3 bytes。
 2. **方法內常數替換（const-change）**：只在指定方法內把某個 `LDC`/`BIPUSH` 常數換值（新常數進新的常數池條目，其他方法共用的原條目不動）。
 
 ### 防呆體系（每一層都實測過）
@@ -6824,6 +6824,190 @@ on 時 `would-refuse` 改印 `refused`。`stats` 行是開服以來的累計，�
 **部署**：manifest 新增 `zombie/network/packets/MdcItemRangeGuard.class`，`SyncItemFieldsPacket.class` 與 `MdcItemStatsGuard.class` 換新（98 個 patched class、322 個命中點、132 個 helper）。只進伺服器包。
 
 **退場**：官方在伺服器端補上這兩個封包的檢查，或 SmokeCheck 的上游指紋／SHA 鎖轉紅時重估。撤刀步驟：刪 `SyncItemFieldsPacket.parse` 的 `getItemWithID` 改道（`expectedHits` 3 → 2）；刪 `MdcItemStatsGuard.statsBegin` 第一行；`build.ps1` helper 清單刪 `MdcItemRangeGuard`、刪 [9zzzc/10] 與 `patcher/tests/item-range-guard`；SmokeCheck 刪 `checkItemRangeGuard`、`ITEM_RANGE_LOCKED` 與 W112 `parse` 比對裡的那一行替換。
+
+---
+
+<a id="2el"></a>
+## 2el. 指令紀錄檔的格式守門（W128，server，預設 on）
+
+強化伺服器端驗證：玩家指令紀錄檔（`Logs/*_cmd.txt`）裡，一筆指令固定是一行，過長的欄位截短，每個 idStr（Steam ID，非 Steam 時是 IP）有寫檔額度。只改寫進檔案的字，指令的派送與內容照原版。原版把客戶端送來的模組名、指令名與名稱原樣寫進檔案，不檢查換行與長度，一筆可能寫成好幾行（官方回報：[#104335](https://theindiestone.com/forums/topic/104335-42230-mp-dedicated-line-breaks-in-text-sent-by-a-client-start-new-lines-in-the-servers-log-files/)）。
+
+**格式**：
+- 一般行與原版逐字元相同：`[時間] <idStr> "<username>" <module>.<command> @ <x>,<y>,<z>.`。
+- idStr、username、module、command 四欄各自處理：U+0000–U+001F 換成 U+2400–U+241F（換行寫成 `␊`），U+007F 換成 `␡`，U+0080–U+009F、U+2028、U+2029 與雙向文字控制符換成 U+FFFD；一個字換一個字，其他字不動。
+- 一欄超過 128 字（UTF-16 單位）時留前 80、後 24，中間寫 `[...cut N chars...]`，不切開 surrogate pair。
+- 每個 idStr 有 256 KB 的額度，每秒補 256 bytes（每分鐘 15 KB）。額度不夠時那一行不寫，改記略過行：`[時間][mdc-skip] <idStr> skipped <N> commands, <B> bytes, in <S>s.`。第一筆略過立刻寫一行，之後同一個 idStr 至少隔 60 秒一行；停手的由主迴圈每 10 秒檢查一次補寫，主迴圈與寫檔正常時約 70 秒內寫出來。略過行同時印在 console（遊戲的 `General` 日誌等級維持預設時），紀錄檔被清空或寫不進去時還查得到。一般行的時間後面是空格，不會和略過行混淆。idStr 是伺服器給的來源身分（Steam 模式是 Steam ID，非 Steam 是 IP），所以同一個 Steam ID 的多個帳號、分割畫面的角色、非 Steam 時同一個 IP 的人共用一份額度；一般行照樣帶名字。
+
+**數字的依據**（正式服 2026-12-09 至 12-23，83 場、3,356,625 行，唯讀統計）：最長的一行去掉時間是 114 字，最長的欄位 42 字，沒有任何一行含控制字元，所以平常沒有一行會變。用同一份紀錄重播額度，用得最多的 idStr 需要 67 KB，256 KB 是它的 3.8 倍，沒有一行會被略過。
+
+**已知限制**：原版的檔案寫滿 10,001 KB 會用同一個檔名清空重開；人多的長場次平常就可能寫到上限，由 [2em](#2em)（W130）留下舊檔。關機前最後約 70 秒的略過筆數可能沒寫到。
+
+**手術**（2 個命中點，沿用既有的 `GameServer` ClassPatch）：`receiveClientCommand` 裡唯一的字串串接（`INVOKEDYNAMIC makeConcatWithConstants`，javap offset 156）改道 `CommandLogGuard.line(String,String,String,String,III)String`，緊接的 `ZLogger.write(String)`（offset 161）改道 `CommandLogGuard.write(ZLogger,String)`。`INVOKEDYNAMIC` 改道是 `Patcher` 新支援的 redirect：描述子相同，堆疊與 frames 不變，指令由 5 bytes 變 3 bytes。補寫略過行由既有的 `MainLoopWatchdog.tick`（W15，`ServerMap.preupdate` 每幀一次）呼叫 `CommandLogGuard.tick`，在看門狗自己的開關之前，不加命中點。後面的 `OnClientCommand` 派送用的是方法自己的區域變數，不經過 helper；`ClientCommandFilter` 照原版。記帳出例外時（只接 `RuntimeException`、`LinkageError`）照常寫那一行。
+
+console：
+
+```text
+[MinidoracatJavaPatch][CommandLogGuard] 首次生效 mode=<on|nolimit|off>（-Dmdc.commandLogGuard=on|nolimit|off）
+[MinidoracatJavaPatch][CommandLogGuard] <idStr> skipped <N> commands, <B> bytes, in <S>s
+[MinidoracatJavaPatch][CommandLogGuard] anomaly reason=<例外類別>（照常寫檔，之後不再印）
+```
+
+**開關**：`-Dmdc.commandLogGuard=on|nolimit|off`，預設 on，需重啟。`nolimit` 只關掉額度；`off`（或 `0`）照原版。
+
+**守門與驗證**：
+- SmokeCheck：8 個原版方法本體 SHA 鎖（各配負對照）：`GameServer.receiveClientCommand`，`ZLogger` 的三個 `write`、`writeUnsafe`、`checkSizeUnsafe`、`recreateLogFileUnsafe`，`ZLogger$OutputStreams.println`；串接的 recipe 與 helper 寫的格式相同；手術後只差兩個改道點；全 jar 只有 `PacketTypes$PacketType` 的封包表引用 `receiveClientCommand`；helper 契約是 `ZLogger.write(String)` 恰一次且不在 try 內，以及 catch 型別（含負對照）。
+- `CommandLogGuardTest`（`build.ps1` [9zzzd/10]，on、logthrow、nolimit、off、jar 原版五個 JVM，自驗 argv）：位元組流走真 `receiveClientCommand`，寫進暫存目錄的真 `ZLogger`。正常內容四種組態都逐字元相同；控制字元與超長欄位兩段在 off 與 jar 原版必須不成立（負對照）；同一連線的兩個角色共送 1,500 筆，on 時寫出加略過等於送出（寫出 815＋略過 685，一般行合計 262,020 bytes），其他三種 1,500 行全部寫出；逐筆核對派送恰一次，module、command、玩家、參數是原值；額度用自訂時鐘逐筆對帳，每行的 bytes 量自真的檔案；沒人再下指令時由 `MainLoopWatchdog.tick` 補寫，看門狗關掉也一樣；記帳表補滿後清掉；記帳出錯照常寫檔。logthrow 讓 console 一寫就丟例外：`RuntimeException` 不影響紀錄檔與派送，`OutOfMemoryError` 照常外拋。
+- 實機（2026-12-23，42.23.0，no-Steam 專服＋1 個客戶端，每輪換新世界）：on 兩輪、off 一輪、原版一輪都通過。平常的指令四輪都逐字元相同；含控制字元或超長的指令，on 時各只寫一行；連續 1,500 筆（每秒 200 筆），on 兩輪寫出 835＋略過 665、832＋略過 668，off 與原版都寫出 1,500；四輪伺服器端 Lua 都收到全部 1,500 筆、順序不變。停手後沒人下指令，第一筆略過之後約 68 秒補上略過行。
+- 成本（Windows 開發機、JDK 25，同一個 JVM 交錯寫 40,000 筆，從組字串到寫完檔）：原版 p50 36.4 µs、平均 41.3 µs，守門 p50 37.1 µs、平均 41.7 µs；不寫檔只算守門，1,000,000 筆平均 0.17 µs。
+
+**部署**：manifest 新增 `zombie/mdc/CommandLogGuard.class`、`zombie/mdc/CommandLogGuard$Bucket.class`，`zombie/network/GameServer.class`、`zombie/mdc/MainLoopWatchdog.class` 換新（98 個 patched class、324 個命中點、134 個 helper）。只進伺服器包，2026-12-24 起在正式服使用。
+
+**退場**：官方在寫 `cmd` 紀錄前自己處理這些內容，或 SmokeCheck 的 SHA 鎖轉紅時重估。撤刀步驟：刪 `patcher/game/zombie/mdc/CommandLogGuard.java`、`MainLoopWatchdog.tick` 裡呼叫它的那一行、`PatchConfig` 的 `commandIngress` 段、`build.ps1` helper 清單兩筆與 [9zzzd/10]、`patcher/tests/command-log-guard`、`patcher/tests-listing/run.ps1` 複製清單裡的 `mdc/CommandLogGuard`、SmokeCheck 的 `checkCommandLogGuard`（連呼叫點）、`commandLogHandlerViolations` 與 `COMMAND_LOG_LOCKED`；沒有別的刀用 `INVOKEDYNAMIC` 改道時，`Patcher` 那段一起刪。
+
+---
+
+<a id="2em"></a>
+## 2em. 紀錄檔寫滿時留舊檔（W130，server，預設 on）
+
+**問題**：`Logs` 底下的 `*.txt`（`cmd`、`chat`、`admin`、`user`、`DebugLog-server`、MOD 的 `writeLog`…）都由 `zombie.core.logger.ZLogger` 寫。每寫一行，`ZLogger.checkSizeUnsafe()` 看一次檔案大小，除以 1024 後超過 10,000 就用同一個檔名清空重開，不留備份，那一場前半段的紀錄全部不見。正式服 2026-12-09 17:00 至 12-23 的 84 場裡，`cmd` 被清空 4 場、`DebugLog-server` 1 場，都在開服 227–336 分鐘後，每次丟約 10 MB；其他檔最大約 1 MB，0 場。別的使用者已把清空這件事回報官方：[#103657](https://theindiestone.com/forums/topic/103657-42222-zlogger-silently-wipestruncates-log-files-at-10-mb-instead-of-rotating-regression-from-build-41/)。
+
+**修補**：寫滿時先把整個檔複製成 `<原檔名>.1`（下一次 `.2`、`.3`…，`.1` 最舊），再把原檔清空、接著寫。目前在寫的檔永遠是原檔名，讀那個檔名的工具不受影響；沒寫滿時檔名與寫進去的紀錄都和原版相同（只有主紀錄會多下面「console」那幾行）。檔名範例：`2026-12-23_17-56_cmd.txt.1`。
+
+**上限**（每次開服重新計算）：
+- `cmd` 留 5 段、`DebugLog-server` 留 5 段、其他所有名稱合計 10 段，三份額度各算各的。平常每段約 10 MB，合計最多約 200 MB。
+- 額度用完就和原版一樣只清空：留下的是最早的幾段和目前的檔，中間的會不見。不刪任何已留的檔。
+- 可用磁碟扣掉這一段後不到 2 GB 就不留。
+- 留不成（磁碟不足、檔案被鎖、權限改了）時不清空，接著寫同一個檔，一行不丟；30 秒後的下一筆再試，只影響那一個檔。那時已經超過 20,000 KB 就不留、只清空，所以一段最多約 20 MB，最壞合計約 400 MB。例外：檔案一直不能重開或截短時不清空，會繼續變長，直到可以或下次開服。
+- 同一時間只處理一個檔：別的檔剛好也滿了就接著寫，下一筆再換，不等。
+
+**順序**：原版是先關舊的、再開新的，新的開不起來時，之後每一行都寫不進去。這一刀先複製，再用「接在後面寫」的方式開一個新的、換上去，然後才把檔案截短成 0，最後關掉舊的。手上隨時有一個寫得進去的檔，哪一步失敗都接著寫。用複製而不是改名，目前的檔名不變，Windows 與 Linux 也走同一條路。代價是寫滿那一筆多花一次複製的時間。
+
+**下次開服**：原版的 `LoggerManager.backupOldLogFiles()` 把 `Logs` 底下所有檔案搬進 `logs_<時間>` 資料夾，不看副檔名，段檔會一起搬走。
+
+**已知限制**：
+- 兩個 logger 開到同一個檔時（名稱清理後相同，或 Windows 上只差大小寫），原版本來就會互相清掉，這一刀不處理。
+- `server-console.txt` 是另一個類別（`LimitSizeFileOutputStream`）寫的，寫滿一樣從頭寫，不在這一刀。
+
+**手術**（1 個命中點）：`ZLogger.checkSizeUnsafe()V` 裡唯一的 `recreateLogFileUnsafe()V`（javap offset 21，前面是量檔案大小、除以 1024、和 10000 比）同形改道 `LogRotate.roll(ZLogger)V`。量大小與門檻都還是原版的指令，沒寫滿時不會進 helper。helper 用 `privateLookupIn` 取 `ZLogger` 的 `file`、`outputStreams` 與 `OutputStreams.file`；`off` 呼叫原版的 `recreateLogFileUnsafe()`，例外照樣往外丟。那個方法是 `synchronized`，複製時同一個 logger 不會有別的執行緒在寫；helper 自己只有一個不等待的旗標，也不在裡面寫 log；訊息排隊（最多 32 則），由既有的 `MainLoopWatchdog.tick`（W15）印，在看門狗自己的開關之前，不加命中點。
+
+console：
+
+```text
+[MinidoracatJavaPatch][LogRotate] mode=<on|off>（-Dmdc.logRotate=on|off）
+[MinidoracatJavaPatch][LogRotate] <檔名> kept as <檔名>.<N>, <bytes> bytes
+[MinidoracatJavaPatch][LogRotate] <檔名> not kept, still appending: <原因>
+[MinidoracatJavaPatch][LogRotate] <檔名> emptied after <bytes> bytes (all <N> copies used)
+[MinidoracatJavaPatch][LogRotate] <檔名> emptied after <bytes> bytes (could not keep a copy)
+```
+
+**開關**：`-Dmdc.logRotate=on|off`，預設 on，需重啟。`off`（或 `0`）照原版清空。
+
+**守門與驗證**：
+- SmokeCheck：`LoggerManager.getLogFilePath`、`LoggerManager.backupOldLogFiles`、`ZLogger.write(Throwable)`、`ZLogger.checkSize`、`DebugLog.getDebugLogFileName` 五個原版方法本體 SHA 鎖（`checkSizeUnsafe`、`recreateLogFileUnsafe` 與其他寫檔方法由 W128 鎖），各配負對照；手術後只差那一個改道點；helper 用到的私有欄位名稱與型別；`checkSizeUnsafe` 仍是 `synchronized`；helper 契約是 DebugLog 只在 `tick` 的 try 裡呼叫、catch 型別恰為列出的幾種（各配放寬、收窄與加一個 log 呼叫的負對照）。
+- `LogRotateTest`（`build.ps1` [9zzze/10]，on、off、jar 原版三個 JVM，自驗 argv）：真的 `ZLogger`、`LoggerManager`、`DebugLog` 寫暫存目錄。
+    - 門檻和原版同一個 byte：10,241,023 bytes 不動，10,241,024 bytes 換檔（off 與原版清空）。
+    - 寫滿一次：`.1` 逐行等於前 9,973 行；off 與原版只剩下一筆（負對照）。連續寫滿 8 次：`.1` 到 `.5` 接起來是最早的 49,860 行，順序不變、不缺不重，之後不再變。
+    - 8 個執行緒寫同一檔共 19,200 行、同時 4 個執行緒各寫自己的檔：每行恰一次。
+    - 留不成：檔案被占用而不能讀、檔案改成唯讀、開得起來但截不短（檔案被映射進記憶體）、可用磁碟不足，四種都一行不丟、沒有半個或重複的段檔、30 秒內只試一次，恢復後下一次重試就換檔；一個檔失敗時別的檔照常換檔；一直留不成時長到 20,484,542 bytes（下一次重試時超過兩倍）才清空，之後照常寫。原版在唯讀那一種會丟掉之後的每一行（負對照）。
+    - 主紀錄額度用完又不能重開：2,700 行都在，之後連走 20 幀只印 1 則訊息，訊息本身不會再引出訊息。
+    - 其他名稱 13 個檔各寫滿一次：留 10 段；之後 `cmd` 與 `DebugLog-server` 照樣留得到。目錄裡先放好的 `.10`、`.11`、`.99`、`.100` 內容都不變，新段接在最大號之後；別的檔正在留段時接著寫、下一筆才換；檔名不帶時間、例外堆疊、`DebugLog-server` 自己寫滿、訊息印不出來、開服搬舊檔各有一段。
+    - 寫滿那一筆的執行緒帶著中斷旗標：照樣換檔，額度用完時照樣清空，下一筆都寫得進去。
+- 寫檔時間（Windows 開發機、JDK 25）：寫滿那一筆 5 次是 13.0–21.6 ms（off 1.1–1.5 ms、jar 原版 0.9–1.2 ms）；一般每筆 p50 29.1 µs（off 31.6 µs、jar 原版 28.7 µs，差在雜訊內）。
+- 實機 E2E（專用伺服器 42.23.0＋1 個客戶端，Windows；on、off 各一輪，同時跑）：伺服器在開服時間內用 `writeLog` 往 `cmd` 寫 16,000 行、`print` 往 `DebugLog-server` 寫 5,300 行、`writeLog` 往另一個名稱寫 5,300 行，每行約 2 KB；寫的期間客戶端每 50 ms 送一筆有編號的指令，寫完後正常關服再開一次。
+    - on：`cmd` 留 3 段、另外兩個各留 1 段，每段 10,241,264–10,242,763 bytes；段檔接上目前檔，填充行與 842 筆指令逐筆都在、順序不變、不缺不重。第二次開服把段檔和其他檔一起搬進同一個 `logs_<時間>`。
+    - off（負對照）：沒有段檔；`cmd` 只剩最後 991 行與 841 筆指令裡的最後 377 筆，另外兩個檔剩最後 557 行與 292 行。
+    - on 換檔那幾筆 10、13、14、18、43 ms；同一次測試裡沒換檔的寫入，兩輪也各有 41 ms 與 28、48 ms 的。
+- Linux 上的複製時間還沒有數字：正式服（Linux）2026-12-24 起使用，當天檢查時還沒有檔案寫滿過。
+
+**部署**：manifest 新增 `zombie/mdc/LogRotate.class` 與 `zombie/core/logger/ZLogger.class`，`zombie/mdc/MainLoopWatchdog.class` 換新（99 個 patched class、324 個命中點、134 個 helper）。只進伺服器包，2026-12-24 起在正式服使用。
+
+**退場**：官方自己保留寫滿的舊檔，或 SmokeCheck 的 SHA 鎖轉紅時重估。撤刀步驟：刪 `patcher/game/zombie/mdc/LogRotate.java`、`MainLoopWatchdog.tick` 裡呼叫它的那一行、`PatchConfig` 的 `zLogger` 段、`build.ps1` helper 清單一筆與 [9zzze/10]、`patcher/tests/log-rotate`、`patcher/tests-listing/run.ps1` 複製清單裡的 `mdc/LogRotate`、SmokeCheck 的 `checkLogRotate`（連呼叫點）、`logRotateViolations` 與 `LOG_ROTATE_LOCKED`。
+
+---
+
+<a id="2en"></a>
+## 2en. 引擎紀錄檔一筆固定一行（W131，server，預設 on）
+
+強化伺服器端驗證：聊天、使用者、管理員，以及 `connections`、`item`、`map`、`pvp` 這七個引擎自己寫的紀錄檔，一筆字串紀錄固定是一行，過長的截短。只改寫進檔案的字：玩家看到的聊天、登入、資料庫存的都照原版。原版把客戶端送來的文字原樣寫進這些檔案，不檢查換行與長度，一筆可能寫成好幾行（官方回報：[#104335](https://theindiestone.com/forums/topic/104335-42230-mp-dedicated-line-breaks-in-text-sent-by-a-client-start-new-lines-in-the-servers-log-files/)）。
+
+**格式**：
+- 平常的紀錄與原版逐字元相同。
+- 字元規則和 [2el](#2el)（W128）共用同一段程式：控制字元換成看得見的字（換行寫成 `␊`、Tab 寫成 `␉`），U+007F 換成 `␡`，U+0080–U+009F、U+2028、U+2029 與雙向文字控制符換成 U+FFFD；一個字換一個字，其他字不動。句尾的一個換行照原版丟掉。
+- 一筆超過 4,096 字（UTF-16 單位，不含時間、等級與句點）時留前 3,000、後 1,000，中間寫 `[...cut N chars...]`，不切開 surrogate pair。
+- 沒超過上限的多行內容（例如多行公告）變成一行，每個換行的位置都有 `␊`，一個字都不丟。
+
+**範圍**：
+- 認檔名：只有上面七個。其他名稱（MOD 的 `writeLog`、`PerkLog`、`ClientActionLog`、`cmd`…）逐字元照原版：那些檔用 Tab 分欄或一次寫多行都是正常內容。
+- 例外堆疊（`ZLogger.write(Throwable)`）照原版多行。
+- 主紀錄（`DebugLog-server.txt` 與 console）不經過這裡。`ConnectCoopPacket.parse` 印分割畫面角色名字的四行另外處理：名字換成看得見的字，超過 128 字留前 80、後 24。本 repo 有九個 helper 原本把帳號名原樣印進主紀錄，改用同一段程式（`LogLineGuard.name`）；其他 helper 本來就各自清理過。
+- 換過的字分不出原本是哪一種，不能拿紀錄裡的名字當帳號的識別鍵；要對帳號用 Steam ID。
+
+**數字的依據**（正式服 2026-12-10 至 12-24，84 場、303,237 筆，唯讀重播；這段期間沒有 `item` 檔）：`chat` 195,224 筆裡有 6 筆原本就是多行（共 16 個換行），改成一行後把 `␊` 換回換行就是原文；其餘 303,231 筆逐字元不變。最長的一筆 776 字，沒有一筆碰到 4,096 字的上限。上限算的是整筆（含外框），再長的訊息或公告一樣會截短。
+
+**手術**（5 個命中點，沿用既有的兩個 ClassPatch）：
+- `ZLogger.write(String,String,boolean)` 裡唯一的 `writeUnsafe`（javap offset 4，在原版自己的 try 裡）同形改道 `LogLineGuard.write(ZLogger,String,String,boolean)`；三個字串多載最後都到這裡。helper 用 `privateLookupIn` 讀 `ZLogger` 的 `name`，不在清單上的檔原樣交回 `writeUnsafe`。這條路徑沒有共用狀態，不加鎖、不寫 log、不接例外。
+- `ConnectCoopPacket.parse` 的四個 `DebugType.println(String,Object[])`（offset 287、321、600、789）同形改道 `LogLineGuard.println`，加在 W52 的同一段。
+
+console（第一次進主迴圈印一次，不受看門狗自己的開關影響）：
+
+```text
+[MinidoracatJavaPatch][LogLineGuard] mode=<on|off>（-Dmdc.logLineGuard=on|off）
+```
+
+**開關**：`-Dmdc.logLineGuard=on|off`，預設 on，需重啟。`off`（或 `0`）照原版，九個 helper 印的帳號名也回到原樣。與 `-Dmdc.commandLogGuard` 互不影響。
+
+**守門與驗證**：
+- SmokeCheck：5 個原版方法本體 SHA 鎖（`ZLogger.<init>`、`LoggerManager.getLogger`、`LoggerManager.createLogger`、`ConnectCoopPacket.parse`、`DebugType.println(String,Object[])`；`ZLogger` 的寫檔方法由 W128、W130 鎖），各配負對照；手術後只差那幾個改道點；全 jar 的清冊：呼叫 `writeUnsafe` 的只有 `write` 與主紀錄、引擎用固定名稱開的紀錄檔就是那七個加 `cmd` 與 `checksum`、名稱不固定的有哪幾處、等級欄全是寫死的字串或 null、直接用三個參數多載的只有 `checksum`；helper 契約（含負對照）。
+- `LogLineGuardTest`（`build.ps1` [9zzzf/10]，on、on＋W128 關、off、jar 原版四個 JVM，自驗 argv）：真的 `LoginPacket`、`GoogleAuthPacket`、三個管理員封包、`ChatServer`、`ConnectionManager`、`PVPLogTool` 寫進暫存目錄的真 `ZLogger`。正常內容、其他檔（含名稱是 null 的）、例外堆疊三種組態都等於原版；換行、控制字元與超長的輸入在 off 與 jar 原版必須不成立（負對照）；7 行的公告換回換行就是原文；別的玩家收到的聊天與公告、回給客戶端的拒絕理由、資料庫存的紀錄都是原字串；8 個執行緒同寫一檔每筆恰一次；和 W130 同開時寫滿照樣留舊檔、舊檔也一筆一行。`MdcCoopNameGuardTest` 另驗分割畫面那幾行（含負對照）。
+- 實機 E2E（專用伺服器 42.23.0，兩個客戶端，開啟、關閉各 1 輪；情境送出多行與超長的內容，`item`、`map` 由情境照引擎的格式各寫一筆）：開啟時七個檔每一行都以時間開頭（`chat` 25、`user` 14、`admin` 3、`connections` 16、`item` 1、`map` 1、`pvp` 3 行）；關閉時同樣的內容另外斷出 16、6、2、6、1、1、2 行。兩輪另一位玩家收到的聊天都是原字串，情境自己用 `writeLog` 寫的檔（含 Tab 與換行）逐字元照原版。
+- 寫檔時間（Windows 開發機、JDK 25，各 40,000 筆，每筆約 95 字）：`chat` 中位數 jar 原版 23.1 µs、關 22.2 µs、開 24.0 µs，p99 74.4／71.1／86.1 µs；清單外的檔中位數 23.1／22.6／24.0 µs。差距和同一組態重跑的差距差不多大（開著的另一個 JVM 是 22.8 µs）。
+
+**已知限制**：
+- 沒有寫檔額度：同一個來源大量送出時照樣一筆一行寫下去，寫滿由 [2em](#2em)（W130）留舊檔。
+- `checksum` 紀錄檔要手動開 Checksum 的 Debug 等級才會寫，不處理。
+- 主紀錄與 console 裡原版印的其他行不處理。
+
+**部署**：manifest 新增 `zombie/mdc/LogLineGuard.class`，`zombie/core/logger/ZLogger.class`、`zombie/network/packets/connection/ConnectCoopPacket.class` 與 `CommandLogGuard`、`MainLoopWatchdog`、`MdcAccountGate`、`MdcSteamIpBan`、`PveDeathLog`、`TeleportWatch`、`PlayerLosFilter`、`ClothingSyncGuard`、`VehicleRemoveGuard`、`ZoneDeleteGuard`、`MdcSyncZoneLog` 十一個 helper 換新（99 個 patched class、329 個命中點、135 個 helper）。只進伺服器包，2026-12-24 起在正式服使用。
+
+**退場**：官方在寫這些紀錄前自己處理，或 SmokeCheck 的 SHA 鎖轉紅時重估。撤刀步驟：九個 helper 的 `LogLineGuard.name(x)` 改回 `x`，刪 `patcher/game/zombie/mdc/LogLineGuard.java`、`MainLoopWatchdog.tick` 裡呼叫它的那一行、`PatchConfig` 的 `logWrite` 段與 `coopParse` 的 `println` 改道（`expectedHits` 改回 2）、`build.ps1` helper 清單一筆與 [9zzzf/10]、`LogRotateTest` 兩個 JVM 的 `-Dmdc.logLineGuard=off`、`patcher/tests/log-line-guard`、`MdcCoopNameGuardTest` 的 W131 段、`patcher/tests-listing/run.ps1` 複製清單裡的 `mdc/LogLineGuard`、SmokeCheck 的 `checkLogLineGuard`（連呼叫點）、`logLineViolations`、`LOG_LINE_LOCKED` 與 W52 斷言裡的 `println` 那一段。
+
+---
+
+<a id="2eo"></a>
+## 2eo. 登入與分割畫面名稱驗證（W132，server，預設 enforce）
+
+強化伺服器端驗證：帳號名或分割畫面的角色名格式不正常時，伺服器不接受這個名字，換一個正常的名字就能進。各國文字、各種空格（Tab 除外）、表情符號與全形字照原版，也不改資料庫裡既有的帳號。適用專用伺服器。原版登入時不擋帶換行的帳號名，紀錄檔會因此斷行（官方回報：[#104335](https://theindiestone.com/forums/topic/104335-42230-mp-dedicated-line-breaks-in-text-sent-by-a-client-start-new-lines-in-the-servers-log-files/)）。
+
+**玩家看到什麼**：
+- 登入：原版自己的「使用者名稱無效」（`InvalidUsername`）。第一次登記兩步驗證的畫面只會寫「連線失敗」；原版在那個畫面對每一種拒絕理由都這樣寫。
+- 分割畫面：那個角色不加入，伺服器聊天會告訴本人要換名稱（中英文各一句）；還沒加入聊天的人收不到這則提示。
+
+**手術**（2 個新命中點；其餘沿用 [W23](#2ak) 與 [W52](#2bp) 的改道點）：
+- `GoogleAuthPacket.processServer` 唯一的 `googleAuthClient(String,String)` 同形改道 `MdcAccountGate.googleAuthClient`。
+- `GoogleAuthKeyPacket.processServer` 唯一的 `UdpConnection.setUserName(String)`（javap offset 94）同形改道 `MdcAccountGate.setUserName`，同一個方法的 `expectedHits` 由 1 改 2。
+
+console（第一次檢查名稱時印一行，之後有命中才印；每 10 秒最多 20 行，`total` 照算）：
+
+```text
+[MinidoracatJavaPatch][NameGuard] 首次生效 mode=<enforce|observe>（-Dmdc.nameGuard=enforce|observe|off）
+[MinidoracatJavaPatch][NameGuard] <refused|would-refuse> entry=<login|google-auth|coop> total=N name="…"
+```
+
+`name` 用 [2el](#2el)（W128）那份換字程式，不受 `-Dmdc.logLineGuard` 影響。
+
+**開關**：`-Dmdc.nameGuard=enforce|observe|off`，預設 enforce（未知值也是），需重啟。`observe`（或 `2`）只記錄、照原版放行；`off`（或 `0`）照原版。與 `-Dmdc.accountGate`、`-Dmdc.steamIpBan`、`-Dmdc.coopNameGuard` 互不影響。檢查自己出錯時照原版放行，記一行 `anomaly`。
+
+**同一刀順手改的兩處**：`MdcSyncZoneLog` 印的畜牧區名稱與 `MdcCoopNameGuard` 印的名稱，改用 W128、W131 那份換字程式與字表。
+
+**守門與驗證**：
+- SmokeCheck：5 個原版方法本體 SHA 鎖（`ServerWorldDatabase.isValidUserName`、`googleAuthClient`、`LogonResult.<init>`、`GoogleAuthPacket.processServer`、`LoginPacket.parse`），各配負對照；手術後只差改道點；全 jar 清冊逐筆比對，遊戲多一處就紅；helper 契約（含負對照）。
+- `NameGuardTest`（`build.ps1` [9zzzg/10]，enforce、observe、off、jar 原版、其他三個開關與 W131 全關、W52 只記錄，共六個 JVM，自驗 argv）：真的封包走位元組解析，資料庫是暫存目錄裡真的 SQLite。正常名稱的樣本在每一種組態都等於 jar 原版；observe、off 與 jar 原版相同（負對照）；看名稱時丟例外就放行，寫 console 失敗時判斷不變。
+- 正式服唯讀核對（2026-12-24）：現有的帳號與近 14 天 84 場的登入、連線紀錄，沒有一個名稱會被拒絕。
+- 實機 E2E（專用伺服器 42.23.0）：開啟、關閉各 1 輪（3 個客戶端），加 1 輪從原版登入畫面操作（1 個客戶端），都 PASS。英文與中文名稱照常進場；格式不正常的名稱在開啟時看到「使用者名稱無效」，資料庫裡既有帳號的那一列沒有變，同一個遊戲程序換名稱就進得去；關閉時與原版相同。W52 的情境 `coop-name-mp` 再跑 1 輪也 PASS：0 號重生、分割畫面自由取名與帳號名的結果和 W52 相同，格式不正常的分割畫面名稱沒有加入，本人看到 1 則聊天提示。
+
+**部署**：manifest 新增 `zombie/mdc/NameGuard.class` 與 `zombie/network/packets/connection/GoogleAuthPacket.class`，`GoogleAuthKeyPacket.class` 與 `MdcAccountGate`、`MdcCoopNameGuard`、`MdcSyncZoneLog` 三個 helper 換新（100 個 patched class、331 個命中點、136 個 helper）。只進伺服器包，2026-12-24 起在正式服使用。
+
+**退場**：官方自己驗證名稱格式，或 SmokeCheck 的 SHA 鎖轉紅時重估。撤刀步驟：刪 `patcher/game/zombie/mdc/NameGuard.java`、`MdcAccountGate` 的 `setUserName`、`googleAuthClient`、`invalidUsername` 與 `authClient` 開頭那段、`MdcCoopNameGuard.readName` 改回直接回傳 `adoptedName`（連 `CONNECTION`、`begin` 開頭設定它的那行、`NOTICE`；`quote` 的字表改寫在本檔）、`PatchConfig` 的 `GoogleAuthPacket` 與 `setUserName` 改道（`expectedHits` 改回 1）、`build.ps1` helper 清單一筆、[9zzzg/10] 與 `LogLineGuardTest`、`MdcCoopNameGuardTest` 的 `-Dmdc.nameGuard=off`（後者 `no-logline` 那一輪與這個參數一起刪）、`patcher/tests/name-guard`、SmokeCheck 的 `checkNameGuard`（連呼叫點）、`nameGuardViolations`、`NAME_LOCKED`。
 
 ---
 

@@ -99,7 +99,7 @@ other helpers live in our own packages (e.g. `zombie.mdc`) and load from the age
 
 Patches are not recompiled decompiler output (that path is full of decompiler artifacts). They are
 **bytecode patches**: ASM reads the vanilla class from the jar and applies only
-**shape-preserving** edits (same stack effect and instruction length). The original
+**shape-preserving** edits (same stack effect, and normally the same instruction length). The original
 StackMapFrames and max stack are kept as-is, so the verifier sees a structure isomorphic to vanilla:
 
 1. **Redirect**: an instruction such as `INVOKEVIRTUAL DebugType.warn(...)` is replaced in place
@@ -107,7 +107,8 @@ StackMapFrames and max stack are kept as-is, so the verifier sees a structure is
    net stack effect is identical). Filter logic lives in `LogFilter.java`, plain Java compiled
    with javac against the game jar and shipped with the patch. **It only swallows known noise
    (exact literal `equals` or `startsWith` prefix); everything else is forwarded to the original
-   call. When in doubt, let it through.**
+   call. When in doubt, let it through.** A string concatenation (`INVOKEDYNAMIC`) can be redirected the
+   same way (since W128): same descriptor, stack and frames unchanged, 5 bytes become 3.
 2. **Const-change**: inside one named method only, an `LDC`/`BIPUSH` constant is changed (the new
    value gets a new constant-pool entry; the original entry shared by other methods is untouched).
 
@@ -7702,6 +7703,190 @@ In on mode the verb is `refused` instead of `would-refuse`. The `stats` line is 
 **Deployment**: the manifest gains `zombie/network/packets/MdcItemRangeGuard.class`, and `SyncItemFieldsPacket.class` and `MdcItemStatsGuard.class` change (98 patched classes, 322 patch sites, 132 helpers). Server package only.
 
 **Retirement**: when TIS adds its own server-side check for these two packets, or re-evaluate when the SmokeCheck upstream fingerprint or a SHA lock turns red. To remove the patch: delete the `getItemWithID` redirect in `SyncItemFieldsPacket.parse` (`expectedHits` 3 → 2); delete the first line of `MdcItemStatsGuard.statsBegin`; remove `MdcItemRangeGuard` from the `build.ps1` helper list and delete [9zzzc/10] and `patcher/tests/item-range-guard`; in SmokeCheck delete `checkItemRangeGuard`, `ITEM_RANGE_LOCKED` and the matching replacement line in W112's `parse` comparison.
+
+---
+
+<a id="2el"></a>
+## 2el. Command log format guard (W128, server, default on)
+
+Hardens server-side validation: in the player command log (`Logs/*_cmd.txt`) one command is always one line, overlong fields are shortened, and each idStr (Steam ID, or IP address on non-Steam servers) has a write budget. Only the text written to the file changes; dispatch and contents stay as in vanilla. Vanilla writes the module name, command name and username it receives from the client as they are, without checking for line breaks or length, so one command can take several lines (reported to TIS: [#104335](https://theindiestone.com/forums/topic/104335-42230-mp-dedicated-line-breaks-in-text-sent-by-a-client-start-new-lines-in-the-servers-log-files/)).
+
+**Format**:
+- Ordinary lines are character for character the same as vanilla: `[time] <idStr> "<username>" <module>.<command> @ <x>,<y>,<z>.`.
+- idStr, username, module and command are handled separately: U+0000–U+001F become U+2400–U+241F (a line feed is written as `␊`), U+007F becomes `␡`, and U+0080–U+009F, U+2028, U+2029 and bidirectional controls become U+FFFD. One character replaces one character; everything else is left alone.
+- A field longer than 128 characters (UTF-16 units) keeps its first 80 and last 24 with `[...cut N chars...]` in between, and never splits a surrogate pair.
+- Each idStr has a 256 KB budget refilled at 256 bytes per second (15 KB per minute). When the budget is short the line is not written and a skip line is logged instead: `[time][mdc-skip] <idStr> skipped <N> commands, <B> bytes, in <S>s.`. The first skipped command writes one at once; after that the same idStr gets at most one every 60 seconds. When it has stopped sending, the main loop checks every 10 seconds and writes the line, so with the main loop and the disk working it appears within about 70 seconds. Skip lines are also printed to the console (with the game's `General` log level at its default), so they survive when the log is emptied or cannot be written. An ordinary line has a space after the time, so the two cannot be confused. The idStr is the identity the server assigns (the Steam ID in Steam mode, the IP address otherwise), so several accounts on one Steam ID, split-screen characters, and people behind one IP on a non-Steam server share one budget; ordinary lines still carry the name.
+
+**Where the numbers come from** (production server, 2026-12-09 to 12-23: 83 sessions, 3,356,625 lines, read-only statistics): the longest line without its time is 114 characters, the longest field is 42, and no line contains a control character, so no ordinary line changes. Replaying the budget over the same logs, the heaviest idStr needs 67 KB; 256 KB is 3.8 times that and no line would be skipped.
+
+**Known limits**: once the file reaches 10,001 KB, vanilla empties it and starts again under the same name. Long sessions with many players can reach that size in normal play; [2em](#2em) (W130) keeps the old file. Skips counted in the last 70 seconds or so before a shutdown may not be written.
+
+**Surgery** (2 patch sites, reusing the existing `GameServer` ClassPatch): the only string concatenation in `receiveClientCommand` (`INVOKEDYNAMIC makeConcatWithConstants`, javap offset 156) is redirected to `CommandLogGuard.line(String,String,String,String,III)String`, and the `ZLogger.write(String)` right after it (offset 161) to `CommandLogGuard.write(ZLogger,String)`. Redirecting an `INVOKEDYNAMIC` is a new kind of redirect in `Patcher`: same descriptor, stack and frames unchanged, 5 bytes become 3. The existing `MainLoopWatchdog.tick` (W15, once per frame from `ServerMap.preupdate`) calls `CommandLogGuard.tick`, ahead of the watchdog's own switch, to write pending skip lines; this adds no patch site. The `OnClientCommand` dispatch that follows uses the method's own local variables and does not go through the helper; `ClientCommandFilter` behaves as in vanilla. If the bookkeeping throws (only `RuntimeException` and `LinkageError` are caught) the line is written as usual.
+
+Console:
+
+```text
+[MinidoracatJavaPatch][CommandLogGuard] 首次生效 mode=<on|nolimit|off>（-Dmdc.commandLogGuard=on|nolimit|off）
+[MinidoracatJavaPatch][CommandLogGuard] <idStr> skipped <N> commands, <B> bytes, in <S>s
+[MinidoracatJavaPatch][CommandLogGuard] anomaly reason=<exception class>（照常寫檔，之後不再印）
+```
+
+**Switch**: `-Dmdc.commandLogGuard=on|nolimit|off`, default on, needs a restart. `nolimit` turns off only the budget; `off` (or `0`) is vanilla.
+
+**Guards and verification**:
+- SmokeCheck: SHA locks on 8 vanilla method bodies, each with a negative control: `GameServer.receiveClientCommand`; `ZLogger`'s three `write` overloads, `writeUnsafe`, `checkSizeUnsafe` and `recreateLogFileUnsafe`; `ZLogger$OutputStreams.println`. The concatenation recipe matches the format the helper writes; after surgery only the two redirects differ. Across the whole jar only the packet table in `PacketTypes$PacketType` refers to `receiveClientCommand`. Helper contract: exactly one `ZLogger.write(String)` outside any try, and the catch types (with a negative control).
+- `CommandLogGuardTest` (`build.ps1` [9zzzd/10]; five JVMs: on, logthrow, nolimit, off, vanilla jar; argv self-checked): byte streams go through the real `receiveClientCommand` into a real `ZLogger` in a temporary directory. Ordinary contents are identical in all four configurations; the control character and overlong field sections must fail with off and with the vanilla jar (negative controls). Two characters on one connection send 1,500 commands in total: with on, written plus skipped equals sent (815 written plus 685 skipped, ordinary lines totalling 262,020 bytes); the other three write all 1,500 lines. Every command is checked to be dispatched exactly once with the original module, command, player and arguments. The budget is reconciled command by command with a test clock, using line sizes measured from the real file; `MainLoopWatchdog.tick` writes the pending skip line when nobody sends another command, also with the watchdog switched off; refilled entries are dropped from the table; when the bookkeeping fails, lines are still written. logthrow makes every console write throw: a `RuntimeException` affects neither the log nor the dispatch, and an `OutOfMemoryError` still propagates.
+- On a real server (2026-12-23, 42.23.0, no-Steam dedicated server plus one client, a new world each round): two rounds with on, one with off and one with vanilla all passed. Ordinary commands were identical in all four rounds; commands with control characters or overlong fields took one line each with on. Of 1,500 commands in a row (200 per second), the two on rounds wrote 835 and skipped 665, and wrote 832 and skipped 668, while off and vanilla wrote all 1,500. The server-side Lua received all 1,500 in order in every round. After the client stopped and nobody sent a command, the skip line followed about 68 seconds after the first skipped command.
+- Cost (Windows development machine, JDK 25, 40,000 lines alternating in one JVM, from building the string to the finished write): vanilla p50 36.4 µs, mean 41.3 µs; guard p50 37.1 µs, mean 41.7 µs. The guard alone, without writing, averages 0.17 µs over 1,000,000 lines.
+
+**Deployment**: the manifest gains `zombie/mdc/CommandLogGuard.class` and `zombie/mdc/CommandLogGuard$Bucket.class`, and `zombie/network/GameServer.class` and `zombie/mdc/MainLoopWatchdog.class` change (98 patched classes, 324 patch sites, 134 helpers). Server package only; in use on the production server since 2026-12-24.
+
+**Retirement**: when TIS handles these contents itself before writing the `cmd` log, or re-evaluate when a SmokeCheck SHA lock turns red. To remove the patch: delete `patcher/game/zombie/mdc/CommandLogGuard.java`, the line in `MainLoopWatchdog.tick` that calls it, the `commandIngress` block in `PatchConfig`, the two `build.ps1` helper entries and [9zzzd/10], `patcher/tests/command-log-guard`, `mdc/CommandLogGuard` in the copy list of `patcher/tests-listing/run.ps1`, and in SmokeCheck `checkCommandLogGuard` (with its call), `commandLogHandlerViolations` and `COMMAND_LOG_LOCKED`; if no other patch redirects an `INVOKEDYNAMIC`, delete that part of `Patcher` too.
+
+---
+
+<a id="2em"></a>
+## 2em. Keep the old file when a log fills up (W130, server, default on)
+
+**Problem**: every `*.txt` under `Logs` (`cmd`, `chat`, `admin`, `user`, `DebugLog-server`, a mod's `writeLog`…) is written by `zombie.core.logger.ZLogger`. After each line `ZLogger.checkSizeUnsafe()` looks at the file size; once size / 1024 is above 10,000 it empties the file and starts again under the same name, without a backup, so the first part of the session is lost. In the 84 sessions on the production server from 2026-12-09 17:00 to 12-23, `cmd` was emptied in 4 and `DebugLog-server` in 1, always 227–336 minutes after startup and losing about 10 MB each time. The largest of the other files was about 1 MB; none of them was emptied. Another user has already reported the emptying to TIS: [#103657](https://theindiestone.com/forums/topic/103657-42222-zlogger-silently-wipestruncates-log-files-at-10-mb-instead-of-rotating-regression-from-build-41/).
+
+**Fix**: when the file is full, it is first copied to `<file name>.1` (then `.2`, `.3`…; `.1` is the oldest), and the original is then emptied and writing goes on. The file being written always keeps its original name, so tools that read that name are not affected, and until a file fills up both its name and the lines written to it are the same as in vanilla (only the main log gets the few lines under "Console" below). Example: `2026-12-23_17-56_cmd.txt.1`.
+
+**Limits** (counted from zero at every startup):
+- 5 copies for `cmd`, 5 for `DebugLog-server` and 10 for all other names together. The three quotas are independent. A copy is normally about 10 MB, about 200 MB in total.
+- When a quota is used up, the file is only emptied, as in vanilla: what remains is the earliest copies and the current file, and the part in between is lost. Copies already kept are never deleted.
+- No copy is made if it would leave less than 2 GB of free disk space.
+- When a copy cannot be made (disk space, a locked file, changed permissions) the file is not emptied; writing goes on in the same file and no line is lost. The first line after 30 seconds tries again; only that file is affected. If the file is over 20,000 KB by then, no copy is made and it is only emptied, so one copy is at most about 20 MB, about 400 MB in total in the worst case. Exception: while the file cannot be reopened or shortened at all it is not emptied and keeps growing until it can be, or until the next startup.
+- Only one file is handled at a time: another file that fills up at that moment goes on writing and is handled on its next line, without waiting.
+
+**Order**: vanilla closes the old stream before it opens the new one, so if the new one cannot be opened every later line is lost. The patch copies first, then opens a new stream in append mode and puts it in place, only then shortens the file to 0 bytes, and closes the old stream last. There is a writable stream at every moment, and whichever step fails, writing goes on. Copying instead of renaming keeps the current file name and lets Windows and Linux take the same path. The price is the time of one copy on the line that fills the file.
+
+**Next startup**: vanilla's `LoggerManager.backupOldLogFiles()` moves every file under `Logs` into a `logs_<time>` folder without looking at extensions, so the copies move with the rest.
+
+**Known limits**:
+- When two loggers open the same file (names that become equal after cleaning, or differ only in case on Windows), vanilla already lets them empty each other; this patch does not change that.
+- `server-console.txt` is written by another class (`LimitSizeFileOutputStream`), also starts over when full, and is not covered.
+
+**Surgery** (1 patch site): the only `recreateLogFileUnsafe()V` in `ZLogger.checkSizeUnsafe()V` (javap offset 21, after reading the file size, the division by 1024 and the comparison with 10000) is redirected to `LogRotate.roll(ZLogger)V` with the same shape. Reading the size and the threshold are still vanilla instructions, and the helper is not entered until a file is full. The helper reaches `file` and `outputStreams` of `ZLogger` and `OutputStreams.file` through `privateLookupIn`; `off` calls vanilla's `recreateLogFileUnsafe()`, whose exceptions pass through unchanged. The method is `synchronized`, so no other thread writes through the same logger during the copy; the helper itself has only one flag that is never waited for, and it never logs while inside. Messages go into a queue (32 at most) printed by the existing `MainLoopWatchdog.tick` (W15), ahead of the watchdog's own switch; this adds no patch site.
+
+Console:
+
+```text
+[MinidoracatJavaPatch][LogRotate] mode=<on|off>（-Dmdc.logRotate=on|off）
+[MinidoracatJavaPatch][LogRotate] <file> kept as <file>.<N>, <bytes> bytes
+[MinidoracatJavaPatch][LogRotate] <file> not kept, still appending: <reason>
+[MinidoracatJavaPatch][LogRotate] <file> emptied after <bytes> bytes (all <N> copies used)
+[MinidoracatJavaPatch][LogRotate] <file> emptied after <bytes> bytes (could not keep a copy)
+```
+
+**Switch**: `-Dmdc.logRotate=on|off`, default on, needs a restart. `off` (or `0`) empties the file as vanilla does.
+
+**Guards and verification**:
+- SmokeCheck: SHA locks on five vanilla method bodies, `LoggerManager.getLogFilePath`, `LoggerManager.backupOldLogFiles`, `ZLogger.write(Throwable)`, `ZLogger.checkSize` and `DebugLog.getDebugLogFileName` (`checkSizeUnsafe`, `recreateLogFileUnsafe` and the other write methods are locked by W128), each with a negative control. After surgery only the one redirect differs, the names and types of the private fields used by the helper are unchanged, and `checkSizeUnsafe` is still `synchronized`. Helper contract: DebugLog is called only inside the try in `tick`, and the catch types are exactly the listed ones (negative controls: wider, narrower, and an added log call).
+- `LogRotateTest` (`build.ps1` [9zzze/10]; three JVMs: on, off, vanilla jar; argv self-checked) writes through the real `ZLogger`, `LoggerManager` and `DebugLog` into a temporary directory.
+    - The threshold is the same byte as in vanilla: nothing happens at 10,241,023 bytes, and at 10,241,024 bytes the file is kept and restarted (off and vanilla empty it).
+    - Filled once: `.1` equals the first 9,973 lines, line by line; with off and vanilla only the next line is left (negative control). Filled 8 times in a row: `.1` to `.5` joined are the earliest 49,860 lines in order, none missing or repeated, and they do not change afterwards.
+    - 8 threads writing 19,200 lines to one file while 4 more threads each fill their own: every line appears exactly once.
+    - Copy not possible: the file is held open by something that does not allow reading, the file is made read-only, it can be opened but not shortened (mapped into memory), or free space is too low. In all four no line is lost, no partial or duplicate copy is left and only one attempt is made in 30 seconds; once the cause is gone the next retry keeps the file. While one file fails, other files are still kept as usual. If it never works, the file grows to 20,484,542 bytes (over the double limit at the next retry) before it is emptied, and writing goes on. In the read-only case vanilla loses every later line (negative control).
+    - Main log with its quota used up and impossible to reopen: all 2,700 lines are there, and 20 more frames print a single message; the message itself does not cause another one.
+    - 13 files with other names filled once each: 10 copies are kept, and `cmd` and `DebugLog-server` can still keep theirs afterwards. Files `.10`, `.11`, `.99` and `.100` placed in the folder beforehand keep their contents, and new copies go after the highest number. While another file is being kept, writing goes on and the change happens on the next line. File names without a time, stack traces, `DebugLog-server` filling itself, messages that cannot be printed and the move at startup each have their own section.
+    - The thread writing the line that fills the file has its interrupt flag set: the file is kept as usual, or emptied when the quota is used up, and the next line is written in both cases.
+- Write time (Windows development machine, JDK 25): the line that fills the file took 13.0–21.6 ms in 5 runs (off 1.1–1.5 ms, vanilla jar 0.9–1.2 ms); an ordinary line is p50 29.1 µs (off 31.6 µs, vanilla jar 28.7 µs, within noise).
+- In-game E2E (dedicated server 42.23.0 with one client, Windows; one round each for on and off, run at the same time): the server writes 16,000 lines to `cmd` with `writeLog`, 5,300 to `DebugLog-server` with `print` and 5,300 to another name with `writeLog`, about 2 KB each, while the client sends a numbered command every 50 ms; the server is then stopped normally and started once more.
+    - on: 3 copies for `cmd` and 1 for each of the other two, 10,241,264–10,242,763 bytes each. Copies plus the current file contain every filler line and all 842 commands, in order, none missing or repeated. The second startup moves the copies into the same `logs_<time>` folder as the other files.
+    - off (negative control): no copies; `cmd` has only the last 991 lines and the last 377 of 841 commands, and the other two files the last 557 and 292 lines.
+    - With on, the lines that filled a file took 10, 13, 14, 18 and 43 ms. In the same test, lines that did not fill a file also took up to 41 ms (on) and 28 and 48 ms (off).
+- There is no figure yet for the copy time on Linux: the production server (Linux) has used the patch since 2026-12-24, and no file had filled up when it was checked that day.
+
+**Deployment**: the manifest gains `zombie/mdc/LogRotate.class` and `zombie/core/logger/ZLogger.class`, and `zombie/mdc/MainLoopWatchdog.class` changes (99 patched classes, 324 patch sites, 134 helpers). Server package only; in use on the production server since 2026-12-24.
+
+**Retirement**: when TIS keeps the full file itself, or re-evaluate when a SmokeCheck SHA lock turns red. To remove the patch: delete `patcher/game/zombie/mdc/LogRotate.java`, the line in `MainLoopWatchdog.tick` that calls it, the `zLogger` block in `PatchConfig`, the `build.ps1` helper entry and [9zzze/10], `patcher/tests/log-rotate`, `mdc/LogRotate` in the copy list of `patcher/tests-listing/run.ps1`, and in SmokeCheck `checkLogRotate` (with its call), `logRotateViolations` and `LOG_ROTATE_LOCKED`.
+
+---
+
+<a id="2en"></a>
+## 2en. Engine log files: one record, one line (W131, server, default on)
+
+Stronger server-side validation: in the seven log files the engine writes itself (chat, user, admin, `connections`, `item`, `map` and `pvp`), one text record is always one line, and an overlong record is shortened. Only the text written to the file changes: the chat players see, logins and what is stored in the database are as in vanilla. Vanilla writes the text it receives from clients into these files as it is, without checking for line breaks or length, so one record can take several lines (reported to TIS: [#104335](https://theindiestone.com/forums/topic/104335-42230-mp-dedicated-line-breaks-in-text-sent-by-a-client-start-new-lines-in-the-servers-log-files/)).
+
+**Format**:
+- Ordinary records are character for character the same as vanilla.
+- The character rules are the same code as [2el](#2el) (W128): control characters become visible ones (a line break is written as `␊`, a tab as `␉`), U+007F becomes `␡`, and U+0080–U+009F, U+2028, U+2029 and bidirectional control characters become U+FFFD. One character replaces one character and everything else is unchanged. A single line break at the end is dropped, as in vanilla.
+- A record over 4,096 characters (UTF-16 units, not counting the time, level and final period) keeps the first 3,000 and the last 1,000 with `[...cut N chars...]` in between, without splitting a surrogate pair.
+- Text with several lines that is within the limit, such as a multi-line announcement, becomes one line with `␊` at each line break. No character is lost.
+
+**Scope**:
+- Files are recognised by name: only the seven above. Other names (a mod's `writeLog`, `PerkLog`, `ClientActionLog`, `cmd`…) are character for character as in vanilla: tab-separated columns and several lines per call are normal there.
+- Stack traces (`ZLogger.write(Throwable)`) keep their lines, as in vanilla.
+- The main log (`DebugLog-server.txt` and the console) does not pass through here. The four lines in `ConnectCoopPacket.parse` that print the name of a split-screen character are handled separately: the name is made visible, and over 128 characters it keeps the first 80 and the last 24. Nine helpers in this repo that printed an account name unchanged into the main log now use the same code (`LogLineGuard.name`); the other helpers already cleaned it on their own.
+- A replaced character cannot be turned back, so a name in a log is not an account key. Use the Steam ID to identify an account.
+
+**Where the numbers come from** (production server, 2026-12-10 to 12-24, 84 sessions, 303,237 records, read-only replay; there was no `item` file in that period): 6 of the 195,224 `chat` records already had several lines (16 line breaks in total); as one line, turning `␊` back into line breaks gives the original text. The other 303,231 records do not change at all. The longest record is 776 characters and none reached the limit of 4,096. The limit counts the whole record with its frame, so a longer message or announcement is shortened too.
+
+**Surgery** (5 patch sites, in two existing ClassPatches):
+- The only `writeUnsafe` in `ZLogger.write(String,String,boolean)` (javap offset 4, inside vanilla's own try) is redirected to `LogLineGuard.write(ZLogger,String,String,boolean)` with the same shape; all three text overloads end up here. The helper reads `name` of `ZLogger` through `privateLookupIn` and passes files that are not on the list to `writeUnsafe` unchanged. This path has no shared state, takes no lock, never logs and catches nothing.
+- The four `DebugType.println(String,Object[])` in `ConnectCoopPacket.parse` (offsets 287, 321, 600, 789) are redirected to `LogLineGuard.println` with the same shape, in the same block as W52.
+
+Console (printed once on the first main-loop frame, whatever the watchdog's own switch is):
+
+```text
+[MinidoracatJavaPatch][LogLineGuard] mode=<on|off>（-Dmdc.logLineGuard=on|off）
+```
+
+**Switch**: `-Dmdc.logLineGuard=on|off`, default on, needs a restart. `off` (or `0`) is vanilla, and the nine helpers print the account name unchanged again. Independent of `-Dmdc.commandLogGuard`.
+
+**Guards and verification**:
+- SmokeCheck: SHA locks on five vanilla method bodies (`ZLogger.<init>`, `LoggerManager.getLogger`, `LoggerManager.createLogger`, `ConnectCoopPacket.parse`, `DebugType.println(String,Object[])`; the write methods of `ZLogger` are locked by W128 and W130), each with a negative control. After surgery only the redirects differ. Inventories over the whole jar: only `write` and the main log call `writeUnsafe`; the log files the engine opens under a fixed name are those seven plus `cmd` and `checksum`; the places that open a file under a variable name; the level is always a constant or null; only `checksum` calls the three-argument overload directly. Helper contract, with negative controls.
+- `LogLineGuardTest` (`build.ps1` [9zzzf/10]; four JVMs: on, on with W128 off, off, vanilla jar; argv self-checked): the real `LoginPacket`, `GoogleAuthPacket`, three admin packets, `ChatServer`, `ConnectionManager` and `PVPLogTool` write through the real `ZLogger` into a temporary directory. Ordinary text, other files (including one whose name is null) and stack traces equal vanilla in all configurations. Input with line breaks, control characters or excessive length must fail with off and with the vanilla jar (negative control). A seven-line announcement gives the original text when the line breaks are put back. The chat and announcements other players receive, the rejection reason sent to the client and the record stored in the database are the original text. 8 threads writing one file: every record exactly once. Together with W130, a full file is still kept and the kept file also has one line per record. `MdcCoopNameGuardTest` covers the split-screen lines, with a negative control.
+- In-game E2E (dedicated server 42.23.0, two clients, one round on and one round off; the scenario sends multi-line and over-long text, and writes one `item` and one `map` record in the engine's format): with the patch on, every line in the seven files starts with a timestamp (`chat` 25, `user` 14, `admin` 3, `connections` 16, `item` 1, `map` 1, `pvp` 3 lines); with it off, the same input breaks into 16, 6, 2, 6, 1, 1 and 2 extra lines. In both rounds the other player received the original chat text, and the file the scenario wrote with `writeLog` (including a tab and a line break) matched vanilla character for character.
+- Write time (Windows development machine, JDK 25, 40,000 records each, about 95 characters per record): `chat` median 23.1 µs with the vanilla jar, 22.2 µs off, 24.0 µs on, p99 74.4 / 71.1 / 86.1 µs; a file outside the list has a median of 23.1 / 22.6 / 24.0 µs. The differences are about as large as between two runs of the same configuration (the other JVM with the patch on measured 22.8 µs).
+
+**Known limits**:
+- There is no write budget: one source that sends a lot still gets one line per record, and [2em](#2em) (W130) keeps the old file when it fills up.
+- The `checksum` log is written only when the Debug level of Checksum is turned on by hand, and is not handled.
+- Other vanilla lines in the main log and the console are not handled.
+
+**Deployment**: the manifest gains `zombie/mdc/LogLineGuard.class`; `zombie/core/logger/ZLogger.class`, `zombie/network/packets/connection/ConnectCoopPacket.class` and eleven helpers (`CommandLogGuard`, `MainLoopWatchdog`, `MdcAccountGate`, `MdcSteamIpBan`, `PveDeathLog`, `TeleportWatch`, `PlayerLosFilter`, `ClothingSyncGuard`, `VehicleRemoveGuard`, `ZoneDeleteGuard`, `MdcSyncZoneLog`) change (99 patched classes, 329 patch sites, 135 helpers). Server package only; in use on the production server since 2026-12-24.
+
+**Retirement**: when TIS handles this before writing these logs, or re-evaluate when a SmokeCheck SHA lock turns red. To remove the patch: change `LogLineGuard.name(x)` back to `x` in the nine helpers, delete `patcher/game/zombie/mdc/LogLineGuard.java`, the line in `MainLoopWatchdog.tick` that calls it, the `logWrite` block and the `println` redirect of `coopParse` in `PatchConfig` (`expectedHits` back to 2), the `build.ps1` helper entry and [9zzzf/10], `-Dmdc.logLineGuard=off` on the two `LogRotateTest` JVMs, `patcher/tests/log-line-guard`, the W131 part of `MdcCoopNameGuardTest`, `mdc/LogLineGuard` in the copy list of `patcher/tests-listing/run.ps1`, and in SmokeCheck `checkLogLineGuard` (with its call), `logLineViolations`, `LOG_LINE_LOCKED` and the `println` part of the W52 assertion.
+
+---
+
+<a id="2eo"></a>
+## 2eo. Name check at login and for split screen (W132, server, default enforce)
+
+Stronger server-side validation: when an account name or the name of a split-screen character is malformed, the server does not accept that name. Another, ordinary name gets in. Names in any script, spaces of every kind (but not tabs), emoji and full-width characters behave as in vanilla, and accounts already in the database are not changed. For dedicated servers. Vanilla does not refuse an account name with a line break at login, and that name splits the lines in the log files (reported to TIS: [#104335](https://theindiestone.com/forums/topic/104335-42230-mp-dedicated-line-breaks-in-text-sent-by-a-client-start-new-lines-in-the-servers-log-files/)).
+
+**What the player sees**:
+- Login: vanilla's own "Invalid username given" (`InvalidUsername`). The screen for setting up two-factor login for the first time only says that the connection failed; vanilla writes that there for every rejection reason.
+- Split screen: that character does not join, and a server chat message asks the player for another name (one sentence in Chinese, one in English). Somebody who has not joined the chat yet does not get the message.
+
+**Surgery** (2 new patch sites; the rest uses the redirects of [W23](#2ak) and [W52](#2bp)):
+- The only `googleAuthClient(String,String)` in `GoogleAuthPacket.processServer` is redirected to `MdcAccountGate.googleAuthClient` with the same shape.
+- The only `UdpConnection.setUserName(String)` in `GoogleAuthKeyPacket.processServer` (javap offset 94) is redirected to `MdcAccountGate.setUserName` with the same shape; `expectedHits` of that method goes from 1 to 2.
+
+Console (one line the first time a name is checked, then only on a hit; at most 20 lines every 10 seconds, `total` keeps counting):
+
+```text
+[MinidoracatJavaPatch][NameGuard] 首次生效 mode=<enforce|observe>（-Dmdc.nameGuard=enforce|observe|off）
+[MinidoracatJavaPatch][NameGuard] <refused|would-refuse> entry=<login|google-auth|coop> total=N name="…"
+```
+
+`name` goes through the character replacement of [2el](#2el) (W128), whatever `-Dmdc.logLineGuard` is set to.
+
+**Switch**: `-Dmdc.nameGuard=enforce|observe|off`, default enforce (also for unknown values), needs a restart. `observe` (or `2`) only logs and lets the name in as in vanilla; `off` (or `0`) is vanilla. Independent of `-Dmdc.accountGate`, `-Dmdc.steamIpBan` and `-Dmdc.coopNameGuard`. If the check itself fails, the login goes on as in vanilla and one `anomaly` line is logged.
+
+**Two small changes in the same patch**: the livestock zone names printed by `MdcSyncZoneLog` and the names printed by `MdcCoopNameGuard` use the character replacement and table of W128 and W131.
+
+**Guards and verification**:
+- SmokeCheck: SHA locks on five vanilla method bodies (`ServerWorldDatabase.isValidUserName`, `googleAuthClient`, `LogonResult.<init>`, `GoogleAuthPacket.processServer`, `LoginPacket.parse`), each with a negative control. After surgery only the redirects differ. Inventories over the whole jar are compared entry by entry; one more turns the build red. Helper contract, with negative controls.
+- `NameGuardTest` (`build.ps1` [9zzzg/10]; six JVMs: enforce, observe, off, vanilla jar, the three other switches and W131 off, W52 log-only; argv self-checked): the real packets are parsed from bytes against a real SQLite database in a temporary directory. The samples of ordinary names equal the vanilla jar in every configuration; observe and off equal the vanilla jar (negative control). When looking at a name throws an exception, the name passes; when writing to the console fails, the decision stays the same.
+- Read-only check on the production server (2026-12-24): none of the existing accounts, and no name in the login and connection logs of the last 14 days (84 sessions), would be refused.
+- In-game test (dedicated server 42.23.0): one round each with the patch on and off (three clients) and one round driven from vanilla's login screen (one client), all PASS. English and Chinese names get in as usual. With the patch on, a malformed name sees "Invalid username given", the database row of the existing account does not change, and the same game process gets in with another name; with the patch off the result is vanilla's. The W52 scenario `coop-name-mp` also passed one more round: respawning as player 0, a free split-screen name and an account name behave as in W52, a malformed split-screen name does not join, and the player sees one chat message.
+
+**Deployment**: the manifest gains `zombie/mdc/NameGuard.class` and `zombie/network/packets/connection/GoogleAuthPacket.class`; `GoogleAuthKeyPacket.class` and three helpers (`MdcAccountGate`, `MdcCoopNameGuard`, `MdcSyncZoneLog`) change (100 patched classes, 331 patch sites, 136 helpers). Server package only; in use on the production server since 2026-12-24.
+
+**Retirement**: when TIS validates the name format itself, or re-evaluate when a SmokeCheck SHA lock turns red. To remove the patch: delete `patcher/game/zombie/mdc/NameGuard.java`; `setUserName`, `googleAuthClient`, `invalidUsername` and the first lines of `authClient` in `MdcAccountGate`; make `MdcCoopNameGuard.readName` return `adoptedName` directly (with `CONNECTION`, the line at the start of `begin` that sets it, and `NOTICE`, and write the character table of `quote` in that file); the `GoogleAuthPacket` and `setUserName` redirects in `PatchConfig` (`expectedHits` back to 1); the `build.ps1` helper entry, [9zzzg/10] and `-Dmdc.nameGuard=off` on `LogLineGuardTest` and `MdcCoopNameGuardTest` (and the `no-logline` run and argument of the latter); `patcher/tests/name-guard`; and in SmokeCheck `checkNameGuard` (with its call), `nameGuardViolations` and `NAME_LOCKED`.
 
 ---
 

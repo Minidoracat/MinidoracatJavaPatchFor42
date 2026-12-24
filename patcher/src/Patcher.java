@@ -19,7 +19,9 @@ import java.util.jar.JarFile;
  * max stack/locals 原樣保留（ClassWriter flags=0），把驗證風險壓到最低：
  *   1. redirect —— 把指定呼叫指令改道為指定 helper 的同形 INVOKESTATIC 方法
  *      （receiver 變第一參數；淨堆疊效果與指令長度皆不變）。helper 用 javac
- *      對遊戲 jar 正常編譯，不做方法合成。
+ *      對遊戲 jar 正常編譯，不做方法合成。字串串接的 INVOKEDYNAMIC 也能這樣改道
+ *      （Site 的 opcode 填 INVOKEDYNAMIC，owner、name 填 bootstrap 方法的類別與名字，desc 填 call site 的，helper 描述子相同）：
+ *      堆疊效果與 frames 不變，指令由 5 bytes 變 3 bytes；recipe 由 SmokeCheck 鎖原版本體。
  *   2. constChange —— 替換方法內 LDC/BIPUSH/SIPUSH 數值常數（同長度指令、堆疊不變）。
  *
  * 守門：每個 MethodOps 帶 expectedHits，逐方法核對實際命中數——任何 build 漂移
@@ -416,8 +418,17 @@ public final class Patcher {
 
         @Override
         public void visitInvokeDynamicInsn(String name, String desc, org.objectweb.asm.Handle handle, Object... args) {
-            super.visitInvokeDynamicInsn(name, desc, handle, args);
             clampState = 0;
+            for (Site s : ops.redirects) {
+                if (s.opcode() == Opcodes.INVOKEDYNAMIC && s.owner().equals(handle.getOwner())
+                        && s.name().equals(handle.getName()) && s.desc().equals(desc)) {
+                    super.visitMethodInsn(Opcodes.INVOKESTATIC, s.redirectOwner(), s.redirectName(),
+                            redirectDesc(s.opcode(), s.owner(), desc), false);
+                    ops.actualHits++;
+                    return;
+                }
+            }
+            super.visitInvokeDynamicInsn(name, desc, handle, args);
         }
 
         @Override
@@ -472,9 +483,9 @@ public final class Patcher {
         }
     }
 
-    /** redirect 目標簽名：receiver（非 static 時）前置，回傳型別沿用原 desc。 */
+    /** redirect 目標簽名：有 receiver 時前置（static 與 invokedynamic 沒有），回傳型別沿用原 desc。 */
     static String redirectDesc(int opcode, String owner, String desc) {
-        if (opcode == Opcodes.INVOKESTATIC) {
+        if (opcode == Opcodes.INVOKESTATIC || opcode == Opcodes.INVOKEDYNAMIC) {
             return desc;
         }
         return "(L" + owner + ";" + desc.substring(1);

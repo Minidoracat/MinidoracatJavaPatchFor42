@@ -12,6 +12,8 @@ import zombie.characters.Roles;
 import zombie.core.raknet.UdpConnection;
 import zombie.core.znet.SteamUtils;
 import zombie.debug.DebugLog;
+import zombie.mdc.LogLineGuard;
+import zombie.mdc.NameGuard;
 
 /**
  * 每 Steam 身分帳號上限的「登入期」執法（W23，2026-09-06）。
@@ -36,6 +38,7 @@ import zombie.debug.DebugLog;
  * 例外一律 fail-open（回 vanilla 結果並記 log）——登入閘門壞掉不該把全服鎖在門外。
  * W97（2026-11-06）共用這個改道點：委派 vanilla 之前先呼叫 {@link MdcSteamIpBan#check}（Steam 模式的直連也查 bannedip），
  * 它有自己的開關 {@code -Dmdc.steamIpBan}，{@code -Dmdc.accountGate=0} 不會關掉它。
+ * W132（docs/patches.md 2eo）也共用：名字先問 {@link NameGuard}，拒絕時不查資料庫；開關是它自己的 {@code -Dmdc.nameGuard}。
  */
 public final class MdcAccountGate {
 
@@ -50,9 +53,31 @@ public final class MdcAccountGate {
     /** whitelist 一列：帳號名＋是否具 PriorityLogin（依 lastConnection 由新到舊）。 */
     record Row(String username, boolean priority) {}
 
-    /** LoginPacket／GoogleAuthKeyPacket 內 authClient(String,String,String,long,int) 的改道目標（先判 W97 的 Steam 模式 IP 封鎖）。 */
+    /** W132：{@code GoogleAuthKeyPacket} 內唯一 setUserName(String) 的改道目標；要拒絕的名字不放上連線。 */
+    public static void setUserName(UdpConnection connection, String user) {
+        if (!NameGuard.blocks(user)) {
+            connection.setUserName(user);
+        }
+    }
+
+    /** W132：{@code GoogleAuthPacket} 內唯一 googleAuthClient(String,String) 的改道目標（兩步驗證的第二步）。 */
+    public static ServerWorldDatabase.LogonResult googleAuthClient(ServerWorldDatabase db, String user, String code) {
+        return NameGuard.refuse(user, "google-auth") ? invalidUsername(db) : db.googleAuthClient(user, code);
+    }
+
+    /** 和原版 {@code isValidUserName} 不過時回的結果相同。 */
+    private static ServerWorldDatabase.LogonResult invalidUsername(ServerWorldDatabase db) {
+        ServerWorldDatabase.LogonResult r = db.new LogonResult();
+        r.dcReason = "InvalidUsername";
+        return r;
+    }
+
+    /** LoginPacket／GoogleAuthKeyPacket 內 authClient(String,String,String,long,int) 的改道目標（先判 W132 的名字與 W97 的 Steam 模式 IP 封鎖）。 */
     public static ServerWorldDatabase.LogonResult authClient(ServerWorldDatabase db, String user, String pass,
                                                              String ip, long steamID, int authType) {
+        if (NameGuard.refuse(user, "login")) {
+            return invalidUsername(db);
+        }
         ServerWorldDatabase.LogonResult ipBanned = MdcSteamIpBan.check(db, user, ip, steamID);
         if (ipBanned != null) {
             return ipBanned;
@@ -77,12 +102,16 @@ public final class MdcAccountGate {
             r.authorized = false;
             r.dcReason = DC_REASON;
             long n = denied.incrementAndGet();
-            DebugLog.log("[MinidoracatJavaPatch][AccountGate] deny user=\"" + user + "\" key=" + keyStr
+            DebugLog.log("[MinidoracatJavaPatch][AccountGate] deny user=\"" + LogLineGuard.name(user) + "\" key=" + keyStr
                     + " rank=" + rank + " accounts=" + rows.size() + " max=" + max
                     + " (denied=" + n + " passed=" + passed.get() + ")");
         } catch (Exception | LinkageError t) {   // OOM／SOE 等 VirtualMachineError 照常往外拋
             failedOpen.incrementAndGet();
-            DebugLog.log("[MinidoracatJavaPatch][AccountGate] fail-open user=\"" + user + "\": " + t);
+            try {
+                DebugLog.log("[MinidoracatJavaPatch][AccountGate] fail-open user=\"" + LogLineGuard.name(user) + "\": " + t);
+            } catch (RuntimeException | LinkageError e) {
+                // 只是 log：照樣放行
+            }
         }
         return r;
     }

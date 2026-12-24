@@ -1,7 +1,9 @@
 package zombie.network.packets.connection;
 
+import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -17,6 +19,10 @@ import zombie.core.network.ByteBufferWriter;
 import zombie.core.random.RandStandard;
 import zombie.core.raknet.UdpConnection;
 import zombie.core.raknet.UdpEngine;
+import zombie.debug.DebugLog;
+import zombie.debug.DebugType;
+import zombie.debug.LogSeverity;
+import zombie.mdc.LogLineGuard;
 import zombie.network.GameServer;
 import zombie.network.PacketTypes;
 import zombie.network.ServerWorldDatabase;
@@ -27,8 +33,9 @@ import zombie.popman.ZombiePopulationManager;
  * W52：走 dist 手術後的真 {@code ConnectCoopPacket.parse}，帳號名以真 {@code ServerWorldDatabase}
  * 查詢（in-memory SQLite 的 whitelist 表）判定。
  *
- * <p>用法：{@code MdcCoopNameGuardTest enforce|observe|off}（observe／off 須配
- * {@code -Dmdc.coopNameGuard=observe|off}）。off 是原版負對照：冒名照樣成功。
+ * <p>用法：{@code MdcCoopNameGuardTest enforce|observe|off [logline-off|no-logline]}（observe／off 須配
+ * {@code -Dmdc.coopNameGuard=observe|off}，logline-off 須配 {@code -Dmdc.logLineGuard=off}）。off 是原版負對照：冒名照樣成功。
+ * W131 那一段的名字帶換行，要配 {@code -Dmdc.nameGuard=off} 才跑得過；no-logline 略過那一段。
  *
  * <p>只在 JNI 邊界收手：連線以 Unsafe 配置、只覆寫送封包的兩個端點；{@code GameServer.Players}
  * 塞 64 個同位置假玩家把 {@code LoadedAreas} 填到上限，原版 {@code updateLoadedAreas} 判定「沒有變化」，
@@ -41,6 +48,8 @@ public final class MdcCoopNameGuardTest {
     private static List<UdpConnection> connections;
 
     public static void main(String[] args) throws Exception {
+        // 當作初始化過：DebugLog 就不會自己在使用者的 Zomboid/Logs 開主紀錄檔
+        setDeclared(DebugLog.class, DebugLog.getInstance(), "initialized", true);
         GameServer.server = true;
         String want = args.length > 0 ? args[0] : "enforce";
         int wantMode = switch (want) {
@@ -117,6 +126,13 @@ public final class MdcCoopNameGuardTest {
                 rf.denied(3, "No username given") && d.usernames[3] == null
                         && MdcCoopNameGuard.rejectedCount() == rejected);
 
+        if (args.length < 2 || !args[1].equals("no-logline")) {
+            logLines(args.length < 2);
+        }
+
+        check("quote：控制字元、三種 Unicode 斷行字與引號換成 ?，其他字不動",
+                "\"a?????b c\u200D中?\"".equals(MdcCoopNameGuard.quote("a\n\t\u0085\u2028\u2029b c\u200D中\"")));
+
         // stage 2 只綁定不讀名稱；它留下的綁定不能被下一個連線的 stage 1 拿去用。
         CaptureConnection g1 = conn("stale");
         Reply rg1 = stage2(g1, 3);
@@ -131,6 +147,26 @@ public final class MdcCoopNameGuardTest {
         System.out.println(failed == 0 ? "MdcCoopNameGuardTest OK (" + want + ")"
                 : "MdcCoopNameGuardTest FAILED " + failed);
         System.exit(failed == 0 ? 0 : 1);
+    }
+
+    /** W131：副角色名字帶換行又過長時，兩行主紀錄印的是換過字、截短過的名字；連線上的仍是原字串。 */
+    private static void logLines(boolean shown) throws Exception {
+        check("自驗：W131 " + (shown ? "on" : "off") + " 與 -Dmdc.logLineGuard=" + System.getProperty("mdc.logLineGuard") + " 相符",
+                shown != LogLineGuard.name("\n").equals("\n"));
+        String odd = "Couch\nsecond line" + "z".repeat(200);
+        CaptureConnection h = conn("host");
+        h.usernames[0] = "host";
+        ByteArrayOutputStream console = new ByteArrayOutputStream();
+        DebugLog.getInstance().setStdOut(console);
+        DebugType.Multiplayer.setLogSeverity(LogSeverity.General);
+        Reply rh = stage1(h, 1, odd);
+        DebugLog.getInstance().setStdOut(System.out);
+        List<String> lines = console.toString(StandardCharsets.UTF_8).lines().toList();
+        String clean = "username=\"Couch\u240Asecond line" + "z".repeat(63) + "[...cut 113 chars...]" + "z".repeat(24) + "\"";
+        check("W131：兩行主紀錄" + (shown ? "各一行，名字換過字、截短過" : "各多出一行（原版負對照）") + "（共 " + lines.size() + " 行）",
+                shown ? lines.stream().filter(l -> l.contains("coop player=2/4 " + clean)).count() == 2 && lines.stream().noneMatch(l -> l.startsWith("second line"))
+                        : lines.stream().filter(l -> l.startsWith("second line")).count() == 2);
+        check("W131：連線上的名字是原字串，照原版 granted", rh.granted(1) && odd.equals(h.usernames[1]));
     }
 
     // ------------------------------------------------------------ fixture

@@ -108,6 +108,9 @@ public final class VehicleRemoveGuardTest {
             byVehicle.rawset(sqlid, entry);
             expect("有條目 → claimed:<owner>",
                     "claimed:Player-F".equals(VehicleRemoveGuard.claimStateOf(modData)));
+            entry.rawset(VehicleRemoveGuard.MVCK_OWNER_KEY, "Player\nF");
+            expect("車主名帶換行 → 印成一行（W131）",
+                    "claimed:Player\u240aF".equals(VehicleRemoveGuard.claimStateOf(modData)));
         } finally {
             GlobalModData.instance = saved;
         }

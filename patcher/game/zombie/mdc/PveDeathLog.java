@@ -56,7 +56,7 @@ public final class PveDeathLog {
         }
         dropped++;
         try {
-            DebugLog.log(TAG + "PVP=false: " + victim.getUsername() + " died with attackedBy=" + killer.getUsername()
+            DebugLog.log(TAG + "PVP=false: " + LogLineGuard.name(victim.getUsername()) + " died with attackedBy=" + LogLineGuard.name(killer.getUsername())
                     + ", logged as non pvp instead of Kill (#" + dropped + ")");
         } catch (RuntimeException | LinkageError e) {
             anomalies++;

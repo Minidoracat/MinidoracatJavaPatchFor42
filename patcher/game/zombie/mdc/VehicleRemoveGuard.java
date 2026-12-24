@@ -170,7 +170,7 @@ public final class VehicleRemoveGuard {
             }
             if (entry instanceof KahluaTable) {
                 Object owner = ((KahluaTable) entry).rawget(MVCK_OWNER_KEY);
-                return "claimed:" + owner;
+                return "claimed:" + LogLineGuard.name(String.valueOf(owner));
             }
             return "claimed:non-table";
         } catch (RuntimeException e) {
@@ -244,7 +244,7 @@ public final class VehicleRemoveGuard {
                     if (named > 0) {
                         names.append(',');
                     }
-                    names.append(p.getUsername());
+                    names.append(LogLineGuard.name(p.getUsername()));
                     named++;
                 }
             }
