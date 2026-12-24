@@ -1201,13 +1201,20 @@ public final class PatchConfig {
 
         // W112：ItemStatsPacket.processServer 頭部 statsBegin(packet, connection)（slots 0、2）：applyItemStats 之前改寫封包欄位——
         // 耐久與電量（自己身上只收較低的）、液體（容量與成分留伺服器的，自己身上量只收較少的）、食物欄位（isFood=false 整段不套用、
-        // 轉發也不帶；名稱照原版直接套用）、溫度與潮濕（伺服器值）；轉發用同一份封包。W127 的距離檢查在 statsBegin 第一行。
+        // 轉發也不帶；名稱只收帶自訂旗標的，EditItem 連線也是）、溫度與潮濕（伺服器值）；轉發用同一份封包。W127 的距離檢查在 statsBegin 第一行。
         Patcher.ClassPatch itemStats = new Patcher.ClassPatch("zombie/network/packets/ItemStatsPacket");
         Patcher.MethodOps itemStatsServer = itemStats.method("processServer",
                 "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V");
         itemStatsServer.headCall = new Patcher.HeadCall(itemStatsGuard, "statsBegin",
                 "(Lzombie/network/packets/ItemStatsPacket;Lzombie/core/raknet/UdpConnection;)V", new int[]{0, 2});
         itemStatsServer.expectedHits = 1;
+        // 伺服器送出的方向：setData 讀的是算過新鮮度、烹煮的值，客戶端存成底值又算一次。四個 getter 同形改道，on 送底值。
+        Patcher.MethodOps itemStatsSend = itemStats.method("setData", "([Ljava/lang/Object;)V");
+        for (String getter : new String[]{"getThirstChange", "getStressChange", "getUnhappyChange", "getBoredomChange"}) {
+            itemStatsSend.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/inventory/types/Food", getter, "()F",
+                    itemStatsGuard, getter));
+        }
+        itemStatsSend.expectedHits = 4;
         patches.add(itemStats);
 
         // W112：SyncItemActivatedPacket.processServer 頭部 activatedBegin(packet, connection)（slots 0、2）：uses 只收較低的。

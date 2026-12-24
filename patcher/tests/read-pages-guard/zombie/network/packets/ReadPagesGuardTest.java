@@ -166,6 +166,16 @@ public final class ReadPagesGuardTest {
         refused++;
         quiet++;
 
+        b = book("BookV", 0);   // 同一本技能書的另一本、沒讀過：標最愛也會送頁數 0
+        setRec(me, b, 220);
+        SyncItemFieldsPacket fav = packet(b, INV, me, me);
+        fav.isFavorite = true;
+        fav.processServer(null, conn);
+        expect("沒讀過的第二本標最愛、紀錄 220、送 0：物品 " + b.getAlreadyReadPages() + "、紀錄 " + rec(me, b) + "（原版歸零）、最愛 " + b.isFavorite(),
+                b.getAlreadyReadPages() == 0 && rec(me, b) == (guard ? 220 : 0) && b.isFavorite());
+        refused++;
+        quiet++;   // 只有角色那邊被拒：只計數
+
         // ---- 背包裡的袋子（parent 是 null：原版不寫角色紀錄）----
         b = book("BookI", 0);
         setRec(me, b, 7);
