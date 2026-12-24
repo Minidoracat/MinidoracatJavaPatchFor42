@@ -67,7 +67,7 @@ public final class ZoneDeleteGuard {
                 for (SafeHouse house : SafeHouse.getSafehouseList()) {
                     if (overlaps(member, house) && !allowed(house, names)) {
                         return house.getX() + "," + house.getY() + " " + house.getW() + "x" + house.getH()
-                                + " owner=" + house.getOwner();
+                                + " owner=" + LogLineGuard.name(house.getOwner());
                     }
                 }
             }

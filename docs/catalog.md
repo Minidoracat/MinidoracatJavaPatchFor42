@@ -2,7 +2,7 @@
 
 [English](catalog.en.md) | **繁體中文** · [回到 README](../README.zh-TW.md)
 
-本 repo 的所有修補，依類別分表：原版哪裡出錯、修補做什麼、有沒有回報給 TIS。第一欄的連結會開啟那項修補在 [patches.md](patches.md) 的技術說明（附 bytecode 證據的根因、安全論證、檢查、實測結果）。42.23.0 的伺服器修補共 98 個 patched class、327 個命中點、132 個 helper class。
+本 repo 的所有修補，依類別分表：原版哪裡出錯、修補做什麼、有沒有回報給 TIS。第一欄的連結會開啟那項修補在 [patches.md](patches.md) 的技術說明（附 bytecode 證據的根因、安全論證、檢查、實測結果）。42.23.0 的伺服器修補共 100 個 patched class、337 個命中點、137 個 helper class。
 
 
 狀態欄以 42.23.0 的預設值為準。每項伺服器修補都有 `-Dmdc.*` 開關可回原版（見各節）。**TIS** 欄：編號連到我們的論壇回報；「草稿」表示回報稿寫好了但還沒發；「未回報」表示還沒寫；「不回報」後面寫原因；「42.xx 已修」表示官方那一版已修好，所以不回報。42.22.2–42.23.0 由官方修掉（或前提失效）而退役的修補移到[官方已修](#官方已修)。
@@ -125,6 +125,10 @@
 | W114 書本已讀頁數同步驗證（[2dv](patches.md#2dv)） | 書本已讀頁數同步的伺服器端驗證有缺口；細節不在此公開。 | 伺服器不採用客戶端送來、比伺服器高的書本頁數：送出者身上的書，頁數只收不高於伺服器的值，其他容器裡的書一律留伺服器的。角色的已讀紀錄不採用客戶端送來的值，只由伺服器自己的讀書流程改變。筆記內容等其他欄位照原版，有 `EditItem` 權限的帳號照原版，不一致時記錄。 | [#103807](https://theindiestone.com/forums/topic/103807-42222-mp-server-accepts-client-sent-book-alreadyreadpages-in-syncitemfieldspacket-and-writes-them-to-character-reading-progress/) |
 | W115 衣物狀態同步驗證（[2dw](patches.md#2dw)） | 衣物狀態同步的伺服器端驗證有缺口；細節不在此公開。 | 伺服器維持自己那份補丁與補丁外觀；破洞在送出者自己身上只收「伺服器該部位沒有補丁」的新增、不收移除，各部位的血與髒在送出者自己身上只收較高的值（`SyncVisuals` 升高時重算總量，`SyncItemFields` 不動總量）；`SyncVisuals` 尾端的衣物耐久一律留伺服器的，背包等非 `Clothing` 穿戴物照原版；地上物品的 `SyncItemFields` 轉發換成伺服器值，其他容器裡的衣物這些狀態一律留伺服器的。有 `EditItem` 權限的帳號照原版，不一致時記錄。 | [#103805](https://theindiestone.com/forums/topic/103805-42222-mp-server-applies-client-sent-clothing-holes-patches-blood-dirt-and-condition-from-three-packets-without-checks/) |
 | W127 物品同步的位置驗證（[2ek](patches.md#2ek)） | 物品同步的伺服器端驗證有缺口；細節不在此公開。 | 預設 observe 只記錄、照原版套用。切到 on 後：物品不在送出者身上、離他超過 8 格或高低差超過 1.5 層時，整筆不套用也不轉發；坐在同一輛車裡不受限，有 `EditItem` 權限的帳號照原版。 | [#103693](https://theindiestone.com/forums/topic/103693-42222-mp-server-does-not-check-client-sent-item-moddata-and-item-fields-in-syncitemfields/?do=findComment&comment=501001) |
+| W128 指令紀錄檔的格式守門（[2el](patches.md#2el)） | 玩家指令紀錄檔原樣寫進客戶端送來的模組名、指令名與名稱，不檢查換行與長度，一筆指令可能寫成好幾行。 | 一筆指令固定寫成一行，超過 128 字的欄位截短並標明截掉幾個字，每個 Steam ID（非 Steam 時是 IP）有寫檔額度，超過的改記略過筆數。只改寫進檔案的字，指令的派送照原版；平常的紀錄與原版逐字元相同。 | [#104335](https://theindiestone.com/forums/topic/104335-42230-mp-dedicated-line-breaks-in-text-sent-by-a-client-start-new-lines-in-the-servers-log-files/) |
+| W130 紀錄檔寫滿時留舊檔（[2em](patches.md#2em)） | `Logs` 底下的紀錄檔（指令、聊天、伺服器主紀錄、MOD 的 `writeLog`…）寫滿約 10 MB 時，原版用同一個檔名清空重寫，不留備份，那一場前半段的紀錄都不見（本服 14 天 84 場裡 5 場）。 | 清空前先複製成 `檔名.1`、`.2`…，目前的檔名不變；留不成時接著寫同一個檔、30 秒後再試，長到約 20 MB 還留不成才只清空。每次開服最多留 20 段（平常共約 200 MB），用完照原版清空，磁碟剩不到 2 GB 不留。`-Dmdc.logRotate=off` 回原版。 | 不回報：別的使用者已回報（[#103657](https://theindiestone.com/forums/topic/103657-42222-zlogger-silently-wipestruncates-log-files-at-10-mb-instead-of-rotating-regression-from-build-41/)） |
+| W131 引擎紀錄檔一筆固定一行（[2en](patches.md#2en)） | 聊天、使用者、管理員等紀錄檔原樣寫進客戶端送來的文字，不檢查換行與長度，一筆紀錄可能寫成好幾行。 | 聊天、使用者、管理員、`connections`、`item`、`map`、`pvp` 七個檔一筆固定寫成一行，換行寫成 `␊`，超過 4,096 字的截短並標明截掉幾個字。只改寫進檔案的字，玩家看到的聊天、登入與資料庫照原版；平常的紀錄與原版逐字元相同。`-Dmdc.logLineGuard=off` 回原版。 | [#104335](https://theindiestone.com/forums/topic/104335-42230-mp-dedicated-line-breaks-in-text-sent-by-a-client-start-new-lines-in-the-servers-log-files/) |
+| W132 登入與分割畫面名稱驗證（[2eo](patches.md#2eo)） | 登入時不擋帶換行的帳號名，紀錄檔會因此斷行。 | 名稱格式不正常就不接受。登入時顯示原版的「使用者名稱無效」；分割畫面那個角色不加入，並用伺服器聊天告訴本人（還沒進聊天的收不到）。各國文字、空格、全形字與表情符號照原版。檢查自己出錯時照原版放行。`-Dmdc.nameGuard=enforce\|observe\|off`，預設 enforce。 | [#104335](https://theindiestone.com/forums/topic/104335-42230-mp-dedicated-line-breaks-in-text-sent-by-a-client-start-new-lines-in-the-servers-log-files/) |
 | W29 動物同步驗證（[2aq](patches.md#2aq)） | client 送往伺服器的動物同步封包有驗證缺口；細節不在此公開。 | 在任何遊戲狀態改變前驗證並丟棄不合法封包。 | 未回報 |
 | W19 車輛永久移除帳本（[2ag](patches.md#2ag)） | 好幾條 Lua 路徑都能永久刪除車輛，卻沒有任何稽核紀錄。 | 每次永久移除都記錄呼叫來源與認領狀態（純觀測）。 | 未回報 |
 

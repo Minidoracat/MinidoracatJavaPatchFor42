@@ -9,6 +9,7 @@ import zombie.characters.Roles;
 import zombie.core.raknet.UdpConnection;
 import zombie.core.znet.SteamUtils;
 import zombie.debug.DebugLog;
+import zombie.mdc.LogLineGuard;
 
 /**
  * W97 Steam 模式也擋 {@code bannedip}（docs/patches.md 2df）。
@@ -78,7 +79,7 @@ public final class MdcSteamIpBan {
                 } else if (type != UdpConnection.ConnectionType.UDPRakNet) {
                     // native 還沒回報型別（Disconnected）：不查、放行，記下來，免得直連其實都落在這裡而看不出來
                     otherType++;
-                    log("skip type=" + type + " user=\"" + user + "\" (otherType=" + otherType + ")");
+                    log("skip type=" + type + " user=\"" + LogLineGuard.name(user) + "\" (otherType=" + otherType + ")");
                 }
             }
         } catch (RuntimeException | LinkageError e) {
@@ -109,7 +110,7 @@ public final class MdcSteamIpBan {
         r.role = Roles.getDefaultForBanned();
         denied++;
         try {
-            log("deny user=\"" + user + "\" ip=" + ip + " steamid=" + SteamUtils.convertSteamIDToString(steamID) + " type=" + type
+            log("deny user=\"" + LogLineGuard.name(user) + "\" ip=" + ip + " steamid=" + SteamUtils.convertSteamIDToString(steamID) + " type=" + type
                     + String.format(Locale.ROOT, " (denied=%d checked=%d relaySkipped=%d noConnection=%d otherType=%d)",
                     denied, checked, relaySkipped, noConnection, otherType));
         } catch (RuntimeException | LinkageError e) {
@@ -120,7 +121,11 @@ public final class MdcSteamIpBan {
 
     private static ServerWorldDatabase.LogonResult failOpen(String user, Throwable e) {
         failedOpen++;
-        log("fail-open user=\"" + user + "\": " + e + " (failedOpen=" + failedOpen + ")");
+        try {
+            log("fail-open user=\"" + LogLineGuard.name(user) + "\": " + e + " (failedOpen=" + failedOpen + ")");
+        } catch (RuntimeException | LinkageError f) {
+            // 只是 log：照樣放行
+        }
         return null;
     }
 

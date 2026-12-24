@@ -1019,9 +1019,24 @@ public final class PatchConfig {
             ps.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
                     "zombie/network/ServerWorldDatabase", "authClient", authClientDesc,
                     accountGate, "authClient"));
-            ps.expectedHits = 1;   // LoginPacket offset 720／GoogleAuthKeyPacket 各恰一個 5 參數 authClient
+            ps.expectedHits = 1;   // LoginPacket offset 792／GoogleAuthKeyPacket offset 141：各恰一個 5 參數 authClient
+            if (loginPkt.equals("GoogleAuthKeyPacket")) {
+                // W132：offset 94，要拒絕的名字不放上連線
+                ps.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/core/raknet/UdpConnection", "setUserName",
+                        "(Ljava/lang/String;)V", accountGate, "setUserName"));
+                ps.expectedHits = 2;
+            }
             patches.add(p);
         }
+        // W132 強化伺服器端驗證（docs/patches.md 2eo）：上面兩個先問 zombie.mdc.NameGuard，W52 的 readName 判完再問，都不加手術；
+        // 兩步驗證的第二步另有自己的查詢，在這裡改道到同一個 helper。-Dmdc.nameGuard=enforce|observe|off。
+        Patcher.ClassPatch googleAuth = new Patcher.ClassPatch("zombie/network/packets/connection/GoogleAuthPacket");
+        Patcher.MethodOps googleAuthServer = googleAuth.method("processServer",
+                "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V");
+        googleAuthServer.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/network/ServerWorldDatabase", "googleAuthClient",
+                "(Ljava/lang/String;Ljava/lang/String;)Lzombie/network/ServerWorldDatabase$LogonResult;", accountGate, "googleAuthClient"));
+        googleAuthServer.expectedHits = 1;
+        patches.add(googleAuth);
 
         // 退役（2026-09-28，42.21.0 官方已修）：W24 checkEntityIDChange 的 `%ld`——官方改為 `%d`，第二條補
         // `expected null for %s`；復活：git checkout 8d2bee8 -- patcher/src/PatchConfig.java（詳 docs/patches.md 2al）
@@ -1094,6 +1109,38 @@ public final class PatchConfig {
                 "(ZBLzombie/core/raknet/UdpConnection;Lzombie/core/network/ByteBufferReader;)V",
                 "zombie/mdc/SyncIsoObjectProbe", "syncIsoObject"));
         syncIsoIngress.expectedHits = 1;
+
+        // W128：指令紀錄檔的格式守門（docs/patches.md 2el）。receiveClientCommand 唯一的字串串接（javap offset 156，
+        // recipe `idStr "username" module.command @ x,y,z`）與緊接的 ZLogger.write(String)（offset 161）改道 CommandLogGuard：
+        // 逐欄把控制字元換成看得見的字、過長留頭尾，每個 idStr 有寫檔額度。只動寫進檔案的字，後面的 OnClientCommand 派送
+        // 用的是原本的區域變數。kill switch -Dmdc.commandLogGuard=on|nolimit|off，預設 on。
+        String commandLog = "zombie/mdc/CommandLogGuard";
+        Patcher.MethodOps commandIngress = gameServer.method("receiveClientCommand",
+                "(Lzombie/core/network/ByteBufferReader;Lzombie/core/raknet/UdpConnection;S)V");
+        commandIngress.redirects.add(new Patcher.Site(Opcodes.INVOKEDYNAMIC,
+                "java/lang/invoke/StringConcatFactory", "makeConcatWithConstants",
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;III)Ljava/lang/String;",
+                commandLog, "line"));
+        commandIngress.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
+                "zombie/core/logger/ZLogger", "write", "(Ljava/lang/String;)V", commandLog, "write"));
+        commandIngress.expectedHits = 2;
+
+        // W130：紀錄檔寫滿時留舊檔（docs/patches.md 2em）。checkSizeUnsafe 看到檔案超過 10000 KB 才呼叫的 recreateLogFileUnsafe()
+        //（javap offset 21，清空重開）改道 LogRotate.roll：先複製成 <檔名>.txt.N，換上接在後面寫的新串流，再把原檔截短。
+        // 沒寫滿時走的指令和原版一樣。kill switch -Dmdc.logRotate=on|off，預設 on；off 呼叫原版那個方法。
+        Patcher.ClassPatch zLogger = new Patcher.ClassPatch("zombie/core/logger/ZLogger");
+        Patcher.MethodOps logSize = zLogger.method("checkSizeUnsafe", "()V");
+        logSize.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
+                "zombie/core/logger/ZLogger", "recreateLogFileUnsafe", "()V", "zombie/mdc/LogRotate", "roll"));
+        logSize.expectedHits = 1;
+        // W131：聊天、使用者、管理員等引擎紀錄檔一筆固定一行、過長截短（docs/patches.md 2en）。三個字串多載最後都到 write(String,String,boolean)，
+        // 裡面唯一的 writeUnsafe（javap offset 4，在原版的 try 裡）改道 LogLineGuard.write：只處理引擎自己寫的七個檔，其他檔原樣。
+        // 分割畫面名字那四行走主紀錄，改道在 W52 的 coopParse。kill switch -Dmdc.logLineGuard=on|off，預設 on。
+        Patcher.MethodOps logWrite = zLogger.method("write", "(Ljava/lang/String;Ljava/lang/String;Z)V");
+        logWrite.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
+                "zombie/core/logger/ZLogger", "writeUnsafe", "(Ljava/lang/String;Ljava/lang/String;Z)V", "zombie/mdc/LogLineGuard", "write"));
+        logWrite.expectedHits = 1;
+        patches.add(zLogger);
 
         // W59：世界地圖隊友點錯位（docs/patches.md 2bw）。客戶端只在計數不同時索取完整資料，原版兩邊建條目後都是 1，
         // 索取或回覆掉一包就永遠相等、hasFullData 永遠 false、隊友不畫。送出計數的兩個 getChangeCount
@@ -1806,7 +1853,10 @@ public final class PatchConfig {
                 new int[]{0, 2});
         coopParse.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/core/network/ByteBufferReader",
                 "getUTF", "()Ljava/lang/String;", coopGuard, "readName"));
-        coopParse.expectedHits = 2;   // headCall＋getUTF 改道（stage 1 名稱，javap offset 137）
+        // W131：四行 `coop player=%s username="%s" …`（javap offset 287、321、600、789）的第二個參數都是名字，印進主紀錄與 console 前換成看得見的字
+        coopParse.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/debug/DebugType",
+                "println", "(Ljava/lang/String;[Ljava/lang/Object;)V", "zombie/mdc/LogLineGuard", "println"));
+        coopParse.expectedHits = 6;   // headCall＋getUTF 改道（stage 1 名稱，javap offset 137）＋四個 println
         patches.add(coopPacket);
 
         // W53：步行時縮小車輛相關範圍（docs/patches.md 2bq）。client 持有的車＝伺服器 isRelevantTo（1080p ±88 正方形）

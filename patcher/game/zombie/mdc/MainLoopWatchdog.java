@@ -119,6 +119,9 @@ public final class MainLoopWatchdog {
     public static void tick(ServerMap unused) {
         PatchInfo.announceOnce();
         MdcWorldSoundProbe.onTick();
+        CommandLogGuard.tick();
+        LogRotate.tick();
+        LogLineGuard.tick();
         if (MODE == MODE_OFF) {
             return;
         }

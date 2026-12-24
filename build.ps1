@@ -208,6 +208,11 @@ $helperEntries = @(
     'zombie/mdc/AnimalSyncLock.class',
     'zombie/mdc/ZoneNetMemo.class',
     'zombie/mdc/CorpseItemBuffer.class',
+    'zombie/mdc/CommandLogGuard.class',
+    'zombie/mdc/CommandLogGuard$Bucket.class',
+    'zombie/mdc/LogRotate.class',
+    'zombie/mdc/LogLineGuard.class',
+    'zombie/mdc/NameGuard.class',
     'zombie/mdc/PatchInfo.class'
 )
 $manifestLines = foreach ($entry in $helperEntries) {
@@ -699,11 +704,14 @@ Assert-Ok "AnimalSoundProbeTest（索引 off 時每 64 次抽樣）"
 Write-Host "[9ze/10] 分割畫面／重生名稱守衛（W52）：真 ConnectCoopPacket.parse、真 whitelist 查詢與原版回退..."
 # enforce＝出貨組態（0 號改用登入名、1–3 號帳號名在任何副作用前被拒）；observe 只計數照原版；
 # off＝原版冒名重現（負對照）。測試自驗 argv 與實際 MODE 相符，property 拼錯不得假綠。
-java -Xverify:all -cp "$R\work\out;$R\dist\java;$TJ" zombie.network.packets.connection.MdcCoopNameGuardTest enforce
+# 其餘幾輪關掉 W132：多驗一段帶換行的名字（W131）
+java -Xverify:all -cp "$R\work\out;$R\dist\java;$TJ" zombie.network.packets.connection.MdcCoopNameGuardTest enforce no-logline
 Assert-Ok "MdcCoopNameGuardTest（enforce，出貨組態）"
-java -Xverify:all "-Dmdc.coopNameGuard=observe" -cp "$R\work\out;$R\dist\java;$TJ" zombie.network.packets.connection.MdcCoopNameGuardTest observe
+java -Xverify:all "-Dmdc.nameGuard=off" -cp "$R\work\out;$R\dist\java;$TJ" zombie.network.packets.connection.MdcCoopNameGuardTest enforce
+Assert-Ok "MdcCoopNameGuardTest（enforce、W132 關）"
+java -Xverify:all "-Dmdc.nameGuard=off" "-Dmdc.coopNameGuard=observe" -cp "$R\work\out;$R\dist\java;$TJ" zombie.network.packets.connection.MdcCoopNameGuardTest observe
 Assert-Ok "MdcCoopNameGuardTest（observe，只計數照原版）"
-java -Xverify:all "-Dmdc.coopNameGuard=off" -cp "$R\work\out;$R\dist\java;$TJ" zombie.network.packets.connection.MdcCoopNameGuardTest off
+java -Xverify:all "-Dmdc.nameGuard=off" "-Dmdc.coopNameGuard=off" -cp "$R\work\out;$R\dist\java;$TJ" zombie.network.packets.connection.MdcCoopNameGuardTest off
 Assert-Ok "MdcCoopNameGuardTest（off，原版冒名負對照）"
 
 Write-Host "[9zf/10] 步行時縮小車輛相關範圍（W53）：真 isRelevantTo 負對照、圓形 R 邊界、車內與 connectArea 照原版、停車只計數、真 processServer..."
@@ -1260,6 +1268,57 @@ java -Xverify:all -cp "$R\work\out;$TJ" zombie.network.packets.ItemRangeGuardTes
 Assert-Ok "ItemRangeGuardTest（vanilla，jar 原版負對照）"
 java -Xverify:all "-Dmdc.itemFieldRange=on" -cp $irCp zombie.network.packets.ItemRangeGuardTest logthrow
 Assert-Ok "ItemRangeGuardTest（logthrow on，日誌拋例外）"
+
+Write-Host "[9zzzd/10] 指令紀錄檔的格式守門（W128）：真 GameServer.receiveClientCommand 收位元組流、真 ZLogger 寫暫存目錄的 _cmd.txt；正常內容四種組態都逐字元等於原版；on／nolimit 下控制字元與斷行一對一換字、一筆恰一行，超過 128 字的欄位留前 80 後 24 並標明，off 與 jar 原版跑同一份輸入必須不成立（負對照）；module、command、玩家、參數照原值派送一次；額度用自訂時鐘逐筆對帳，沒人下指令時由主迴圈補寫略過行，記帳出錯或 console 寫不進去都照常寫檔；寫檔時間只報告..."
+$clgCp = "$R\work\out;$R\dist\java;$TJ"
+java -Xverify:all "-Dmdc.mainLoopWatchdog=0" -cp $clgCp zombie.mdc.CommandLogGuardTest on
+Assert-Ok "CommandLogGuardTest（on，出貨組態；看門狗關掉也要補寫）"
+java -Xverify:all -cp $clgCp zombie.mdc.CommandLogGuardTest logthrow
+Assert-Ok "CommandLogGuardTest（logthrow，console 一寫就丟例外）"
+java -Xverify:all "-Dmdc.commandLogGuard=nolimit" -cp $clgCp zombie.mdc.CommandLogGuardTest nolimit
+Assert-Ok "CommandLogGuardTest（nolimit，只有格式處理）"
+java -Xverify:all "-Dmdc.commandLogGuard=off" -cp $clgCp zombie.mdc.CommandLogGuardTest off
+Assert-Ok "CommandLogGuardTest（off，kill switch）"
+java -Xverify:all -cp "$R\work\out;$TJ" zombie.mdc.CommandLogGuardTest vanilla
+Assert-Ok "CommandLogGuardTest（vanilla，jar 原版負對照）"
+
+Write-Host "[9zzze/10] 紀錄檔寫滿時留舊檔（W130）：真 ZLogger／LoggerManager／DebugLog 寫暫存目錄；門檻和原版同一個 byte；寫滿後舊檔留成 .1、逐行不缺不重，off 與 jar 原版清空（負對照）；連續寫滿 8 次留最早 5 段；8 個執行緒同寫一檔、4 個各寫一檔；檔案被占用、唯讀、截不短、磁碟不足時一行不丟並重試，一直不行長到兩倍才清空；其他名稱共用 10 段、cmd 與 DebugLog-server 各自 5 段；DebugLog 自己寫滿不遞迴；開服搬舊檔連段檔一起搬；寫檔時間只報告..."
+$lrCp = "$R\work\out;$R\dist\java;$TJ"
+# 這支測試用 user 檔驗原版的換行寫法，一筆一行（W131）先關掉；兩刀同時開在 [9zzzf]
+java -Xverify:all "-Dmdc.mainLoopWatchdog=0" "-Dmdc.logLineGuard=off" -cp $lrCp zombie.mdc.LogRotateTest on
+Assert-Ok "LogRotateTest（on，出貨組態；看門狗關掉也要印訊息）"
+java -Xverify:all "-Dmdc.logRotate=off" "-Dmdc.logLineGuard=off" -cp $lrCp zombie.mdc.LogRotateTest off
+Assert-Ok "LogRotateTest（off，kill switch）"
+java -Xverify:all -cp "$R\work\out;$TJ" zombie.mdc.LogRotateTest vanilla
+Assert-Ok "LogRotateTest（vanilla，jar 原版負對照）"
+
+Write-Host "[9zzzf/10] 引擎紀錄檔一筆一行（W131）：真封包、真 ChatServer／PVPLogTool／ConnectionManager 寫進真 ZLogger；正常內容三種組態都逐字元等於原版；on 下聊天、使用者、管理員、connections、item、map、pvp 一筆恰一行、超過 4,096 字留頭尾並標明，off 與 jar 原版跑同一份輸入必須不成立（負對照）；正常多行公告換回換行就是原文；玩家收到的字、資料庫存的字都是原字串；其他檔的 Tab 與多行不動；和 W130 同開時寫滿照樣留舊檔；寫檔時間只報告..."
+$llgCp = "$R\work\out;$R\dist\java;$TJ"
+java -Xverify:all "-Dmdc.nameGuard=off" "-Dmdc.mainLoopWatchdog=0" -cp $llgCp zombie.mdc.LogLineGuardTest on
+Assert-Ok "LogLineGuardTest（on，W131 預設值、W132 關；看門狗關掉也要印訊息）"
+java -Xverify:all "-Dmdc.nameGuard=off" "-Dmdc.commandLogGuard=off" -cp $llgCp zombie.mdc.LogLineGuardTest on
+Assert-Ok "LogLineGuardTest（on，W128 關掉不影響）"
+java -Xverify:all "-Dmdc.nameGuard=off" "-Dmdc.logLineGuard=off" -cp $llgCp zombie.mdc.LogLineGuardTest off
+Assert-Ok "LogLineGuardTest（off，kill switch）"
+java -Xverify:all -cp "$R\work\out;$TJ" zombie.mdc.LogLineGuardTest vanilla
+Assert-Ok "LogLineGuardTest（vanilla，jar 原版負對照）"
+java -Xverify:all "-Dmdc.logLineGuard=off" "-Dmdc.nameGuard=off" -cp $llgCp zombie.network.packets.connection.MdcCoopNameGuardTest enforce logline-off
+Assert-Ok "MdcCoopNameGuardTest（enforce、W131 關：分割畫面名字的主紀錄照原版，負對照）"
+
+Write-Host "[9zzzg/10] 登入與分割畫面名稱驗證（W132）：真 LoginPacket／GoogleAuthKeyPacket／GoogleAuthPacket／ConnectCoopPacket、原版自己建的 SQLite 使用者資料庫；65,536 個字逐一對 Unicode 類別；四條流程的名稱檢查、資料庫不變與 jar 原版差分對照；正常名稱的樣本與原版結果相同；提示只給本人、行數上限、檢查出錯時放行；W52、W23、W97、W131 關掉不影響..."
+$ngCp = "$R\work\out;$R\dist\java;$TJ"
+java -Xverify:all -cp $ngCp zombie.mdc.NameGuardTest enforce
+Assert-Ok "NameGuardTest（enforce，出貨組態）"
+java -Xverify:all "-Dmdc.coopNameGuard=off" "-Dmdc.accountGate=0" "-Dmdc.steamIpBan=off" "-Dmdc.logLineGuard=off" -cp $ngCp zombie.mdc.NameGuardTest enforce
+Assert-Ok "NameGuardTest（enforce，共用掛點的三刀與 W131 都關掉，結果相同）"
+java -Xverify:all "-Dmdc.coopNameGuard=observe" -cp $ngCp zombie.mdc.NameGuardTest enforce
+Assert-Ok "NameGuardTest（enforce，W52 只記錄時由這一刀判斷）"
+java -Xverify:all "-Dmdc.nameGuard=observe" -cp $ngCp zombie.mdc.NameGuardTest observe
+Assert-Ok "NameGuardTest（observe，只記錄照原版）"
+java -Xverify:all "-Dmdc.nameGuard=off" -cp $ngCp zombie.mdc.NameGuardTest off
+Assert-Ok "NameGuardTest（off，kill switch）"
+java -Xverify:all -cp "$R\work\out;$TJ" zombie.mdc.NameGuardTest vanilla
+Assert-Ok "NameGuardTest（vanilla，jar 原版負對照）"
 
 Write-Host "[10/10] entity removal 尺度 benchmark（時間只報告，不設機器相依閾值）..."
 java -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.FastIdentityArrayRemovalBenchmark

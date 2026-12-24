@@ -91,7 +91,7 @@ public final class ClothingSyncGuard {
                     wireOther++;
                 }
                 out = out + " " + TAG + " mismatch#" + mismatches
-                        + " player=" + PARSE_PLAYER.get()
+                        + " player=" + LogLineGuard.name(PARSE_PLAYER.get())
                         + " wireMinusLocal=" + diffText
                         + " plus=" + wirePlus + " minus=" + wireMinus + " other=" + wireOther
                         + " anomalies=" + anomalies + ".";

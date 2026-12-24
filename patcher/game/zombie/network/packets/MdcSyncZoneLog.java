@@ -8,6 +8,7 @@ import zombie.core.raknet.UdpConnection;
 import zombie.debug.DebugLog;
 import zombie.iso.areas.DesignationZone;
 import zombie.iso.areas.DesignationZoneAnimal;
+import zombie.mdc.LogLineGuard;
 import zombie.mdc.ZoneDeleteGuard;
 import zombie.mdc.ZoneSyncGuard;
 import zombie.network.GameServer;
@@ -115,8 +116,8 @@ public final class MdcSyncZoneLog {
         StringBuilder s = new StringBuilder();
         if (packet.zoneAdded) {
             if (zone == lastZone && lastExisted) {
-                s.append("改名 zone=").append(id(zone)).append(" \"").append(lastOldName).append("\"→\"")
-                        .append(zone.getName()).append('"');
+                s.append("改名 zone=").append(id(zone)).append(" \"").append(LogLineGuard.name(lastOldName)).append("\"→\"")
+                        .append(LogLineGuard.name(zone.getName())).append('"');
                 if (lastOldW != zone.getW() || lastOldH != zone.getH()) {
                     s.append(' ').append(lastOldW).append('x').append(lastOldH).append('→')
                             .append(zone.getW()).append('x').append(zone.getH());
@@ -151,7 +152,7 @@ public final class MdcSyncZoneLog {
     }
 
     private static void rect(StringBuilder s, DesignationZone zone) {
-        s.append("zone=").append(id(zone)).append(" \"").append(zone.getName()).append("\" ")
+        s.append("zone=").append(id(zone)).append(" \"").append(LogLineGuard.name(zone.getName())).append("\" ")
                 .append(zone.getX()).append(',').append(zone.getY()).append(',').append(zone.getZ()).append(' ')
                 .append(zone.getW()).append('x').append(zone.getH());
     }
@@ -165,7 +166,7 @@ public final class MdcSyncZoneLog {
         if (connection == null) {
             return "?";
         }
-        String name = connection.getUserName();
+        String name = LogLineGuard.name(connection.getUserName());
         IsoPlayer player = GameServer.getAnyPlayerFromConnection(connection);
         if (player == null) {
             return name;

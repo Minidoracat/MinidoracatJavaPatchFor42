@@ -422,8 +422,8 @@ public final class TeleportWatch {
             if (kickNow || lines < LOG_CAP) {
                 lines++;
                 try {
-                    DebugLog.log(TAG + "foreign sender=\"" + conn.getUserName() + "\" steamid=" + steamId
-                            + " player=\"" + player.getUsername() + "\" " + text + " action=" + action
+                    DebugLog.log(TAG + "foreign sender=\"" + LogLineGuard.name(conn.getUserName()) + "\" steamid=" + steamId
+                            + " player=\"" + LogLineGuard.name(player.getUsername()) + "\" " + text + " action=" + action
                             + " mode=" + modeName() + " limit=" + LIMIT + " (#" + lines + ")");
                 } catch (RuntimeException | LinkageError e) {
                     anomalies++;
@@ -474,7 +474,7 @@ public final class TeleportWatch {
         if (print) {
             lines++;
             try {
-                DebugLog.log(TAG + v + " user=\"" + player.getUsername() + "\" steamid=" + steamId + " " + text
+                DebugLog.log(TAG + v + " user=\"" + LogLineGuard.name(player.getUsername()) + "\" steamid=" + steamId + " " + text
                         + " login=" + secs(now - loginMs)
                         + " spawn=" + secs(now - st.spawnMs)
                         + " base=" + (st.baselineMs != 0L ? secs(now - st.baselineMs) : "?")

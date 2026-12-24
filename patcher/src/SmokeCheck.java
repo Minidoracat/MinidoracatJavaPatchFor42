@@ -3296,12 +3296,14 @@ public final class SmokeCheck {
         MethodNode pCoopParse = method(distJava, ccpCls, "parse", ccpDesc);
         String beginDesc = "(L" + ccpCls + ";L" + connItf + ";)V";
         String readDesc = "(L" + bbrCls + ";)Ljava/lang/String;";
-        failed += check("W52 手術後：頭部 aload_0／aload_2／begin 全序、唯一 getUTF 改道 readName，其餘指令與 frames 不變",
+        failed += check("W52 手術後：頭部 aload_0／aload_2／begin 全序、唯一 getUTF 改道 readName、四個 println 改道 LogLineGuard（W131），其餘指令與 frames 不變",
                 headCallSlotsOk(pCoopParse, ccgCls, "begin", beginDesc, 0, 2)
                 && methodText(pCoopParse).equals("    ALOAD 0\n    ALOAD 2\n    INVOKESTATIC " + ccgCls + ".begin "
                         + beginDesc + "\n" + methodText(vCoopParse).replace(
                                 "INVOKEVIRTUAL " + bbrCls + ".getUTF " + utfDesc,
-                                "INVOKESTATIC " + ccgCls + ".readName " + readDesc))
+                                "INVOKESTATIC " + ccgCls + ".readName " + readDesc).replace(
+                                "INVOKEVIRTUAL zombie/debug/DebugType.println (Ljava/lang/String;[Ljava/lang/Object;)V",
+                                "INVOKESTATIC zombie/mdc/LogLineGuard.println (Lzombie/debug/DebugType;Ljava/lang/String;[Ljava/lang/Object;)V"))
                 && classRealInsnCount(classNode(distJava, ccpCls))
                         == classRealInsnCount(classNodeFromJar(jar, ccpCls)) + 3);
         ClassNode gCoop = classNode(distJava, ccgCls);
@@ -4205,6 +4207,10 @@ public final class SmokeCheck {
         failed += checkPveDeathLog(jar, distJava);
         failed += checkFallDirtSync(jar, distJava);
         failed += checkBleedBloodSync(jar, distJava);
+        failed += checkCommandLogGuard(jar, distJava);
+        failed += checkLogRotate(jar, distJava);
+        failed += checkLogLineGuard(jar, distJava);
+        failed += checkNameGuard(jar, distJava);
         failed += checkListingQuery(jar, distJava);
         failed += checkVehicleUpdateCuts(jar, distJava);
         failed += checkAnimalCuts(jar, distJava);
@@ -11115,6 +11121,18 @@ public final class SmokeCheck {
         return true;
     }
 
+    /** 涵蓋指令 in 的 handler 型別。 */
+    static Set<String> handlersAt(MethodNode m, AbstractInsnNode in) {
+        int at = m.instructions.indexOf(in);
+        Set<String> types = new java.util.TreeSet<>();
+        for (TryCatchBlockNode t : m.tryCatchBlocks) {
+            if (m.instructions.indexOf(t.start) <= at && at < m.instructions.indexOf(t.end)) {
+                types.add(String.valueOf(t.type));
+            }
+        }
+        return types;
+    }
+
     /**
      * W92–W95 日誌 handler 型別鎖：回傳違規描述（空字串＝通過）。每個 {@code DebugLog.log(String)} 至少在一個 try 內，
      * 涵蓋它的 handler 型別集合恰為 {RuntimeException, LinkageError}；整個 class 的 try-catch 只准這兩種型別。
@@ -11132,13 +11150,7 @@ public final class SmokeCheck {
                 if (!isCall(in, Opcodes.INVOKESTATIC, "zombie/debug/DebugLog", "log", "(Ljava/lang/String;)V")) {
                     continue;
                 }
-                int at = m.instructions.indexOf(in);
-                Set<String> types = new java.util.TreeSet<>();
-                for (TryCatchBlockNode t : m.tryCatchBlocks) {
-                    if (m.instructions.indexOf(t.start) <= at && at < m.instructions.indexOf(t.end)) {
-                        types.add(String.valueOf(t.type));
-                    }
-                }
+                Set<String> types = handlersAt(m, in);
                 if (!types.equals(allowed)) {
                     out.append(' ').append(cn.name).append('.').append(m.name).append(" log handlers=").append(types);
                 }
@@ -13101,6 +13113,418 @@ public final class SmokeCheck {
         failed += check(tag + " 日誌 handler 型別鎖負對照：afterStore 的 catch 放寬成 Throwable、收窄成只有 RuntimeException 都會紅",
                 mutable && !logHandlerViolations(widened).isEmpty() && !logHandlerViolations(narrowed).isEmpty());
         return failed;
+    }
+
+    /** W128：helper 重做紀錄行的字串串接，並靠這些原版方法決定一行的外框、只換一次行與何時清空檔案。 */
+    static final String[][] COMMAND_LOG_LOCKED = {
+            {"zombie/network/GameServer", "receiveClientCommand",
+                    "(Lzombie/core/network/ByteBufferReader;Lzombie/core/raknet/UdpConnection;S)V",
+                    "63478e7fee976643bb6a0da7aca6d421592907e36962f36e47be32be9191db4e"},
+            {"zombie/core/logger/ZLogger", "write", "(Ljava/lang/String;)V",
+                    "db30ac00a6877b6f5958257ee5f6452c75c6715db14c283bb2a0327888c00221"},
+            {"zombie/core/logger/ZLogger", "write", "(Ljava/lang/String;Ljava/lang/String;)V",
+                    "42d6c8c2e97adfb3ef8ab1585225c2e935f3863aad70ac66783f21823e6b8eb3"},
+            {"zombie/core/logger/ZLogger", "write", "(Ljava/lang/String;Ljava/lang/String;Z)V",
+                    "a2c198f73e73d5688088ba5442d9b53e1039bc001f917d421873fff23046b4d1"},
+            {"zombie/core/logger/ZLogger", "writeUnsafe", "(Ljava/lang/String;Ljava/lang/String;Z)V",
+                    "894d34abe338da7900387992c99b4f1797cdc4cdc5b175bae9150f1869255f96"},
+            {"zombie/core/logger/ZLogger$OutputStreams", "println", "(Ljava/lang/String;)V",
+                    "4e0d618a2bd194e2408dc7f4c97394b54e79f7c925b6402ccf3d49b380f05f6b"},
+            {"zombie/core/logger/ZLogger", "checkSizeUnsafe", "()V",
+                    "a677ba2f3814dfaac76b2848b02c6e6c76d5059541d885d9625882afab65cb18"},
+            {"zombie/core/logger/ZLogger", "recreateLogFileUnsafe", "()V",
+                    "7fde390690b531d13bc72017a2e2bfd62434a3a5949795f087644184b7c95b58"},
+    };
+
+    /** W128 指令紀錄檔的格式守門（docs/patches.md 2el）。 */
+    static int checkCommandLogGuard(Path jar, Path distJava) throws Exception {
+        int failed = 0;
+        String gs = "zombie/network/GameServer";
+        String log = "zombie/core/logger/ZLogger";
+        String helper = "zombie/mdc/CommandLogGuard";
+        String desc = "(Lzombie/core/network/ByteBufferReader;Lzombie/core/raknet/UdpConnection;S)V";
+        String lineDesc = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;III)Ljava/lang/String;";
+        failed += shaLocks(jar, "W128", COMMAND_LOG_LOCKED);
+
+        String vanilla = methodText(methodFromJar(jar, gs, "receiveClientCommand", desc));
+        String patched = methodText(method(distJava, gs, "receiveClientCommand", desc));
+        String write = insnLine("INVOKEVIRTUAL " + log + ".write (Ljava/lang/String;)V");
+        int from = vanilla.indexOf("    INVOKEDYNAMIC makeConcatWithConstants" + lineDesc);
+        int to = from < 0 ? -1 : vanilla.indexOf("    ]\n", from) + "    ]\n".length();
+        failed += check("W128 vanilla 前提：receiveClientCommand 恰 1 個字串串接、恰 1 個 ZLogger.write，兩者相鄰，recipe 與 helper 寫的格式相同",
+                from >= 0 && vanilla.startsWith(write, to) && hasOnce(vanilla, "INVOKEDYNAMIC") && hasOnce(vanilla, write)
+                        && vanilla.substring(from, to).contains("\"\\u0001 \\\"\\u0001\\\" \\u0001.\\u0001 @ \\u0001,\\u0001,\\u0001\""));
+        String want = from < 0 ? "" : vanilla.substring(0, from) + insnLine("INVOKESTATIC " + helper + ".line " + lineDesc)
+                + insnLine("INVOKESTATIC " + helper + ".write (L" + log + ";Ljava/lang/String;)V") + vanilla.substring(to + write.length());
+        failed += check("W128 手術後：串接與寫檔同形改道 CommandLogGuard.line／write，其餘指令與 frames 不變（OnClientCommand 派送照舊）",
+                patched.equals(want));
+        failed += check("W128 負對照：原版 receiveClientCommand 跑手術後斷言必失敗", !vanilla.equals(want));
+        List<String> refs = new ArrayList<>();
+        for (ClassNode cn : JarIndex.load(jar).classes().values()) {
+            refs.addAll(ClientModuleCheck.refs(cn, gs, "receiveClientCommand"));
+        }
+        failed += check("W128 vanilla 前提：全 jar 只有 PacketType 的封包表引用 receiveClientCommand（主執行緒收包，helper 才不必加鎖）；實際=" + refs,
+                refs.equals(List.of("zombie/network/PacketTypes$PacketType.<clinit>()V indy")));
+
+        ClassNode h = classNode(distJava, helper);
+        MethodNode hWrite = declaredMethod(h, "write", "(L" + log + ";Ljava/lang/String;)V");
+        MethodNode hLine = declaredMethod(h, "line", lineDesc);
+        failed += check("W128 helper 契約：write 恰一次原版 ZLogger.write(String)、不在 try 內；line 沒有 try",
+                hWrite != null && countExactCalls(hWrite, Opcodes.INVOKEVIRTUAL, log, "write", "(Ljava/lang/String;)V") == 1
+                        && callsInTry(hWrite, Opcodes.INVOKEVIRTUAL, log, "write", "(Ljava/lang/String;)V") == 0
+                        && hLine != null && hLine.tryCatchBlocks.isEmpty());
+        String bad = commandLogHandlerViolations(h);
+        failed += check("W128 helper 契約：catch 只有 RuntimeException＋LinkageError，涵蓋 DebugLog.log、write 的記帳與 tick 的補寫" + bad, bad.isEmpty());
+        boolean red = true;
+        for (String name : new String[]{"write", "tick", "say"}) {
+            ClassNode widened = classNode(distJava, helper);
+            ClassNode narrowed = classNode(distJava, helper);
+            for (MethodNode m : widened.methods) {
+                if (m.name.equals(name)) {
+                    m.tryCatchBlocks.get(0).type = "java/lang/Throwable";
+                }
+            }
+            for (MethodNode m : narrowed.methods) {
+                if (m.name.equals(name)) {
+                    m.tryCatchBlocks.removeIf(t -> "java/lang/LinkageError".equals(t.type));
+                }
+            }
+            red &= !commandLogHandlerViolations(widened).isEmpty() && !commandLogHandlerViolations(narrowed).isEmpty();
+        }
+        failed += check("W128 例外型別鎖負對照：write、tick、say 的 catch 放寬成 Throwable、收窄成只有 RuntimeException 都會紅", red);
+        return failed;
+    }
+
+    /** {@link #logHandlerViolations} 再加：記帳（overLimit）與補寫（sweep）也要被兩種 handler 涵蓋。 */
+    private static String commandLogHandlerViolations(ClassNode h) {
+        StringBuilder out = new StringBuilder(logHandlerViolations(h));
+        int guarded = 0;
+        for (MethodNode m : h.methods) {
+            for (AbstractInsnNode in : m.instructions) {
+                if (in instanceof MethodInsnNode c && c.owner.equals(h.name) && (c.name.equals("overLimit") || c.name.equals("sweep"))) {
+                    guarded++;
+                    Set<String> types = handlersAt(m, in);
+                    if (!types.equals(Set.of("java/lang/RuntimeException", "java/lang/LinkageError"))) {
+                        out.append(' ').append(m.name).append("→").append(c.name).append(" handlers=").append(types);
+                    }
+                }
+            }
+        }
+        return guarded == 2 ? out.toString() : out + " overLimit／sweep 呼叫點=" + guarded;
+    }
+
+    /** W130：helper 靠這些原版方法決定何時清空、段檔叫什麼、下次開服會不會一起搬走；checkSizeUnsafe 本體另由 W128 鎖。 */
+    static final String[][] LOG_ROTATE_LOCKED = {
+            {"zombie/core/logger/LoggerManager", "getLogFilePath", "(Ljava/lang/String;)Ljava/lang/String;", "8de623c0a1f772d086334f8ec69c22ba8e57c05c7188c7aac3067bcc2a00c03c"},
+            {"zombie/core/logger/LoggerManager", "backupOldLogFiles", "()V", "8d861793d568b353f5d65d30fe702710d8f94c31d9b6472c3c99b2fa0ef38088"},
+            {"zombie/debug/DebugLog", "getDebugLogFileName", "()Ljava/lang/String;", "009740ff0062306617cf52c8960cc54b694daf3db5dcf1a71e31bbaa08dadd86"},
+            {"zombie/core/logger/ZLogger", "write", "(Ljava/lang/Throwable;)V", "e09a19aba8e478c4bc66bf349509342c64d765585ee3866c2f2a2e03e44f7e2a"},
+            {"zombie/core/logger/ZLogger", "checkSize", "()V", "598866239e0cf2636bb81e3b046bd849d1e8e73ff28dc191fafc0d24c61e6c68"},
+    };
+
+    /** W130 紀錄檔寫滿時留舊檔（docs/patches.md 2em）。 */
+    static int checkLogRotate(Path jar, Path distJava) throws Exception {
+        String log = "zombie/core/logger/ZLogger";
+        String helper = "zombie/mdc/LogRotate";
+        int failed = shaLocks(jar, "W130", LOG_ROTATE_LOCKED);
+        String from = "INVOKEVIRTUAL " + log + ".recreateLogFileUnsafe ()V";
+        String to = "INVOKESTATIC " + helper + ".roll (L" + log + ";)V";
+        failed += check("W130 手術後：checkSizeUnsafe 只把 recreateLogFileUnsafe 同形改道，量大小、門檻與 frames 不變",
+                onlyRedirected(jar, distJava, log, "checkSizeUnsafe", "()V", from, to, 1));
+        failed += check("W130 負對照：原版 checkSizeUnsafe 裡沒有改道後的呼叫",
+                !methodText(methodFromJar(jar, log, "checkSizeUnsafe", "()V")).contains(insnLine(to)));
+        failed += check("W130 vanilla 前提：checkSizeUnsafe 是 synchronized（複製時同一個 ZLogger 不會有別的執行緒在寫）",
+                (method(distJava, log, "checkSizeUnsafe", "()V").access & Opcodes.ACC_SYNCHRONIZED) != 0);
+        List<String> fields = new ArrayList<>();
+        for (String owner : new String[]{log, log + "$OutputStreams"}) {
+            JarIndex.load(jar).classes().get(owner).fields.forEach(f -> fields.add(f.name + " " + f.desc));
+        }
+        failed += check("W130 vanilla 前提：helper 用到的私有欄位名稱與型別沒變",
+                fields.containsAll(List.of("file Ljava/io/File;", "outputStreams L" + log + "$OutputStreams;", "file Ljava/io/PrintStream;")));
+        String bad = logRotateViolations(classNode(distJava, helper));
+        failed += check("W130 helper 契約：DebugLog 只在 tick 呼叫（持有紀錄檔的鎖時不寫 log）、被 RuntimeException＋LinkageError 兩種 catch 涵蓋；"
+                + "rotate 的 catch 恰為 IOException 加這兩種；roll 只有 finally" + bad, bad.isEmpty());
+        boolean red = true;
+        for (String name : new String[]{"rotate", "tick"}) {
+            ClassNode widened = classNode(distJava, helper), narrowed = classNode(distJava, helper);
+            method(widened, name).tryCatchBlocks.getFirst().type = "java/lang/Throwable";
+            method(narrowed, name).tryCatchBlocks.removeIf(t -> "java/lang/LinkageError".equals(t.type));
+            red &= !logRotateViolations(widened).isEmpty() && !logRotateViolations(narrowed).isEmpty();
+        }
+        ClassNode logging = classNode(distJava, helper);
+        method(logging, "roll").instructions.insert(new MethodInsnNode(Opcodes.INVOKESTATIC, "zombie/debug/DebugLog", "log", "(Ljava/lang/String;)V", false));
+        failed += check("W130 helper 契約負對照：rotate、tick 的 catch 放寬成 Throwable、拿掉 LinkageError，或在 roll 裡寫 log 都會紅",
+                red && !logRotateViolations(logging).isEmpty());
+        return failed;
+    }
+
+    private static MethodNode method(ClassNode cn, String name) {
+        return cn.methods.stream().filter(m -> m.name.equals(name)).findFirst().orElseThrow();
+    }
+
+    private static String logRotateViolations(ClassNode h) {
+        Set<String> both = Set.of("java/lang/RuntimeException", "java/lang/LinkageError");
+        StringBuilder out = new StringBuilder();
+        for (MethodNode m : h.methods) {
+            Set<String> want = switch (m.name) {
+                case "rotate" -> Set.of("java/io/IOException", "java/lang/RuntimeException", "java/lang/LinkageError");
+                case "tick" -> both;
+                case "roll" -> Set.of("null");
+                case "copy" -> Set.of("java/lang/Throwable");   // try-with-resources：關檔後照樣往外丟
+                case "<clinit>" -> Set.of("java/lang/ReflectiveOperationException");
+                default -> Set.of();
+            };
+            Set<String> got = new HashSet<>();
+            m.tryCatchBlocks.forEach(t -> got.add(String.valueOf(t.type)));
+            if (!got.equals(want)) {
+                out.append(' ').append(m.name).append(" catch=").append(got);
+            }
+            for (AbstractInsnNode in : m.instructions) {
+                if (in instanceof MethodInsnNode c && c.owner.startsWith("zombie/debug/") && !(m.name.equals("tick") && handlersAt(m, in).equals(both))) {
+                    out.append(' ').append(m.name).append("→").append(c.owner).append(" handlers=").append(handlersAt(m, in));
+                }
+            }
+        }
+        return out.toString();
+    }
+
+    /** W131：helper 靠這些原版方法決定檔名、主紀錄怎麼寫、四行分割畫面紀錄的參數順序；{@code write}／{@code writeUnsafe} 本體另由 W128 鎖。 */
+    static final String[][] LOG_LINE_LOCKED = {
+            {"zombie/core/logger/ZLogger", "<init>", "(Ljava/lang/String;Z)V", "68f6a0681081ac0ad360e15d5d7b4c749c6fa5d328f0fd6d8a26a0e23f60d34d"},
+            {"zombie/core/logger/LoggerManager", "getLogger", "(Ljava/lang/String;)Lzombie/core/logger/ZLogger;", "780fe09cf2b12f9c2c43e124a59dca2ff6e4e14ffffb0d7906c94ca666159d02"},
+            {"zombie/core/logger/LoggerManager", "createLogger", "(Ljava/lang/String;Z)V", "11257b9f05bc729c6d4774e537b126af59411756bc35f2489805f3d2ff76d8f0"},
+            {"zombie/network/packets/connection/ConnectCoopPacket", "parse",
+                    "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V", "5a50afe4f7c3424cb8af62497bd27f7f333803ead84ae8f5765d62f567204b40"},
+            {"zombie/debug/DebugType", "println", "(Ljava/lang/String;[Ljava/lang/Object;)V", "5a2493a08c09f565c6899a563a963edbc96993c84f836c63d4afa8e045c62242"},
+    };
+
+    /** W131 引擎紀錄檔一筆一行（docs/patches.md 2en）。 */
+    static int checkLogLineGuard(Path jar, Path distJava) throws Exception {
+        String log = "zombie/core/logger/ZLogger";
+        String manager = "zombie/core/logger/LoggerManager";
+        String helper = "zombie/mdc/LogLineGuard";
+        String pvp = "zombie/network/PVPLogTool";
+        String desc = "(Ljava/lang/String;Ljava/lang/String;Z)V";
+        int failed = shaLocks(jar, "W131", LOG_LINE_LOCKED);
+        String from = "INVOKEVIRTUAL " + log + ".writeUnsafe " + desc;
+        String to = "INVOKESTATIC " + helper + ".write (L" + log + ";Ljava/lang/String;Ljava/lang/String;Z)V";
+        failed += check("W131 手術後：write(String,String,boolean) 只把 writeUnsafe 同形改道，接住例外的範圍與 frames 不變",
+                onlyRedirected(jar, distJava, log, "write", desc, from, to, 1));
+        failed += check("W131 負對照：原版 write 裡沒有改道後的呼叫", !methodText(methodFromJar(jar, log, "write", desc)).contains(insnLine(to)));
+        failed += check("W131 vanilla 前提：writeUnsafe 是 synchronized（helper 沒有共用狀態，不必自己加鎖）",
+                (method(distJava, log, "writeUnsafe", desc).access & Opcodes.ACC_SYNCHRONIZED) != 0);
+        var classes = JarIndex.load(jar).classes();
+        failed += check("W131 vanilla 前提：ZLogger.name 是 private final String", classes.get(log).fields.stream()
+                .anyMatch(f -> f.name.equals("name") && f.desc.equals("Ljava/lang/String;") && f.access == (Opcodes.ACC_PRIVATE | Opcodes.ACC_FINAL)));
+
+        List<String> unsafe = new ArrayList<>();
+        Set<String> names = new java.util.TreeSet<>();
+        Set<String> dynamic = new java.util.TreeSet<>();
+        List<String> levels = new ArrayList<>();
+        Set<String> direct = new java.util.TreeSet<>();
+        for (ClassNode cn : classes.values()) {
+            unsafe.addAll(ClientModuleCheck.refs(cn, log, "writeUnsafe"));
+            for (MethodNode m : cn.methods) {
+                for (AbstractInsnNode in : m.instructions) {
+                    if (isCall(in, Opcodes.INVOKESTATIC, manager, "getLogger", "(Ljava/lang/String;)L" + log + ";")) {
+                        if (prevReal(in) instanceof LdcInsnNode ldc) {
+                            names.add((String) ldc.cst);
+                        } else {
+                            dynamic.add(cn.name.substring(cn.name.lastIndexOf('/') + 1) + "." + m.name);
+                        }
+                    } else if ((isCall(in, Opcodes.INVOKEVIRTUAL, log, "write", "(Ljava/lang/String;Ljava/lang/String;)V")
+                            || isCall(in, Opcodes.INVOKESTATIC, pvp, "log", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"))
+                            && !(prevReal(in) instanceof LdcInsnNode) && prevReal(in).getOpcode() != Opcodes.ACONST_NULL) {
+                        levels.add(cn.name + "." + m.name);
+                    } else if (isCall(in, Opcodes.INVOKEVIRTUAL, log, "write", desc)) {
+                        direct.add(cn.name.substring(cn.name.lastIndexOf('/') + 1) + "." + m.name);
+                    }
+                }
+            }
+        }
+        failed += check("W131 vanilla 前提：writeUnsafe 只有 write 與主紀錄（DebugLog.echoToLogFile）呼叫；實際=" + unsafe, unsafe.stream().sorted().toList().equals(List.of(
+                log + ".write" + desc + " call", "zombie/debug/DebugLog.echoToLogFile(Ljava/lang/String;)V call")));
+        failed += check("W131 vanilla 前提：引擎用固定名稱開的紀錄檔就是 helper 處理的七個，加 cmd（W128）與預設不寫的 checksum；實際=" + names,
+                names.equals(Set.of("admin", "chat", "checksum", "cmd", "connections", "item", "map", "pvp", "user")));
+        failed += check("W131 vanilla 前提：名稱不固定的紀錄檔只有已知幾處；實際=" + dynamic, dynamic.equals(Set.of("AddUserToSafehouseCommand.Command",
+                "ChatManager.init", "ChecksumPacket.parseServer", "ChecksumPacket.sendFileMismatch", "DebugLog.init", "LuaManager$GlobalObject.writeLog",
+                "KickUserFromSafehouseCommand.Command", "ReleaseSafehouseCommand.Command")));
+        failed += check("W131 vanilla 前提：write(字, 等級) 的等級全是寫死的字串或 null（所以等級不必處理），PVPLogTool.log 轉手的也是；不是的只有轉手那一處=" + levels,
+                levels.equals(List.of(pvp + ".log")));
+        failed += check("W131 vanilla 前提：直接用 write(字, 等級, 接續) 的只有 ZLogger 自己與 checksum；實際=" + direct,
+                direct.equals(Set.of("ChecksumPacket.parseServer", "ZLogger.write")));
+
+        ClassNode h = classNode(distJava, helper);
+        MethodNode write = method(h, "write");
+        failed += check("W131 helper 契約：write 恰一次原版 writeUnsafe、沒有 try；println 恰一次原版 println、沒有 try",
+                countExactCalls(write, Opcodes.INVOKEVIRTUAL, log, "writeUnsafe", desc) == 1 && write.tryCatchBlocks.isEmpty()
+                        && countExactCalls(method(h, "println"), Opcodes.INVOKEVIRTUAL, "zombie/debug/DebugType", "println", "(Ljava/lang/String;[Ljava/lang/Object;)V") == 1
+                        && method(h, "println").tryCatchBlocks.isEmpty());
+        String bad = logLineViolations(h);
+        failed += check("W131 helper 契約：DebugLog 只在 tick 呼叫、被 RuntimeException＋LinkageError 兩種 catch 涵蓋" + bad, bad.isEmpty());
+        ClassNode widened = classNode(distJava, helper), narrowed = classNode(distJava, helper), logging = classNode(distJava, helper);
+        method(widened, "tick").tryCatchBlocks.getFirst().type = "java/lang/Throwable";
+        method(narrowed, "tick").tryCatchBlocks.removeIf(t -> "java/lang/LinkageError".equals(t.type));
+        method(logging, "write").instructions.insert(new MethodInsnNode(Opcodes.INVOKESTATIC, "zombie/debug/DebugLog", "log", "(Ljava/lang/String;)V", false));
+        failed += check("W131 helper 契約負對照：tick 的 catch 放寬成 Throwable、拿掉 LinkageError，或在 write 裡寫 log 都會紅",
+                !logLineViolations(widened).isEmpty() && !logLineViolations(narrowed).isEmpty() && !logLineViolations(logging).isEmpty());
+        return failed;
+    }
+
+    private static String logLineViolations(ClassNode h) {
+        StringBuilder out = new StringBuilder();
+        for (MethodNode m : h.methods) {
+            if (m.name.equals("<clinit>")) {
+                continue;
+            }
+            Set<String> got = new HashSet<>();
+            m.tryCatchBlocks.forEach(t -> got.add(String.valueOf(t.type)));
+            Set<String> both = Set.of("java/lang/RuntimeException", "java/lang/LinkageError");
+            if (!got.equals(m.name.equals("tick") ? both : Set.of())) {
+                out.append(' ').append(m.name).append(" catch=").append(got);
+            }
+            for (AbstractInsnNode in : m.instructions) {
+                if (in instanceof MethodInsnNode c && c.owner.equals("zombie/debug/DebugLog") && !(m.name.equals("tick") && handlersAt(m, in).equals(both))) {
+                    out.append(' ').append(m.name).append("→DebugLog handlers=").append(handlersAt(m, in));
+                }
+            }
+        }
+        return out.toString();
+    }
+
+    /** W132：LoginPacket.processServer、GoogleAuthKeyPacket.processServer 與 authClient 由 W97 鎖，ConnectCoopPacket.parse 由 W131 鎖。 */
+    static final String[][] NAME_LOCKED = {
+            {"zombie/network/ServerWorldDatabase", "isValidUserName", "(Ljava/lang/String;)Z",
+                    "8ec9497724e1046a15e5e411820084f0c642d50394aa31ca7fb49dcf4148fefb"},
+            {"zombie/network/ServerWorldDatabase", "googleAuthClient", "(Ljava/lang/String;Ljava/lang/String;)Lzombie/network/ServerWorldDatabase$LogonResult;",
+                    "ad1415d64cdbc1d230cb52d3237f64bb254953fdb1c74593d48c871c05732325"},
+            {"zombie/network/packets/connection/GoogleAuthPacket", "processServer",
+                    "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V",
+                    "2c94af37d60c6351be0959f699ff808f366baba210023d77540920727fe735a2"},
+            {"zombie/network/packets/connection/LoginPacket", "parse",
+                    "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                    "5993775fb8272568455080d16d42f1cc009cbd12cfff30beb06d3d5fd9dda805"},
+            {"zombie/network/ServerWorldDatabase$LogonResult", "<init>", "(Lzombie/network/ServerWorldDatabase;)V",
+                    "990bb3f7b850521558937437f478fe231ab5172cfa9b69ff116dd8ce45a3b847"},
+    };
+
+    /** W132 強化伺服器端驗證（docs/patches.md 2eo）。 */
+    static int checkNameGuard(Path jar, Path distJava) throws Exception {
+        String db = "zombie/network/ServerWorldDatabase";
+        String result = "Lzombie/network/ServerWorldDatabase$LogonResult;";
+        String gate = "zombie/network/MdcAccountGate";
+        String coop = "zombie/network/packets/connection/MdcCoopNameGuard";
+        String helper = "zombie/mdc/NameGuard";
+        String connection = "zombie/network/packets/connection/";
+        String process = "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V";
+        String auth = "(Ljava/lang/String;Ljava/lang/String;)" + result;
+        String login = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JI)" + result;
+        String refuse = "(Ljava/lang/String;Ljava/lang/String;)Z";
+        int failed = shaLocks(jar, "W132", NAME_LOCKED);
+        String from = "INVOKEVIRTUAL " + db + ".googleAuthClient " + auth;
+        String to = "INVOKESTATIC " + gate + ".googleAuthClient (L" + db + ";" + auth.substring(1);
+        failed += check("W132 手術後：GoogleAuthPacket.processServer 只把 googleAuthClient 同形改道，frames 不變",
+                onlyRedirected(jar, distJava, connection + "GoogleAuthPacket", "processServer", process, from, to, 1));
+        failed += check("W132 負對照：原版 GoogleAuthPacket 裡沒有改道後的呼叫",
+                !methodText(methodFromJar(jar, connection + "GoogleAuthPacket", "processServer", process)).contains(insnLine(to)));
+        String udp = "zombie/core/raknet/UdpConnection";
+        String key = methodText(methodFromJar(jar, connection + "GoogleAuthKeyPacket", "processServer", process));
+        String nameFrom = insnLine("INVOKEVIRTUAL " + udp + ".setUserName (Ljava/lang/String;)V");
+        String authFrom = insnLine("INVOKEVIRTUAL " + db + ".authClient " + login);
+        failed += check("W132 手術後：GoogleAuthKeyPacket.processServer 只把 setUserName 與 authClient 各一處同形改道，frames 與先後順序不變",
+                key.indexOf(nameFrom) > 0 && key.indexOf(nameFrom) == key.lastIndexOf(nameFrom) && key.indexOf(nameFrom) < key.indexOf(authFrom)
+                        && methodText(method(distJava, connection + "GoogleAuthKeyPacket", "processServer", process)).equals(
+                        key.replace(nameFrom, insnLine("INVOKESTATIC " + gate + ".setUserName (L" + udp + ";Ljava/lang/String;)V"))
+                                .replace(authFrom, insnLine("INVOKESTATIC " + gate + ".authClient (L" + db + ";" + login.substring(1)))));
+
+        // 名字從哪裡進來：多一處放名字或驗證帳號的參照就紅，回來看要不要一起檢查
+        List<String> names = new ArrayList<>(), slots = new ArrayList<>(), callers = new ArrayList<>();
+        for (ClassNode cn : JarIndex.load(jar).classes().values()) {
+            names.addAll(ClientModuleCheck.refs(cn, udp, "setUserName"));
+            names.addAll(ClientModuleCheck.refs(cn, "zombie/network/IConnection", "setUserName"));
+            callers.addAll(ClientModuleCheck.refs(cn, db, "authClient"));
+            callers.addAll(ClientModuleCheck.refs(cn, db, "googleAuthClient"));
+            for (String at : new java.util.TreeSet<>(ClientModuleCheck.refs(cn, udp, "usernames"))) {
+                MethodNode m = cn.methods.stream().filter(x -> at.startsWith(cn.name + "." + x.name + x.desc + " ")).findFirst().orElseThrow();
+                int stores = countOpcode(m, Opcodes.AASTORE);
+                if (stores > 0) {
+                    slots.add(at + " aastore=" + stores);
+                }
+            }
+        }
+        names.sort(null);
+        slots.sort(null);
+        callers.sort(null);
+        String coopParse = connection + "ConnectCoopPacket.parse(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V";
+        failed += check("W132 vanilla 前提：把名字放上連線的參照逐筆相同；實際=" + names, names.equals(List.of(
+                "zombie/GameWindow.exit()V call", "zombie/network/GameClient.sendPlayerConnect(Lzombie/characters/IsoPlayer;)V call",
+                "zombie/network/GameServer.disconnectPlayer(Lzombie/characters/IsoPlayer;Lzombie/network/IConnection;)V call",
+                "zombie/network/packets/KickedPacket.processClient(L" + udp + ";)V call", coopParse + " call", coopParse + " call",
+                connection + "GoogleAuthKeyPacket.processServer" + process + " call", connection + "GoogleAuthPacket.processServer" + process + " call",
+                connection + "LoginPacket.processServer" + process + " call", connection + "LoginPacket.processServer" + process + " call",
+                "zombie/util/AddCoopPlayer.update()V call")));
+        failed += check("W132 vanilla 前提：碰 usernames 又寫陣列的方法與寫入次數相同；實際=" + slots, slots.equals(List.of(
+                udp + ".<init>(Lzombie/core/raknet/UdpEngine;JI)V field aastore=1", udp + ".setUserName(ILjava/lang/String;)V field aastore=1",
+                "zombie/network/GameServer.disconnect(L" + udp + ";Ljava/lang/String;)V field aastore=5", coopParse + " field aastore=9",
+                connection + "GoogleAuthPacket.processServer" + process + " field aastore=2",
+                connection + "LoginPacket.processServer" + process + " field aastore=17")));
+        failed += check("W132 vanilla 前提：驗證帳號的參照逐筆相同（任何多載；1 參數的只看 Steam ID）；實際=" + callers, callers.equals(List.of(
+                "zombie/core/znet/SteamUtils.clientInitiateConnectionCallback(J)I call", connection + "GoogleAuthKeyPacket.processServer" + process + " call",
+                connection + "GoogleAuthPacket.processServer" + process + " call", connection + "LoginPacket.processServer" + process + " call"))
+                && countExactCalls(methodFromJar(jar, "zombie/core/znet/SteamUtils", "clientInitiateConnectionCallback", "(J)I"),
+                        Opcodes.INVOKEVIRTUAL, db, "authClient", "(J)" + result) == 1);
+
+        MethodNode first = method(distJava, gate, "authClient", "(L" + db + ";" + login.substring(1));
+        MethodNode second = method(distJava, gate, "googleAuthClient", "(L" + db + ";" + auth.substring(1));
+        MethodNode name = method(distJava, coop, "readName", "(Lzombie/core/network/ByteBufferReader;)Ljava/lang/String;");
+        failed += check("W132 helper 契約：authClient 第一個呼叫就是 NameGuard.refuse（在 W97、W23 與原版之前），googleAuthClient 先問再委派原版、各恰一次",
+                firstCall(first).equals(helper + ".refuse")
+                        && countExactCalls(first, Opcodes.INVOKESTATIC, helper, "refuse", refuse) == 1
+                        && firstCall(second).equals(helper + ".refuse")
+                        && countExactCalls(second, Opcodes.INVOKESTATIC, helper, "refuse", refuse) == 1
+                        && countExactCalls(second, Opcodes.INVOKEVIRTUAL, db, "googleAuthClient", auth) == 1);
+        List<String> order = callOrder(name);
+        failed += check("W132 helper 契約：readName 讀完名稱→W52（adoptedName）→NameGuard.refuse→提示，前三個各恰一次；提示只送那一條連線、包在 RuntimeException＋LinkageError 裡",
+                order.indexOf(coop + ".adoptedName") > 0 && order.indexOf(helper + ".refuse") > order.indexOf(coop + ".adoptedName")
+                        && order.indexOf("zombie/network/chat/ChatServer.sendMessageToServerChat") > order.indexOf(helper + ".refuse")
+                        && java.util.Collections.frequency(order, coop + ".adoptedName") == 1 && java.util.Collections.frequency(order, helper + ".refuse") == 1
+                        && countExactCalls(name, Opcodes.INVOKEVIRTUAL, "zombie/network/chat/ChatServer", "sendMessageToServerChat",
+                                "(L" + udp + ";Ljava/lang/String;)V") == 1
+                        && java.util.Arrays.stream(name.instructions.toArray())
+                                .filter(in -> in instanceof MethodInsnNode c && c.owner.equals("zombie/network/chat/ChatServer"))
+                                .allMatch(in -> handlersAt(name, in).equals(Set.of("java/lang/RuntimeException", "java/lang/LinkageError"))));
+        MethodNode put = method(distJava, gate, "setUserName", "(L" + udp + ";Ljava/lang/String;)V");
+        failed += check("W132 helper 契約：setUserName 先問 NameGuard.blocks，再照原版放一次",
+                callOrder(put).equals(List.of(helper + ".blocks", udp + ".setUserName")));
+        ClassNode h = classNode(distJava, helper);
+        String bad = nameGuardViolations(h);
+        failed += check("W132 helper 契約：看名字與寫 log 各自被 RuntimeException＋LinkageError 兩種 catch 涵蓋，沒有更寬的" + bad, bad.isEmpty());
+        ClassNode widened = classNode(distJava, helper), narrowed = classNode(distJava, helper), logging = classNode(distJava, helper);
+        method(widened, "flagged").tryCatchBlocks.getFirst().type = "java/lang/Throwable";
+        method(narrowed, "say").tryCatchBlocks.removeIf(t -> "java/lang/LinkageError".equals(t.type));
+        method(logging, "refuse").instructions.insert(new MethodInsnNode(Opcodes.INVOKESTATIC, "zombie/debug/DebugLog", "log", "(Ljava/lang/String;)V", false));
+        failed += check("W132 helper 契約負對照：catch 放寬成 Throwable、拿掉 LinkageError，或在 refuse 裡直接寫 log 都會紅",
+                !nameGuardViolations(widened).isEmpty() && !nameGuardViolations(narrowed).isEmpty() && !nameGuardViolations(logging).isEmpty());
+        return failed;
+    }
+
+    private static String nameGuardViolations(ClassNode h) {
+        Set<String> both = Set.of("java/lang/RuntimeException", "java/lang/LinkageError");
+        StringBuilder out = new StringBuilder();
+        for (MethodNode m : h.methods) {
+            Set<String> got = new HashSet<>();
+            m.tryCatchBlocks.forEach(t -> got.add(String.valueOf(t.type)));
+            if (!got.equals(m.name.equals("flagged") || m.name.equals("say") ? both : Set.of())) {
+                out.append(' ').append(m.name).append(" catch=").append(got);
+            }
+            for (AbstractInsnNode in : m.instructions) {
+                boolean guarded = in instanceof MethodInsnNode c && (c.owner.equals("zombie/debug/DebugLog") || c.name.equals("field") || c.name.equals("charAt") || c.name.equals("length"));
+                if (guarded && !handlersAt(m, in).equals(both)) {
+                    out.append(' ').append(m.name).append("→").append(((MethodInsnNode) in).name).append(" handlers=").append(handlersAt(m, in));
+                }
+            }
+        }
+        return out.toString();
     }
 
     private SmokeCheck() {}

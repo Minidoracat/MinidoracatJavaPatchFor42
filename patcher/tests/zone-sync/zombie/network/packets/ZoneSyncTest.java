@@ -202,10 +202,10 @@ public final class ZoneSyncTest {
         connections.add(alice);
         connections.add(bob);
         int mark = rows().size();
-        serverReceive(alice, add(900001, "pen", 3000, 3000, 5, 5));
-        serverReceive(alice, add(900001, "Alice pen", 3000, 3000, 6, 5));
+        serverReceive(alice, add(900001, "p\nen", 3000, 3000, 5, 5));   // 名稱帶換行：紀錄仍是一筆一行（W131 的換字程式）
+        serverReceive(alice, add(900001, "Alice\npen", 3000, 3000, 6, 5));
         serverReceive(alice, add(900002, "R1", 3020, 3000, 5, 5));
-        serverReceive(alice, add(900003, "R2", 3025, 3000, 5, 5));
+        serverReceive(alice, add(900003, "R\u20282", 3025, 3000, 5, 5));
         serverReceive(alice, add(900004, "R3", 3040, 3000, 5, 5));
         Set<Double> before = ids();
         serverReceive(bob, remove(900002));
@@ -229,9 +229,9 @@ public final class ZoneSyncTest {
             rows.forEach(r -> System.out.println("     " + r));
             return;
         }
-        expect("新增：zone 900001、名稱、送出者與位置", rows.get(0).contains("新增 zone=900001 \"pen\"")
+        expect("新增：zone 900001、名稱、送出者與位置", rows.get(0).contains("新增 zone=900001 \"p\u240Aen\"")
                 && rows.get(0).contains("by=Player-A@3000,3000,0"));
-        expect("改名：舊名→新名與寬度變化", rows.get(1).contains("改名 zone=900001 \"pen\"→\"Alice pen\"")
+        expect("改名：舊名→新名與寬度變化", rows.get(1).contains("改名 zone=900001 \"p\u240Aen\"→\"Alice\u240Apen\"")
                 && rows.get(1).contains("5x5→6x5"));
         String removal = rows.get(5);
         Set<Double> logged = new HashSet<>();
@@ -240,7 +240,7 @@ public final class ZoneSyncTest {
             logged.add(Double.parseDouble(m.group(1)));
         }
         expect("刪除：記錄的整組＝實際刪掉的整組，記下刪除者", removal.contains("移除 zone=900002")
-                && removal.contains("連帶 1 塊") && logged.equals(removed) && removal.contains("by=Player-B@3100,3100,0"));
+                && removal.contains("連帶 1 塊") && removal.contains("\"R\uFFFD2\"") && logged.equals(removed) && removal.contains("by=Player-B@3100,3100,0"));
         for (String row : rows) {
             System.out.println("log  " + row.substring(row.indexOf(TAG)));
         }
