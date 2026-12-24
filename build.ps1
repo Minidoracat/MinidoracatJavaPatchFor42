@@ -1127,7 +1127,7 @@ Assert-Ok "MdcFluidDrySkipTest（off，kill switch）"
 java -Xverify:all "-Dmdc.fluidDrySkip=on" -cp $dsCp zombie.entity.MdcFluidDrySkipTest logthrow
 Assert-Ok "MdcFluidDrySkipTest（logthrow，日誌拋例外不外拋、Error 外拋）"
 
-Write-Host "[9zzs/10] 物品數值同步驗證（W112）：真 processServer／parse 改道；自己身上的物品耐久、電量、液體只收變差（電池回寫的 usedDelta 經原版換算恰好是要留的值、液體變少只調量不換成分）、修理次數一律留伺服器的，別的容器一律留伺服器的值，食物欄位、溫度、潮濕留伺服器的、轉發不帶食物段，食物名稱只收帶自訂旗標的，伺服器送出的不開心、無聊、壓力、口渴是底值，SyncItemFields 轉發的 uses 是伺服器的，EditItem 除了食物名稱照原版；差 1 只計數；W102 同包照擋；observe 只記、off 與 jar 原版照收（負對照）、W102 關掉時這刀照擋；logthrow：日誌拋例外時保護照做、Error 照常外拋..."
+Write-Host "[9zzs/10] 物品數值同步驗證（W112）：真 processServer／parse 改道；自己身上的物品耐久、電量、液體只收變差（電池回寫的 usedDelta 經原版換算恰好是要留的值、液體變少只調量不換成分）、修理次數一律留伺服器的，別的容器一律留伺服器的值，食物欄位、溫度、潮濕留伺服器的、轉發不帶食物段，食物名稱只收帶自訂旗標的，伺服器送出的不開心、無聊、壓力、口渴是底值，SyncItemFields 轉發的 uses 是伺服器的，EditItem 除了食物欄位與名稱照原版；差 1 只計數；W102 同包照擋；observe 只記、off 與 jar 原版照收（負對照）、W102 關掉時這刀照擋；logthrow：日誌拋例外時保護照做、Error 照常外拋..."
 $isgCp = "$R\work\out;$R\dist\java;$TJ"
 java -Xverify:all -cp $isgCp zombie.network.packets.ItemStatsGuardTest on
 Assert-Ok "ItemStatsGuardTest（on，出貨組態）"
@@ -1159,7 +1159,7 @@ Assert-Ok "ObjectModDataGuardTest（extra，追加保留鍵與寫錯的條目）
 java -Xverify:all "-Dmdc.objectModDataGuard=enforce" -cp $omCp zombie.network.packets.ObjectModDataGuardTest logthrow
 Assert-Ok "ObjectModDataGuardTest（logthrow enforce，日誌拋例外時保護照做）"
 
-Write-Host "[9zzu/10] 書本已讀頁數同步驗證（W114）：真 processServer 與 setAlreadyReadPagesForCharacter 改道；送出者身上的書物品頁數只收不高於伺服器的值、別的容器一律留伺服器的；角色紀錄只收送出者自己的玩家且不高於伺服器紀錄的值（封包原值判）、別的角色不寫、沒有紀錄的不新增高值；負數留伺服器的；差 1 與只有角色被拒只計數；EditItem 照原版、被拒一包後不殘留；W102、W112 同包照生效；helper 例外時角色不寫、物品留伺服器的；observe 只記、off 與 jar 原版照收（負對照）、W112 或 W102 關掉時這刀照擋；logthrow：日誌拋例外時保護照做、Error 照常外拋..."
+Write-Host "[9zzu/10] 書本已讀頁數同步驗證（W114）：真 processServer 與 setAlreadyReadPagesForCharacter 改道；送出者身上的書物品頁數只收不高於伺服器的值、別的容器一律留伺服器的；角色紀錄只收送出者自己的玩家且不高於伺服器紀錄的值（封包原值判）、別的角色不寫、沒有紀錄的不新增高值；負數留伺服器的；差 1 與只有角色被拒只計數；EditItem 的書本頁數照原版、角色紀錄同樣不收，被拒一包後不殘留；W102、W112 同包照生效；helper 例外時角色不寫、物品留伺服器的；observe 只記、off 與 jar 原版照收（負對照）、W112 或 W102 關掉時這刀照擋；logthrow：日誌拋例外時保護照做、Error 照常外拋..."
 $rpCp = "$R\work\out;$R\dist\java;$TJ"
 java -Xverify:all -cp $rpCp zombie.network.packets.ReadPagesGuardTest on
 Assert-Ok "ReadPagesGuardTest（on，出貨組態）"

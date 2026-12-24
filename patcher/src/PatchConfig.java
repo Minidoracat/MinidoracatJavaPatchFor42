@@ -1248,7 +1248,7 @@ public final class PatchConfig {
 
         // W112：ItemStatsPacket.processServer 頭部 statsBegin(packet, connection)（slots 0、2）：applyItemStats 之前改寫封包欄位——
         // 耐久與電量（自己身上只收較低的）、液體（容量與成分留伺服器的，自己身上量只收較少的）、食物欄位（isFood=false 整段不套用、
-        // 轉發也不帶；名稱只收帶自訂旗標的，EditItem 連線也是）、溫度與潮濕（伺服器值）；轉發用同一份封包。W127 的距離檢查在 statsBegin 第一行。
+        // 轉發也不帶；名稱只收帶自訂旗標的）、溫度與潮濕（伺服器值）；EditItem 連線只套食物這一段。轉發用同一份封包。W127 的距離檢查在 statsBegin 第一行。
         Patcher.ClassPatch itemStats = new Patcher.ClassPatch("zombie/network/packets/ItemStatsPacket");
         Patcher.MethodOps itemStatsServer = itemStats.method("processServer",
                 "(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V");

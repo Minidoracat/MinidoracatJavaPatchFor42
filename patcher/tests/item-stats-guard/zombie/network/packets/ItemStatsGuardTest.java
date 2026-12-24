@@ -220,26 +220,36 @@ public final class ItemStatsGuardTest {
             foodName(x, "Pomme", false);
             x.calories = 3000.0F;
         });
-        expect("EditItem 連線送外語名稱與熱量 3000：伺服器 " + a.getDisplayName() + "/" + a.getCalories() + "、轉發 " + p.name + "（熱量各模式照收）",
-                (on ? "Apple" : "Pomme").equals(a.getDisplayName()) && a.getDisplayName().equals(p.name) && p.isFood && a.getCalories() == 3000.0F);
+        expect("EditItem 連線送外語名稱與熱量 3000：伺服器 " + a.getDisplayName() + "/" + a.getCalories() + "、轉發 isFood=" + p.isFood,
+                on ? "Apple".equals(a.getDisplayName()) && a.getCalories() == 95.0F && !p.isFood
+                        : "Pomme".equals(a.getDisplayName()) && a.getCalories() == 3000.0F && p.isFood);
+        refused++;
         a = apple(95.0F);
-        stats(a, own, admin, x -> foodName(x, "Admin Apple", true));
-        expect("EditItem 連線改名（帶旗標）：各模式照收 " + a.getDisplayName(), "Admin Apple".equals(a.getDisplayName()) && a.isCustomName());
+        p = stats(a, own, admin, x -> {
+            foodName(x, "Admin Apple", true);
+            x.calories = 3000.0F;
+        });
+        expect("EditItem 連線改名（帶旗標）、同包熱量 3000：各模式名稱照收 " + a.getDisplayName() + "、熱量 " + a.getCalories() + "、轉發 isFood=" + p.isFood,
+                "Admin Apple".equals(a.getDisplayName()) && a.isCustomName()
+                        && (on ? a.getCalories() == 95.0F && !p.isFood : a.getCalories() == 3000.0F && p.isFood));
+        refused++;
 
         // 不新鮮的食物：客戶端送的無聊、不開心已加過懲罰（+10），標最愛、取消各送一次
-        a = apple(95.0F);
-        for (int i = 0; i < 2; i++) {
-            Food stale = a;
-            stats(a, own, conn, x -> {
-                foodName(x, "Apple", false);
-                x.unhappyChange = stale.getUnhappyChangeUnmodified() + 10.0F;
-                x.boredomChange = stale.getBoredomChangeUnmodified() + 10.0F;
-            });
-            refused++;
-            quiet++;
+        for (UdpConnection who : new UdpConnection[]{conn, admin}) {
+            Food stale = apple(95.0F);
+            for (int i = 0; i < 2; i++) {
+                stats(stale, own, who, x -> {
+                    foodName(x, "Apple", false);
+                    x.unhappyChange = stale.getUnhappyChangeUnmodified() + 10.0F;
+                    x.boredomChange = stale.getBoredomChangeUnmodified() + 10.0F;
+                });
+                refused++;
+                quiet++;
+            }
+            expect((who == admin ? "EditItem 連線：" : "") + "不新鮮的食物同步兩次：不開心 " + stale.getUnhappyChangeUnmodified() + "、無聊 "
+                    + stale.getBoredomChangeUnmodified(), stale.getUnhappyChangeUnmodified() == (on ? 0.0F : 20.0F)
+                    && stale.getBoredomChangeUnmodified() == (on ? 0.0F : 20.0F));
         }
-        expect("不新鮮的食物同步兩次：不開心 " + a.getUnhappyChangeUnmodified() + "、無聊 " + a.getBoredomChangeUnmodified(),
-                a.getUnhappyChangeUnmodified() == (on ? 0.0F : 20.0F) && a.getBoredomChangeUnmodified() == (on ? 0.0F : 20.0F));
 
         // 伺服器送出（真 setData）：不新鮮、煮過的食物，底值不開心 5、無聊 8、壓力 13、口渴 -0.4；原版送的是算過的 15、18、10、-0.2
         a = apple(95.0F);
@@ -272,7 +282,7 @@ public final class ItemStatsGuardTest {
 
         h = stub(1, 10, 0);
         stats(h, own, admin, x -> x.condition = 10);
-        expect("EditItem 連線：各模式都採用", h.cond == 10);
+        expect("EditItem 連線：耐久各模式都採用", h.cond == 10);
 
         h = stub(5, 10, 0);
         stats(h, ContainerID.ContainerType.InventoryContainer, conn, x -> x.condition = 0);

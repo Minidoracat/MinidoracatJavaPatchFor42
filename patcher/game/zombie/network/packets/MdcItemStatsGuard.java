@@ -26,7 +26,7 @@ import zombie.network.fields.character.ConnectionPlayer;
  * 其他容器（世界物件、車、地上、屍體）的這些數值一律留伺服器的；修理次數只有伺服器修理會改，一律留伺服器的；ItemStats 的食物欄位、
  * 溫度、潮濕一律留伺服器的，食物名稱只收帶自訂名稱旗標的（原版改名選單一定帶）。掛點都在封包套用之前改寫封包欄位，原版的套用與轉發照跑，
  * 轉發出去的就是伺服器保留的值。ItemStats 的電量照送出端的編碼（{@code uses×useDelta}）還原格數，液體段不套用也不轉發。有
- * {@code EditItem} 權限的連線照原版，只有食物名稱這條一樣適用。
+ * {@code EditItem} 權限的連線照原版，只有 ItemStats 的食物欄位與名稱一樣適用：管理員的物品編輯走 {@code InventoryUpdateItem}，不經過這裡。
  *
  * <p>反方向：伺服器自己送 ItemStats 時，口渴、壓力、不開心、無聊送底值。原版送的是算過新鮮度、烹煮的值，客戶端存成底值又算一次。
  *
@@ -81,18 +81,47 @@ public final class MdcItemStatsGuard {
             if (item == null) {
                 return;   // 找不到物品時原版也不套用
             }
-            if (MODE == ON && p.isFood && !p.isCustomName && item instanceof Food food) {
-                // 原版的改名選單一定帶旗標；沒帶的多半是送出者語言的翻譯，存下來別人看到的就是外語。和權限無關，EditItem 連線也一樣
-                p.isCustomName = food.isCustomName();
-                p.name = food.getDisplayName();
-            }
-            if (exempt(c)) {
-                return;
-            }
             boolean own = own(p.containerId);
             boolean apply = MODE == ON;
             NOTE.setLength(0);
             loud = false;
+            if (p.isFood) {   // 在權限判斷之前：客戶端多半只是送回自己的舊值（標最愛就會送），EditItem 連線也一樣不採用
+                if (!(item instanceof Food food)) {
+                    NOTE.append(" food=notFood");
+                    loud = true;
+                } else {
+                    NOTE.append(" food");   // on 一律不套用食物段：每一包都計數；下面只列實際不同的欄位
+                    if (!(Math.abs(p.calories - food.getCalories()) <= 0.5F)) {
+                        NOTE.append(" cal=").append(p.calories).append('>').append(food.getCalories());
+                        loud = true;
+                    }
+                    if (!(Math.abs(p.hungChange - food.getHungChange()) <= EPS)) {
+                        NOTE.append(" hung=").append(p.hungChange).append('>').append(food.getHungChange());
+                        loud = true;
+                    }
+                    if (p.poisonPower != food.getPoisonPower()) {
+                        NOTE.append(" poison=").append(p.poisonPower).append('>').append(food.getPoisonPower());
+                        loud = true;
+                    }
+                    if (p.isTainted != food.isTainted()) {
+                        NOTE.append(" tainted=").append(p.isTainted).append('>').append(food.isTainted());
+                        loud = true;
+                    }
+                    if (apply && p.isCustomName) {
+                        // 原版的改名選單一定帶旗標；沒帶的多半是送出者語言的翻譯，存下來別人看到的就是外語。
+                        // 改名時 SyncItemFields 帶的是 getName()（含新鮮度字樣），靠這一包寫回乾淨的名稱
+                        food.setCustomName(true);
+                        food.setName(p.name);
+                    }
+                }
+                if (apply) {
+                    p.isFood = false;   // write 與 parse 都看這個旗標：伺服器與收到轉發的客戶端都跳過食物區塊
+                }
+            }
+            if (exempt(c)) {
+                finish(c, "stats", item, own);
+                return;
+            }
             int cond = item.getCondition();
             if (own ? p.condition > cond : p.condition != cond) {
                 note("condition", p.condition, cond);
@@ -132,38 +161,6 @@ public final class MdcItemStatsGuard {
                     if (server != null && own && sent >= 0.0F && sent < server.getAmount()) {
                         server.adjustAmount(sent);
                     }
-                }
-            }
-            if (p.isFood) {
-                if (!(item instanceof Food food)) {
-                    NOTE.append(" food=notFood");
-                    loud = true;
-                } else {
-                    NOTE.append(" food");   // on 一律不套用食物段：每一包都計數；下面只列實際不同的欄位
-                    if (!(Math.abs(p.calories - food.getCalories()) <= 0.5F)) {
-                        NOTE.append(" cal=").append(p.calories).append('>').append(food.getCalories());
-                        loud = true;
-                    }
-                    if (!(Math.abs(p.hungChange - food.getHungChange()) <= EPS)) {
-                        NOTE.append(" hung=").append(p.hungChange).append('>').append(food.getHungChange());
-                        loud = true;
-                    }
-                    if (p.poisonPower != food.getPoisonPower()) {
-                        NOTE.append(" poison=").append(p.poisonPower).append('>').append(food.getPoisonPower());
-                        loud = true;
-                    }
-                    if (p.isTainted != food.isTainted()) {
-                        NOTE.append(" tainted=").append(p.isTainted).append('>').append(food.isTainted());
-                        loud = true;
-                    }
-                    if (apply) {
-                        // 食物改名時 SyncItemFields 帶的是 getName()（含新鮮度字樣），靠這一包寫回乾淨的名稱；沒帶旗標的上面已換成伺服器的
-                        food.setCustomName(p.isCustomName);
-                        food.setName(p.name);
-                    }
-                }
-                if (apply) {
-                    p.isFood = false;   // write 與 parse 都看這個旗標：伺服器與收到轉發的客戶端都跳過食物區塊
                 }
             }
             if (p.heat != item.getItemHeat() || p.isWet != item.isWet() || p.isWet && p.wetCooldown != item.getWetCooldown()) {
