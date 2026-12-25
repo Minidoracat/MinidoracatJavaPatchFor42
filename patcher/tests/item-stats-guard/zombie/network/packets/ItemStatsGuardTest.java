@@ -198,6 +198,79 @@ public final class ItemStatsGuardTest {
         refused++;
         quiet++;
 
+        // 外語客戶端標最愛、標「不可用於配方」：封包帶它那個語言的名稱、沒有自訂旗標
+        for (ContainerID.ContainerType where : new ContainerID.ContainerType[]{own, ContainerID.ContainerType.InventoryContainer, world}) {
+            a = apple(95.0F);
+            stats(a, where, conn, x -> foodName(x, "Pomme", false));
+            expect("外語名稱、沒有自訂旗標（" + where + "）：伺服器 " + a.getDisplayName() + "、旗標 " + a.isCustomName(),
+                    (on ? "Apple" : "Pomme").equals(a.getDisplayName()) && !a.isCustomName());
+            refused++;
+            quiet++;
+        }
+        a = apple(95.0F);
+        a.setName("Mom's Pie");
+        a.setCustomName(true);
+        stats(a, own, conn, x -> foodName(x, "Tarte", false));
+        expect("伺服器那份有自訂名稱、封包沒帶旗標：伺服器 " + a.getDisplayName() + "、旗標 " + a.isCustomName(),
+                on ? "Mom's Pie".equals(a.getDisplayName()) && a.isCustomName() : "Tarte".equals(a.getDisplayName()) && !a.isCustomName());
+        refused++;
+        quiet++;
+        a = apple(95.0F);
+        p = stats(a, own, admin, x -> {
+            foodName(x, "Pomme", false);
+            x.calories = 3000.0F;
+        });
+        expect("EditItem 連線送外語名稱與熱量 3000：伺服器 " + a.getDisplayName() + "/" + a.getCalories() + "、轉發 isFood=" + p.isFood,
+                on ? "Apple".equals(a.getDisplayName()) && a.getCalories() == 95.0F && !p.isFood
+                        : "Pomme".equals(a.getDisplayName()) && a.getCalories() == 3000.0F && p.isFood);
+        refused++;
+        a = apple(95.0F);
+        p = stats(a, own, admin, x -> {
+            foodName(x, "Admin Apple", true);
+            x.calories = 3000.0F;
+        });
+        expect("EditItem 連線改名（帶旗標）、同包熱量 3000：各模式名稱照收 " + a.getDisplayName() + "、熱量 " + a.getCalories() + "、轉發 isFood=" + p.isFood,
+                "Admin Apple".equals(a.getDisplayName()) && a.isCustomName()
+                        && (on ? a.getCalories() == 95.0F && !p.isFood : a.getCalories() == 3000.0F && p.isFood));
+        refused++;
+
+        // 不新鮮的食物：客戶端送的無聊、不開心已加過懲罰（+10），標最愛、取消各送一次
+        for (UdpConnection who : new UdpConnection[]{conn, admin}) {
+            Food stale = apple(95.0F);
+            for (int i = 0; i < 2; i++) {
+                stats(stale, own, who, x -> {
+                    foodName(x, "Apple", false);
+                    x.unhappyChange = stale.getUnhappyChangeUnmodified() + 10.0F;
+                    x.boredomChange = stale.getBoredomChangeUnmodified() + 10.0F;
+                });
+                refused++;
+                quiet++;
+            }
+            expect((who == admin ? "EditItem 連線：" : "") + "不新鮮的食物同步兩次：不開心 " + stale.getUnhappyChangeUnmodified() + "、無聊 "
+                    + stale.getBoredomChangeUnmodified(), stale.getUnhappyChangeUnmodified() == (on ? 0.0F : 20.0F)
+                    && stale.getBoredomChangeUnmodified() == (on ? 0.0F : 20.0F));
+        }
+
+        // 伺服器送出（真 setData）：不新鮮、煮過的食物，底值不開心 5、無聊 8、壓力 13、口渴 -0.4；原版送的是算過的 15、18、10、-0.2
+        a = apple(95.0F);
+        a.setUnhappyChange(5.0F);
+        a.setBoredomChange(8.0F);
+        a.setStressChange(13.0F);
+        a.setThirstChange(-0.4F);
+        setField(InventoryItem.class, a, "type", "Icecream");   // getUnhappyChange 就不查標籤（替身沒有 script）
+        setField(InventoryItem.class, a, "cooked", true);
+        a.setAge(3.0F);
+        a.setOffAge(2);
+        a.setOffAgeMax(5);
+        ItemContainer inv = container(a);
+        setField(ItemContainer.class, inv, "type", "inventorymale");
+        setField(ItemContainer.class, inv, "parent", conn.players[0]);
+        p = new ItemStatsPacket();
+        p.setData(inv, a);
+        expect("伺服器送不新鮮、煮過的食物：不開心 " + p.unhappyChange + "、無聊 " + p.boredomChange + "、壓力 " + p.stressChange + "、口渴 "
+                + p.thirstChange, p.isFood && p.unhappyChange == (on ? 5.0F : 15.0F) && p.boredomChange == (on ? 8.0F : 18.0F)
+                && near(p.stressChange, on ? 13.0F : 10.0F) && near(p.thirstChange, on ? -0.4F : -0.2F));
+
         h = stub(1, 10, 0);
         stats(h, world, conn, x -> x.condition = 10);
         expect("ItemStats 別人的容器耐久 10＞1：on 不採用", h.cond == (on ? 1 : 10));
@@ -209,7 +282,7 @@ public final class ItemStatsGuardTest {
 
         h = stub(1, 10, 0);
         stats(h, own, admin, x -> x.condition = 10);
-        expect("EditItem 連線：各模式都採用", h.cond == 10);
+        expect("EditItem 連線：耐久各模式都採用", h.cond == 10);
 
         h = stub(5, 10, 0);
         stats(h, ContainerID.ContainerType.InventoryContainer, conn, x -> x.condition = 0);
@@ -593,6 +666,13 @@ public final class ItemStatsGuardTest {
         a.setCalories(calories);
         a.setName("Apple");
         return a;
+    }
+
+    private static void foodName(ItemStatsPacket p, String name, boolean custom) {
+        p.isFood = true;
+        p.calories = 95.0F;
+        p.name = name;
+        p.isCustomName = custom;
     }
 
     private static Stub fluidStub(float cap, Fluid fluid, float amt) throws Exception {

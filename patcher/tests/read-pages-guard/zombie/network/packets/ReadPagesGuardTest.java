@@ -166,6 +166,16 @@ public final class ReadPagesGuardTest {
         refused++;
         quiet++;
 
+        b = book("BookV", 0);   // 同一本技能書的另一本、沒讀過：標最愛也會送頁數 0
+        setRec(me, b, 220);
+        SyncItemFieldsPacket fav = packet(b, INV, me, me);
+        fav.isFavorite = true;
+        fav.processServer(null, conn);
+        expect("沒讀過的第二本標最愛、紀錄 220、送 0：物品 " + b.getAlreadyReadPages() + "、紀錄 " + rec(me, b) + "（原版歸零）、最愛 " + b.isFavorite(),
+                b.getAlreadyReadPages() == 0 && rec(me, b) == (guard ? 220 : 0) && b.isFavorite());
+        refused++;
+        quiet++;   // 只有角色那邊被拒：只計數
+
         // ---- 背包裡的袋子（parent 是 null：原版不寫角色紀錄）----
         b = book("BookI", 0);
         setRec(me, b, 7);
@@ -223,27 +233,46 @@ public final class ReadPagesGuardTest {
         refused++;
         quiet++;
 
-        // ---- begin 判完、原版沒走到 charPages（例如 processServer 中途出例外）：下一包的 begin 要先清掉 ----
+        // ---- begin 判完、原版沒走到 charPages（例如 processServer 中途出例外）：下一包（EditItem）要用自己的判定 ----
         if (!"vanilla".equals(mode)) {
-            SyncItemFieldsPacket rp = packet(book("BookR", 0), INV, me, me);
-            rp.alreadyReadPages = 220;
+            Literature r1 = book("BookR", 7);
+            setRec(me, r1, 7);
+            SyncItemFieldsPacket rp = packet(r1, INV, me, me);
+            rp.alreadyReadPages = 7;
             Class.forName(GUARD).getMethod("begin", SyncItemFieldsPacket.class, UdpConnection.class).invoke(null, rp, conn);
             Literature r2 = book("BookR", 0);
             send(r2, INV, adm, adm, admin, 220);
-            expect("begin 判完沒走到 charPages 後 EditItem 一包：照原版紀錄 " + rec(adm, r2), rec(adm, r2) == 220);
+            expect("begin 判完（要寫 7）沒走到 charPages 後 EditItem 一包：紀錄 " + rec(adm, r2) + "（on 不寫，也不是殘留的 7）",
+                    rec(adm, r2) == (guard ? 0 : 220));
             refused++;
-            lines++;
+            quiet++;
         }
 
-        // ---- EditItem 照原版；被拒一包後緊接 EditItem 一包不殘留 ----
+        // ---- EditItem：物品頁數照原版，角色紀錄和一般玩家一樣只由伺服器改 ----
         b = book("BookO", 0);
         send(b, INV, me, me, conn, 220);
         refused++;
         lines++;
         Literature a = book("BookO", 0);
         send(a, INV, adm, adm, admin, 220);
-        expect("被拒一包後 EditItem 一包：照原版物品 " + a.getAlreadyReadPages() + "、紀錄 " + rec(adm, a),
-                a.getAlreadyReadPages() == 220 && rec(adm, a) == 220);
+        expect("被拒一包後 EditItem 一包：物品照原版 " + a.getAlreadyReadPages() + "、紀錄 " + rec(adm, a),
+                a.getAlreadyReadPages() == 220 && rec(adm, a) == (guard ? 0 : 220));
+        refused++;
+        quiet++;   // 只有角色那邊被拒：只計數
+
+        b = book("BookW", 0);
+        setRec(adm, b, 220);
+        fav = packet(b, INV, adm, adm);
+        fav.isFavorite = true;
+        fav.processServer(null, admin);
+        expect("EditItem 把沒讀過的第二本標最愛、紀錄 220、送 0：紀錄 " + rec(adm, b) + "（原版歸零）、最愛 " + b.isFavorite(),
+                rec(adm, b) == (guard ? 220 : 0) && b.isFavorite());
+        refused++;
+        quiet++;
+
+        b = book("BookY", 0);
+        send(b, WORLD, null, null, admin, 50);
+        expect("EditItem 改世界容器裡的書 0→50：照原版 " + b.getAlreadyReadPages(), b.getAlreadyReadPages() == 50);
 
         // ---- 不是書：不碰 ----
         if (!"vanilla".equals(mode)) {

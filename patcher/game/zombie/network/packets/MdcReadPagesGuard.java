@@ -16,7 +16,7 @@ import zombie.network.fields.ContainerID;
  * 物品頁數只在送出者身上（背包、背包裡的袋子）收不高於伺服器的值，其他容器一律留伺服器的；角色紀錄只在容器屬於送出者自己的玩家時
  * 只寫和伺服器紀錄相同的值（變高、變低都不寫：紀錄只由伺服器的讀書流程改），別的角色的紀錄不寫。{@link #begin} 改寫封包欄位（物品），角色那邊由 {@link #charPages}（原版
  * {@code setAlreadyReadPagesForCharacter} 裡 {@code IsoGameCharacter.setAlreadyReadPages} 的同形改道）照 begin 判好的值寫。
- * 筆記內容（customPages）照原版。有 {@code EditItem} 權限的連線照原版。
+ * 筆記內容（customPages）照原版。有 {@code EditItem} 權限的連線，物品頁數照原版、角色紀錄一樣適用（標另一本沒讀過的最愛就會送頁數 0）。
  *
  * <p>開關：{@code -Dmdc.readPagesGuard=on|observe|off}，預設 on；observe 只記不改。要重啟。
  */
@@ -28,7 +28,7 @@ public final class MdcReadPagesGuard {
     static final int ON = 2;
     static final int MODE = mode();
 
-    /** {@link #charPages} 照原版寫（這一包沒判過：off、observe、EditItem、不是書）。 */
+    /** {@link #charPages} 照原版寫（這一包沒判過：off、observe、不是書）。 */
     private static final int UNJUDGED = Integer.MIN_VALUE;
     /** {@link #charPages} 不寫角色紀錄。 */
     private static final int SKIP = Integer.MIN_VALUE + 1;
@@ -59,14 +59,14 @@ public final class MdcReadPagesGuard {
         try {
             ContainerID cid = (ContainerID) MdcItemModDataGuard.CONTAINER_ID.get(p);
             ItemContainer container = cid.getContainer();
-            if (container == null || !(container.getItemWithID(p.itemId) instanceof Literature lit) || MdcItemStatsGuard.exempt(c)) {
+            if (container == null || !(container.getItemWithID(p.itemId) instanceof Literature lit)) {
                 return;   // 找不到物品時原版也不套用
             }
             book = lit;
             boolean own = MdcItemStatsGuard.own(cid);
             int sent = p.alreadyReadPages;
             int have = lit.getAlreadyReadPages();
-            int keep = own && sent >= 0 && sent < have ? sent : have;
+            int keep = MdcItemStatsGuard.exempt(c) || own && sent >= 0 && sent < have ? sent : have;
             int toChar = UNJUDGED;
             int rec = -1;
             if (container.parent instanceof IsoGameCharacter who) {

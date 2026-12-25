@@ -8091,7 +8091,9 @@ public final class SmokeCheck {
      * 的 parse／write 由同一組旗標控制（isFood、isFluidContainer=false 時轉發不帶那一段）、送出端 setData 把電量編成 uses×useDelta
      *（getCurrentUsesFloat）、SyncItemFields 的 parse（液體 load 的位置）與套用欄位、SyncItemActivated 的套用欄位、ContainerID.findObject
      * 把 PlayerInventory／InventoryContainer 解析成送出者自己的背包（「自己身上」的依據）、FluidContainer 的 load／adjustAmount／
-     * copyFluidsFrom／setCapacity、getMaxUses、getUseDelta（helper 用它反算送出端的格數）與 setCurrentUses（基底與 DrainableComboItem 的覆寫）。
+     * copyFluidsFrom／setCapacity、getMaxUses、getUseDelta（helper 用它反算送出端的格數）與 setCurrentUses（基底與 DrainableComboItem 的覆寫）、
+     * getDisplayName／isCustomName（食物名稱沒帶自訂旗標時換成伺服器這兩個值；setData 送的也是它們）、口渴／壓力／不開心／無聊的
+     * …Unmodified() 與 setter（setData 改送底值，靠收到的一方原樣存成底值）。
      */
     static final String[][] ITEM_STATS_LOCKED = {
             {"zombie/network/packets/ItemStatsPacket", "applyItemStats", "(Lzombie/inventory/InventoryItem;)V",
@@ -8133,11 +8135,31 @@ public final class SmokeCheck {
                     "d15522ac4a865cb34ef2bedd068bd0f346cad171a0ebef5c085c215687ba60b1"},
             {"zombie/network/packets/SyncItemFieldsPacket", "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
                     "14052c9065c6265a0fa6c9112fe4bd46efc54e36de39e305be7ebe00659d1ed2"},
+            {"zombie/inventory/InventoryItem", "getDisplayName", "()Ljava/lang/String;",
+                    "6c5286146feb62ca41f81db0fd7e7e048e053505e5d53e0317bd84486c1fe868"},
+            {"zombie/inventory/InventoryItem", "isCustomName", "()Z",
+                    "26657bef7fad47d50ab77e35922d2028e960c533076c9e469b433fcd9aadb00d"},
+            {"zombie/inventory/types/Food", "getThirstChangeUnmodified", "()F",
+                    "60cf48663faaff8dc6b97f26535416286ad948cc92a28e53dc6a036c0862c654"},
+            {"zombie/inventory/types/Food", "getStressChangeUnmodified", "()F",
+                    "28dd71cfb10c28212836b0729dc93572a2a33e889683708b28e0efc7ef98fb74"},
+            {"zombie/inventory/types/Food", "getUnhappyChangeUnmodified", "()F",
+                    "e19f0f2f9f01664e4362c6c047f177446dbf6b062a25889fbd5210b4c426f8ac"},
+            {"zombie/inventory/types/Food", "getBoredomChangeUnmodified", "()F",
+                    "68dc6b0e8eca8a434e8c8e6db328d0b79ac1d6ffc354a28cf51687b0a812d917"},
+            {"zombie/inventory/types/Food", "setThirstChange", "(F)V",
+                    "85b63175e8612562a35f157d8aca8d95abbd1a06ee498462d7b57291d6276410"},
+            {"zombie/inventory/InventoryItem", "setStressChange", "(F)V",
+                    "64b19980e343181d3e6e603faa0a421feabb31ed259055cfee8917b875366ee1"},
+            {"zombie/inventory/InventoryItem", "setUnhappyChange", "(F)V",
+                    "a1d2d183ed09a1e41ac5c55f85c81f0647e9e4b6272fdf41a191b933d73e1cff"},
+            {"zombie/inventory/InventoryItem", "setBoredomChange", "(F)V",
+                    "374dbdf1736bd200292d57b5db533e2681b042b529472520f113a9e91851961d"},
     };
 
     /**
      * W112 物品數值同步驗證：存在理由（三個封包的套用語意與鎖定的原版本體相同；變紅＝官方行為變了，先重估撤刀，不改斷言）、
-     * 四個掛點的形狀、helper 契約（fieldsBegin 第一行呼叫 W102 的 begin、不在 try 內）、例外型別鎖的負對照。
+     * 四個掛點與 setData 四處改道的形狀、helper 契約（fieldsBegin 第一行呼叫 W102 的 begin、不在 try 內）、例外型別鎖的負對照。
      */
     static int checkItemStatsGuard(Path jar, Path distJava) throws Exception {
         int failed = 0;
@@ -8165,6 +8187,17 @@ public final class SmokeCheck {
         String statsBegin = "(L" + stats + ";Lzombie/core/raknet/UdpConnection;)V";
         String actBegin = "(L" + act + ";Lzombie/core/raknet/UdpConnection;)V";
         String parseBegin = "(L" + fields + ";Lzombie/network/IConnection;)V";
+        String setDataDesc = "([Ljava/lang/Object;)V";
+        String vSetData = methodText(methodFromJar(jar, stats, "setData", setDataDesc));
+        String wantSetData = vSetData;
+        boolean onceEach = true;
+        for (String getter : new String[]{"getThirstChange", "getStressChange", "getUnhappyChange", "getBoredomChange"}) {
+            String line = insnLine("INVOKEVIRTUAL zombie/inventory/types/Food." + getter + " ()F");
+            onceEach &= hasOnce(vSetData, line);
+            wantSetData = wantSetData.replace(line, insnLine("INVOKESTATIC " + guard + "." + getter + " (Lzombie/inventory/types/Food;)F"));
+        }
+        failed += check("W112 手術後：ItemStats.setData 的口渴、壓力、不開心、無聊四個 getter 各恰 1 處、同形改道，其餘指令與 frames 不變",
+                onceEach && methodText(method(distJava, stats, "setData", setDataDesc)).equals(wantSetData));
         MethodNode pStats = method(distJava, stats, "processServer", serverDesc);
         MethodNode pAct = method(distJava, act, "processServer", serverDesc);
         MethodNode pParse = method(distJava, fields, "parse", parseDesc);
@@ -8172,7 +8205,7 @@ public final class SmokeCheck {
                         + "其餘指令與 frames 不變；兩個 class 其餘方法不變",
                 headCallSlotsOk(pStats, guard, "statsBegin", statsBegin, 0, 2)
                 && methodText(pStats).equals("    ALOAD 0\n    ALOAD 2\n    INVOKESTATIC " + guard + ".statsBegin " + statsBegin + "\n" + vStats)
-                && otherMethodsSame(jar, distJava, stats, "processServer", serverDesc)
+                && otherMethodsSame(jar, distJava, stats, "processServer", serverDesc, "setData", setDataDesc)
                 && headCallSlotsOk(pAct, guard, "activatedBegin", actBegin, 0, 2)
                 && methodText(pAct).equals("    ALOAD 0\n    ALOAD 2\n    INVOKESTATIC " + guard + ".activatedBegin " + actBegin + "\n" + vAct)
                 && otherMethodsSame(jar, distJava, act, "processServer", serverDesc));

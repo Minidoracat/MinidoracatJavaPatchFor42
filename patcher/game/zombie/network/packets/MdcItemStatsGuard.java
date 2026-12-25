@@ -23,9 +23,12 @@ import zombie.network.fields.character.ConnectionPlayer;
  * W112 物品數值同步的伺服器端驗證（docs/patches.md 2dt）。
  *
  * <p>客戶端送來的物品數值只在「讓物品變差」時採用：送出者自己身上的物品（背包、背包裡的袋子），耐久、電量、液體量只收較低的值；
- * 其他容器（世界物件、車、地上、屍體）的這些數值一律留伺服器的；修理次數只有伺服器修理會改，一律留伺服器的；ItemStats 的食物欄位
- *（名稱除外，照原版）、溫度、潮濕一律留伺服器的。掛點都在封包套用之前改寫封包欄位，原版的套用與轉發照跑，轉發出去的就是伺服器保留的
- * 值。ItemStats 的電量照送出端的編碼（{@code uses×useDelta}）還原格數，液體段不套用也不轉發。有 {@code EditItem} 權限的連線照原版。
+ * 其他容器（世界物件、車、地上、屍體）的這些數值一律留伺服器的；修理次數只有伺服器修理會改，一律留伺服器的；ItemStats 的食物欄位、
+ * 溫度、潮濕一律留伺服器的，食物名稱只收帶自訂名稱旗標的（原版改名選單一定帶）。掛點都在封包套用之前改寫封包欄位，原版的套用與轉發照跑，
+ * 轉發出去的就是伺服器保留的值。ItemStats 的電量照送出端的編碼（{@code uses×useDelta}）還原格數，液體段不套用也不轉發。有
+ * {@code EditItem} 權限的連線照原版，只有 ItemStats 的食物欄位與名稱一樣適用：管理員的物品編輯走 {@code InventoryUpdateItem}，不經過這裡。
+ *
+ * <p>反方向：伺服器自己送 ItemStats 時，口渴、壓力、不開心、無聊送底值。原版送的是算過新鮮度、烹煮的值，客戶端存成底值又算一次。
  *
  * <p>開關：{@code -Dmdc.itemStatsGuard=on|observe|off}，預設 on；observe 只記不改。要重啟。
  */
@@ -75,13 +78,50 @@ public final class MdcItemStatsGuard {
         try {
             ItemContainer container = p.containerId.getContainer();
             item = container != null ? container.getItemWithID(p.id) : null;
-            if (item == null || exempt(c)) {
+            if (item == null) {
                 return;   // 找不到物品時原版也不套用
             }
             boolean own = own(p.containerId);
             boolean apply = MODE == ON;
             NOTE.setLength(0);
             loud = false;
+            if (p.isFood) {   // 在權限判斷之前：客戶端多半只是送回自己的舊值（標最愛就會送），EditItem 連線也一樣不採用
+                if (!(item instanceof Food food)) {
+                    NOTE.append(" food=notFood");
+                    loud = true;
+                } else {
+                    NOTE.append(" food");   // on 一律不套用食物段：每一包都計數；下面只列實際不同的欄位
+                    if (!(Math.abs(p.calories - food.getCalories()) <= 0.5F)) {
+                        NOTE.append(" cal=").append(p.calories).append('>').append(food.getCalories());
+                        loud = true;
+                    }
+                    if (!(Math.abs(p.hungChange - food.getHungChange()) <= EPS)) {
+                        NOTE.append(" hung=").append(p.hungChange).append('>').append(food.getHungChange());
+                        loud = true;
+                    }
+                    if (p.poisonPower != food.getPoisonPower()) {
+                        NOTE.append(" poison=").append(p.poisonPower).append('>').append(food.getPoisonPower());
+                        loud = true;
+                    }
+                    if (p.isTainted != food.isTainted()) {
+                        NOTE.append(" tainted=").append(p.isTainted).append('>').append(food.isTainted());
+                        loud = true;
+                    }
+                    if (apply && p.isCustomName) {
+                        // 原版的改名選單一定帶旗標；沒帶的多半是送出者語言的翻譯，存下來別人看到的就是外語。
+                        // 改名時 SyncItemFields 帶的是 getName()（含新鮮度字樣），靠這一包寫回乾淨的名稱
+                        food.setCustomName(true);
+                        food.setName(p.name);
+                    }
+                }
+                if (apply) {
+                    p.isFood = false;   // write 與 parse 都看這個旗標：伺服器與收到轉發的客戶端都跳過食物區塊
+                }
+            }
+            if (exempt(c)) {
+                finish(c, "stats", item, own);
+                return;
+            }
             int cond = item.getCondition();
             if (own ? p.condition > cond : p.condition != cond) {
                 note("condition", p.condition, cond);
@@ -123,38 +163,6 @@ public final class MdcItemStatsGuard {
                     }
                 }
             }
-            if (p.isFood) {
-                if (!(item instanceof Food food)) {
-                    NOTE.append(" food=notFood");
-                    loud = true;
-                } else {
-                    NOTE.append(" food");   // on 一律不套用食物段：每一包都計數；下面只列實際不同的欄位
-                    if (!(Math.abs(p.calories - food.getCalories()) <= 0.5F)) {
-                        NOTE.append(" cal=").append(p.calories).append('>').append(food.getCalories());
-                        loud = true;
-                    }
-                    if (!(Math.abs(p.hungChange - food.getHungChange()) <= EPS)) {
-                        NOTE.append(" hung=").append(p.hungChange).append('>').append(food.getHungChange());
-                        loud = true;
-                    }
-                    if (p.poisonPower != food.getPoisonPower()) {
-                        NOTE.append(" poison=").append(p.poisonPower).append('>').append(food.getPoisonPower());
-                        loud = true;
-                    }
-                    if (p.isTainted != food.isTainted()) {
-                        NOTE.append(" tainted=").append(p.isTainted).append('>').append(food.isTainted());
-                        loud = true;
-                    }
-                    if (apply) {
-                        // 名稱照原版：食物改名時 SyncItemFields 帶的是 getName()（含新鮮度字樣），靠這一包寫回乾淨的名稱
-                        food.setCustomName(p.isCustomName);
-                        food.setName(p.name);
-                    }
-                }
-                if (apply) {
-                    p.isFood = false;   // write 與 parse 都看這個旗標：伺服器與收到轉發的客戶端都跳過食物區塊
-                }
-            }
             if (p.heat != item.getItemHeat() || p.isWet != item.isWet() || p.isWet && p.wetCooldown != item.getWetCooldown()) {
                 NOTE.append(" heatWet");   // 兩邊各自模擬、常有小差：只計數
                 if (apply) {
@@ -183,6 +191,23 @@ public final class MdcItemStatsGuard {
             }
             reportAnomaly("stats", e);
         }
+    }
+
+    /** {@code ItemStatsPacket.setData} 裡四個 {@code Food} getter 的改道（伺服器上只有伺服器送出時會呼叫）：on 送底值。 */
+    public static float getThirstChange(Food food) {
+        return MODE == ON ? food.getThirstChangeUnmodified() : food.getThirstChange();
+    }
+
+    public static float getStressChange(Food food) {
+        return MODE == ON ? food.getStressChangeUnmodified() : food.getStressChange();
+    }
+
+    public static float getUnhappyChange(Food food) {
+        return MODE == ON ? food.getUnhappyChangeUnmodified() : food.getUnhappyChange();
+    }
+
+    public static float getBoredomChange(Food food) {
+        return MODE == ON ? food.getBoredomChangeUnmodified() : food.getBoredomChange();
     }
 
     /** {@code SyncItemFieldsPacket.processServer} 頭部：先跑 W102、W114、W115，再夾數值。不得把例外丟給原版。 */

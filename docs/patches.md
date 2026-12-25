@@ -6199,15 +6199,17 @@ BIG 行：每次啟動前 3 次過半或重找過多（`cause=half`／`reloc`）
 - 送出者身上的物品（背包與背包裡的袋子）：耐久、頭部耐久、電量、液體量只收比伺服器低的值；電量或液體量是負數或非數值時留伺服器的。液體的容量與成分留伺服器的，量變少時照客戶端的量調整。`ItemStats` 的電量照送出端的編碼還原成格數再比較，所以 on 時伺服器跟得上客戶端的電量，不會像原版那樣每次同步少一格。
 - 其他容器裡的物品（世界物件、車、地上、屍體）：上面這些數值一律留伺服器的。
 - 修理次數只有伺服器的修理會改，一律留伺服器的。
-- `ItemStats` 的食物欄位不套用、也不轉發，名稱照原版套用（食物改名靠這一包寫回不帶新鮮度字樣的名稱）；溫度、潮濕留伺服器的；液體段不套用、也不轉發（不拿封包裡的容器當套用來源），伺服器那份只照第一條調量。
+- `ItemStats` 的食物欄位不套用、也不轉發；伺服器只另外處理名稱：這一包帶自訂名稱旗標（原版改名選單一定帶）就照收（食物改名靠這一包寫回不帶新鮮度字樣的名稱），沒帶旗標就留伺服器的名稱與旗標，因為那多半只是送出者語言的翻譯，原版存下來以後，標過最愛或「不可用於配方」的食物，其他玩家看到的、重開後的名稱都是那個語言。溫度、潮濕留伺服器的；液體段不套用、也不轉發（不拿封包裡的容器當套用來源），伺服器那份只照第一條調量。
 - `SyncItemFields` 帶的電量原版不套用、只轉發；轉發的值改成伺服器的。
 - `SyncItemActivated` 帶的電量比伺服器高或小於 0 時，留伺服器的。
 - 切開關時，送出者看到的電量會被拉到伺服器的值。伺服器自己也在扣電，兩邊最多差一個扣電週期，不累積。
-- 名稱、收藏、開關狀態、掛載位置等其他欄位照原版；有 `EditItem` 權限的連線照原版。
+- 收藏、開關狀態、掛載位置、食物以外的名稱等其他欄位照原版；有 `EditItem` 權限的連線照原版，只有 `ItemStats` 的食物欄位與名稱一樣適用：標最愛之類的操作送來的只是客戶端手上的舊值與譯名，和權限無關。管理員從選單改名一樣帶旗標；物品編輯器存檔走另一個封包（`InventoryUpdateItem`，換掉伺服器那一整件），改得動；原版內建能開編輯器的兩種角色（admin、moderator）都有存檔要的 `InspectPlayerInventory` 權限。
+- 反方向：伺服器自己送 `ItemStats` 時（吃掉一部分、烹煮、料理、更新新鮮度），食物的口渴、壓力、不開心、無聊送底值。原版送的是算過新鮮度與烹煮的值，客戶端存成底值再算一次，畫面上的懲罰就多算一份；吃下去的效果由伺服器計算，不受影響。
 - 和伺服器只差 1 的值照樣不採用，只計數、不記行：多半是伺服器剛扣過、客戶端的舊值還在路上。電量差 2 以內也只計數（原版換算與伺服器自己扣電的落差）。溫度、潮濕與 `SyncItemFields` 轉發的電量不同時只計數。
 
-**手術**（4 個新命中點：3 個頭部插入，加上 `parse` 裡 1 處 `FluidContainer.load` 同形改道；其餘原版指令不改）：
+**手術**（8 個新命中點：3 個頭部插入，加上 `parse` 裡 1 處 `FluidContainer.load`、`setData` 裡 4 處 `Food` getter 的同形改道；其餘原版指令不改）：
 - `ItemStatsPacket.processServer` 頭部 `MdcItemStatsGuard.statsBegin(packet, connection)`（HeadCall slots 0、2；新 ClassPatch）。
+- `ItemStatsPacket.setData` 的 `Food.getThirstChange`、`getStressChange`、`getUnhappyChange`、`getBoredomChange` 各 1 處，同形改道到 `MdcItemStatsGuard` 的同名方法（on 回 `…Unmodified()`）。`setData` 在伺服器上只有伺服器自己要送時才呼叫，轉發客戶端的封包不經過它。
 - `SyncItemActivatedPacket.processServer` 頭部 `activatedBegin`（同上；新 ClassPatch）。
 - `SyncItemFieldsPacket.processServer` 頭部改呼叫 `fieldsBegin`（沿用 W102 的 ClassPatch 與命中點）：第一個呼叫就是 W102 的 `MdcItemModDataGuard.begin`，第二個是 W114 的 `MdcReadPagesGuard.begin`（[2dv](#2dv)），第三個是 W115 的 `MdcClothingStateGuard.fields`（[2dw](#2dw)），之後才在自己的開關之後處理數值。
 - `SyncItemFieldsPacket.parse` 頭部 `parseBegin`（記下這一包與連線；同一個方法裡的 `getItemWithID` 改道屬於 W127，[2ek](#2ek)），唯一的 `FluidContainer.load` 同形改道 `fluidLoad`：先把客戶端的液體容器讀進暫存容器（讀掉同樣的位元組，格式錯照原版外拋），on 時伺服器那份只在送出者身上、量變少時調整量。observe、off 與 `EditItem` 連線照原版整份載入；沒經過 `parseBegin` 時當成別人的容器。
@@ -6224,20 +6226,38 @@ console（`kept`／`logged`、`anomaly` 合計每 10 秒最多 20 行；observe 
 
 `kept` 行不一定是惡意：客戶端的值比伺服器舊時（伺服器剛改過、客戶端還沒收到）也會記。
 
-**kill switch**：`-Dmdc.itemStatsGuard=0|off` 照原版，`observe` 只記不改，需重啟。W102、W114 各有自己的開關（`-Dmdc.itemModDataGuard`、`-Dmdc.readPagesGuard`），三刀互不影響。
+**kill switch**：`-Dmdc.itemStatsGuard=0|off` 照原版，`observe` 只記不改，需重啟；食物名稱與送出的底值也跟這個開關，兩者在 `observe` 都照原版、不記行。W102、W114 各有自己的開關（`-Dmdc.itemModDataGuard`、`-Dmdc.readPagesGuard`），三刀互不影響。
 
 **守門與驗證**：
-- SmokeCheck：上游指紋——`ItemStats.processServer` 恰呼叫 `applyItemStats` 1 次、在轉發之前；`SyncItemFields.parse` 恰 1 處 `FluidContainer.load`；`SyncItemActivated.processServer` 恰讀 `uses` 1 次、交給 `setCurrentUses`。18 個原版方法本體 SHA 鎖：`applyItemStats`，`ItemStatsPacket` 的 `processServer`、`parse`、`write`、`setData`，`SyncItemFields` 的 `processServer`、`parse`，`SyncItemActivated.processServer`，`FluidContainer` 的 `load`、`adjustAmount`、`copyFluidsFrom`、`setCapacity`，`DrainableComboItem` 的 `getMaxUses`、`getUseDelta`、`setCurrentUses`、`getCurrentUsesFloat`，`InventoryItem.setCurrentUses`，`ContainerID.findObject`。手術後四個掛點的形狀，其餘指令、frames 與其餘方法不變。helper 的 catch 只有 `RuntimeException`／`LinkageError`／`ReflectiveOperationException`，每個 `DebugLog.log` 都在含前兩者的 try 內，`fieldsBegin` 的第一個呼叫是 W102 的 `begin`、不在 try 內（配三個負對照：catch 放寬成 `Throwable`、`announce` 的 catch 收窄成只有 `RuntimeException`、拿掉 `announce` 的 try）。
+- SmokeCheck：上游指紋——`ItemStats.processServer` 恰呼叫 `applyItemStats` 1 次、在轉發之前；`SyncItemFields.parse` 恰 1 處 `FluidContainer.load`；`SyncItemActivated.processServer` 恰讀 `uses` 1 次、交給 `setCurrentUses`。28 個原版方法本體 SHA 鎖：`applyItemStats`，`ItemStatsPacket` 的 `processServer`、`parse`、`write`、`setData`，`SyncItemFields` 的 `processServer`、`parse`，`SyncItemActivated.processServer`，`FluidContainer` 的 `load`、`adjustAmount`、`copyFluidsFrom`、`setCapacity`，`DrainableComboItem` 的 `getMaxUses`、`getUseDelta`、`setCurrentUses`、`getCurrentUsesFloat`，`InventoryItem` 的 `setCurrentUses`、`getDisplayName`、`isCustomName`，食物口渴、壓力、不開心、無聊的四個 `…Unmodified()` 與四個 setter，`ContainerID.findObject`。`setData` 手術後四個 getter 各恰 1 處、其餘逐字相同。手術後四個掛點的形狀，其餘指令、frames 與其餘方法不變。helper 的 catch 只有 `RuntimeException`／`LinkageError`／`ReflectiveOperationException`，每個 `DebugLog.log` 都在含前兩者的 try 內，`fieldsBegin` 的第一個呼叫是 W102 的 `begin`、不在 try 內（配三個負對照：catch 放寬成 `Throwable`、`announce` 的 catch 收窄成只有 `RuntimeException`、拿掉 `announce` 的 try）。
 - `ItemStatsGuardTest`（`build.ps1` [9zzs/10]，on、observe、off、W102 關掉、jar 原版、logthrow 六個 JVM，自驗 argv）：走真 `processServer` 與它呼叫的真套用程式，物品用真的 `DrainableComboItem`、`Food` 與 `FluidContainer`。
-  - on：送出者身上（含背包裡的袋子）的耐久、電量、液體量變好的不採用，變差的各模式都採用（負耐久轉發成 0）；電量照送出端的編碼還原（原版換算少一格作對照），非數值與不到半格的負數不當成用完，真的 0 照收；修理次數變高也不採用；食物改名照收、伺服器存的是乾淨名稱；差 1 照擋、只計數；別人的容器變差也不採用；`EditItem` 照原版。
+  - on：送出者身上（含背包裡的袋子）的耐久、電量、液體量變好的不採用，變差的各模式都採用（負耐久轉發成 0）；電量照送出端的編碼還原（原版換算少一格作對照），非數值與不到半格的負數不當成用完，真的 0 照收；修理次數變高也不採用；食物改名照收、伺服器存的是乾淨名稱；差 1 照擋、只計數；別人的容器變差也不採用；`EditItem` 的耐久與液體照原版。
   - 液體換成別種、封包裡的容器標成鎖定（別人的容器與自己身上各一）、伺服器容器不能加液（on 量不變）、伺服器物品沒有液體元件（on 不套用液體段、不外拋）；溫度與潮濕留伺服器的；helper 中途出例外時退回伺服器的值；同一包帶 W102 保留鍵時兩刀都生效；`SyncItemFields` 轉發的電量是伺服器的；`parse` 改道讀完的位置與原版 `load` 相同，沒經過 `parseBegin` 時當成別人的容器。
   - `ItemStats` 回寫的電量經原版換算後恰好是要留的值（maxUses 1、2、3、7、10、20、100、142、166、1000、10000、99999、100000 的每一格；2^23、2^24 以上 float 表示不了每一格，只要求不多給）；`SyncItemActivated` 的電量變高或負數 on 不採用。
+  - 食物名稱：身上、背包裡的袋子、世界物件的容器三種，送來外語名、沒帶旗標時 on 留伺服器的名稱與旗標，observe、off 與 jar 原版變成外語名；`EditItem` 連線的名稱與熱量一樣留伺服器的，帶旗標的改名照收。不新鮮食物連送兩次，on 的不開心、無聊不變，`EditItem` 連線也一樣。真的 `setData` 在 on 送底值，其他模式送算過懲罰的值。
   - observe 結果同原版、記 `logged`；off 與 jar 原版照原版（負對照）。logthrow：日誌拋例外時保護照做、原版照常跑完，`OutOfMemoryError` 照常外拋。
 - 實機 E2E（2026-12-03，9950X3D，42.22.2 專用伺服器以 agent jar `05c5daed` 開服，一般權限的客戶端；情境不公開；帶 agent 的各輪都是 `[mdc-agent] ARMED: 92 patched classes`、零連結錯誤）：on（`w112-on2-1203g`，兩個客戶端）`RESULT PASS`（17 項）——客戶端改好的物品數值伺服器都留原值，console 有首次生效行與 6 行 `kept`；正常遊玩照常：手持手電筒扣電時伺服器跟著扣、兩邊差不超過 1，切開關時送出者被拉回 1 格（原版 0 格），槍械耗損、澆水扣水、食物改名、設為最愛照常同步，伺服器存的食物名稱不帶新鮮度字樣；另一個客戶端看到的物品沒有變好。原版對照（`w112-van2-1203g`，伺服器不帶 agent）`RESULT PASS`（17 項）。observe（`w112-obs-1203f`）與有 `EditItem` 的帳號（`w112-adm-1203f`）`RESULT PASS`（16 項），結果與原版相同；observe 記 `logged` 行、零 `kept`，`EditItem` 零 `kept`。off 用前一版 jar（`w112-off-1203d`）`RESULT PASS`。
+- 食物名稱與送出的底值的實機 E2E（2026-12-24 至 25，9950X3D，42.23.0 專用伺服器，agent jar `eb4b9753`，當時 `EditItem` 只套名稱、食物數值還照原版；兩個客戶端都沒裝遊戲 MOD：A 用法文、B 用英文，伺服器是英文；四種模式各一輪，每輪兩場，中間重開伺服器）：on（`jp608-on-c`）、原版（`jp608-vanilla-c`，不帶 agent）、off（`jp608-off-c`）、A 有 `EditItem`（`jp608-admin-c`）每一場兩端都 `RESULT PASS`，各 179、177、177、177 項；帶 agent 的都是 `ARMED: 100 patched classes`、零連結錯誤。
+  - 原版與 off：A 標最愛後伺服器的 `Potato` 變成 `Pomme de terre`，番茄、野採莓果、蛋糕切片、西瓜切片同樣變成法文；標「不可用於配方」的高麗菜（身上）與香蕉（地上）也是。七樣重開後仍是法文，丟在地上的四樣 B 看到的也是法文。on 與 `EditItem` 七樣都留英文，重開後不變。
+  - 不該被洗掉的名稱，四種模式全程不變（標最愛再取消、丟下、另一個玩家查看、重開；湯另外煮熟，沙拉與蘋果另外吃掉 1/4）：萵苣沙拉、火腿三明治、胡蘿蔔湯、野採紫羅蘭、帶體長的魚、帶等級的屠宰肉、玩家改名的蘋果。野採、魚與屠宰肉由伺服器端情境走原版的取名流程產生，沒有操作野採與釣魚的介面。
+  - 不新鮮的貝果做兩回「標最愛、取消、丟下、撿起」：伺服器的不開心與無聊底值在原版、off 與當時的 `EditItem` 從 0 變 10 再變 20（畫面 10、20、30），on 兩回都是 0（畫面 10）。
+  - 不新鮮的貝果吃掉 1/4、伺服器送出新值後：原版與 off 的客戶端顯示 20，伺服器算出來是 10；on 與 `EditItem` 兩邊都是 10。
+- 食物數值也套用到 `EditItem` 之後重跑（2026-12-25，同一台、同一個情境，agent jar `817b4ced`）：on（`jp608-on-d`）與 A 有 `EditItem`（`jp608-admin-d`）各一輪、每輪兩場，兩端都 `RESULT PASS`，各 179、189 項；都是 `ARMED: 100 patched classes`、零連結錯誤。原版與 off 的程式沒有變，沒重跑。
+  - 兩輪都一樣：不新鮮的貝果兩回後伺服器底值是 0（畫面 10），吃掉 1/4 後兩邊都是 10；七樣食物的名稱都留英文，重開後不變。
+  - 有 `EditItem` 的帳號用原版物品編輯器把貝果改成不開心 37、熱量 777：伺服器收到的就是 37、777，再標一次最愛也不變；重開後不開心仍是 37。
+
+**已知限制**：
+- 判斷看的是送來的那一包：帶自訂旗標就照收，不分是玩家改的名、原版的屠宰肉與切片，還是翻譯 MOD 改過名又帶旗標的食物。
+- 標最愛時原版另外送的 `SyncItemFields` 會照客戶端那份改寫自訂名稱旗標：蛋糕切片在伺服器帶旗標、客戶端那份沒有，標最愛後伺服器的旗標會被清掉。名稱不受影響。
+- 修補之前已經被存成外語的名稱不會自動改回來，玩家重新改名才會變。
+- `ItemStats` 不帶食物的年齡與保存期。部分米飯和義大利麵煮熟時，原版只在伺服器把年齡歸零、改成 1 天後不新鮮、2 天後腐壞；客戶端重新收到整件物品之前還用舊的保存期，新鮮度字樣（原版就會錯）、無聊、不開心都可能不準，例如放到不新鮮又回鍋加熱，畫面上兩者各少 10 點，腐壞時各少 20 點。拿起來就正確，吃下去的效果不受影響。
+- `ItemStats` 的食物噁心值（煮熟後 ×1.3）也是算過的值，但原版沒有讀底值的方法、介面也不顯示，照原版。
+- 管理用的 MOD 如果在客戶端改食物數值、再靠 `syncItemFields` 送出，伺服器不採用（有 `EditItem` 也一樣）；要走物品編輯器那個封包，或在伺服器端改。
+- 自訂角色只給 `EditItem`、沒給 `InspectPlayerInventory` 時，物品編輯器按儲存只改到自己畫面上那份，原版就不會送給伺服器。原版之後標一次最愛會順帶把食物數值寫進伺服器，現在不會；要改得動，兩個權限都要給。
 
 **部署**：manifest 新增 `zombie/network/packets/MdcItemStatsGuard.class` 與兩個 patched class（`zombie/network/packets/ItemStatsPacket.class`、`zombie/network/packets/SyncItemActivatedPacket.class`），`SyncItemFieldsPacket.class` 換新（92 個 patched class、285 個命中點、120 個 helper）。只進伺服器包。
 
-**退場**：官方在伺服器端驗證這三個封包帶的物品數值，或 SmokeCheck 的上游指紋／SHA 鎖轉紅時重估。撤刀步驟（以下是 W127（[2ek](#2ek)）也撤掉的做法；W127 還在時，先把它用到的 `statsBegin`、`parseBegin`、`own`、`exempt` 搬進它自己的 helper，`ItemStatsPacket` 的 ClassPatch 與 `SyncItemFieldsPacket.parse` 的 HeadCall 留著、改指新位置，`parse` 只刪 `fluidLoad` 改道並把 `expectedHits` 減 1，`parse` 的完整形狀檢查與 `ITEM_STATS_LOCKED` 裡 `ItemStatsPacket` 的 `processServer`／`parse`、`SyncItemFieldsPacket` 的 `processServer`／`parse`、`ContainerID.findObject` 五個鎖搬到 W127 的檢查，`ItemRangeGuardTest` 裡 W112 關掉的模式與 W112 液體量的斷言一起改）：刪 `ItemStatsPacket`、`SyncItemActivatedPacket` 兩個 ClassPatch；刪 `SyncItemFieldsPacket.parse` 的 HeadCall 與改道；`build.ps1` helper 清單刪 `MdcItemStatsGuard`、刪 [9zzs/10]；SmokeCheck 刪 W112 段與 `ITEM_STATS_LOCKED`。`processServer` 的頭部與 W114（[2dv](#2dv)）、W115（[2dw](#2dw)）共用：只有 W114 與 W115 都已撤除時，HeadCall 與 W102 檢查的頭部才能改回 `MdcItemModDataGuard.begin`；只要 W114 或 W115 還在，HeadCall 要改指向只依序呼叫仍留著的那些 `begin`／`fields` 的入口（Patcher 每個方法只能掛一個 HeadCall），W102 檢查的頭部改成驗這個入口，另外把 W114／W115 用到的 `MdcItemStatsGuard.own`、`exempt` 搬進留存的 helper，`ITEM_STATS_LOCKED` 裡的 `SyncItemFieldsPacket.processServer` 與 `ContainerID.findObject` 搬進對應的鎖，W114／W115 的 SmokeCheck 契約與行為測試跟著改。
+**退場**：官方在伺服器端驗證這三個封包帶的物品數值，或 SmokeCheck 的上游指紋／SHA 鎖轉紅時重估。撤刀步驟（以下是 W127（[2ek](#2ek)）也撤掉的做法；W127 還在時，先把它用到的 `statsBegin`、`parseBegin`、`own`、`exempt` 搬進它自己的 helper，`ItemStatsPacket` 的 ClassPatch 與 `SyncItemFieldsPacket.parse` 的 HeadCall 留著、改指新位置，`setData` 的四處改道刪掉，`parse` 只刪 `fluidLoad` 改道並把 `expectedHits` 減 1，`parse` 的完整形狀檢查與 `ITEM_STATS_LOCKED` 裡 `ItemStatsPacket` 的 `processServer`／`parse`、`SyncItemFieldsPacket` 的 `processServer`／`parse`、`ContainerID.findObject` 五個鎖搬到 W127 的檢查，`ItemRangeGuardTest` 裡 W112 關掉的模式與 W112 液體量的斷言一起改）：刪 `ItemStatsPacket`、`SyncItemActivatedPacket` 兩個 ClassPatch；刪 `SyncItemFieldsPacket.parse` 的 HeadCall 與改道；`build.ps1` helper 清單刪 `MdcItemStatsGuard`、刪 [9zzs/10]；SmokeCheck 刪 W112 段與 `ITEM_STATS_LOCKED`。`processServer` 的頭部與 W114（[2dv](#2dv)）、W115（[2dw](#2dw)）共用：只有 W114 與 W115 都已撤除時，HeadCall 與 W102 檢查的頭部才能改回 `MdcItemModDataGuard.begin`；只要 W114 或 W115 還在，HeadCall 要改指向只依序呼叫仍留著的那些 `begin`／`fields` 的入口（Patcher 每個方法只能掛一個 HeadCall），W102 檢查的頭部改成驗這個入口，另外把 W114／W115 用到的 `MdcItemStatsGuard.own`、`exempt` 搬進留存的 helper，`ITEM_STATS_LOCKED` 裡的 `SyncItemFieldsPacket.processServer` 與 `ContainerID.findObject` 搬進對應的鎖，W114／W115 的 SmokeCheck 契約與行為測試跟著改。
 
 ---
 
@@ -6301,12 +6321,12 @@ console（一包一行；三種額度各算各的，每 10 秒：一般 20 行�
 **檢查**（on）：原版拿封包裡同一個已讀頁數，同時寫進書本身與容器所屬角色的已讀紀錄；這刀讓兩邊各自和伺服器的值比。
 - 書本身的頁數：送出者身上的書（背包與背包裡的袋子）只收不高於伺服器的值；其他容器裡的書（世界物件、車、地上、屍體）一律留伺服器的；負數留伺服器的。
 - 角色的已讀紀錄：客戶端送來的值和伺服器紀錄不同時一律不寫（變高、變低、負數都一樣），紀錄只由伺服器自己的讀書流程改變，所以也不會為沒有紀錄的書用高於 0 的值新增一筆。容器屬於別的角色時一律不寫。
-- 筆記內容（`customPages`）、名稱、收藏等其他欄位照原版；有 `EditItem` 權限的連線照原版。
+- 筆記內容（`customPages`）、名稱、收藏等其他欄位照原版。有 `EditItem` 權限的連線，書本物品的頁數照原版，角色紀錄一樣適用上面的規則；原版沒有任何管理選單會改角色紀錄。
 - 書本頁數被拒、送來的值不是負數而且和伺服器只差 1 時，只計數、不記行。只有角色紀錄被拒的包也只計數：客戶端把伺服器的書本頁數原樣送回、或送來比紀錄低的值時會這樣，正常遊玩也會發生。
 
 **手術**（1 個新命中點；其餘原版指令不改）：
 - `SyncItemFieldsPacket.processServer` 頭部沿用 W102／W112 的 `fieldsBegin`：它第二個呼叫是 `MdcReadPagesGuard.begin(packet, connection)`，在 W102 之後、W112 的開關判斷之前，所以 W102、W112 關掉時這刀照擋。`begin` 改寫封包的頁數欄位，並判好角色紀錄要寫的值。
-- `SyncItemFieldsPacket.setAlreadyReadPagesForCharacter` 裡唯一的 `IsoGameCharacter.setAlreadyReadPages` 同形改道到 `charPages`：照 `begin` 判好的值寫或不寫；這一包沒判過時（off、observe、`EditItem` 連線）照原版寫。
+- `SyncItemFieldsPacket.setAlreadyReadPagesForCharacter` 裡唯一的 `IsoGameCharacter.setAlreadyReadPages` 同形改道到 `charPages`：照 `begin` 判好的值寫或不寫；這一包沒判過時（off、observe）照原版寫。
 
 helper 出例外時（on）角色紀錄不寫，記 `anomaly`；已經找到書之後才出例外時書本頁數留伺服器的，找到書之前出例外時書本頁數照原版套用。`LinkageError` 以外的 `Error` 照常外拋。反射拿不到封包的容器欄位時（首次生效行 `reflect=missing`），角色紀錄不寫，書本頁數照原版套用。
 
@@ -6322,14 +6342,18 @@ console（`kept`／`logged` 與 `anomaly` 合計每 10 秒最多 20 行；observ
 
 **開關**：`-Dmdc.readPagesGuard=0|off` 照原版，`observe` 只記不改，需重啟。和 W102、W112 的開關互不影響。
 
-**已知限制**：送出封包的客戶端不會收到校正（同 W102、W112）。上線前已經寫進角色紀錄的頁數分不出來，不會改回。
+**已知限制**：管理員開「動作瞬間完成」讀技能書時，原版在伺服器上只把書本設成讀完、給經驗加成，不寫角色的已讀頁數；原版之後再標一次最愛，會由客戶端把頁數補進去，現在不會。經驗加成不受影響。送出封包的客戶端不會收到校正（同 W102、W112）。上線前已經寫進角色紀錄的頁數分不出來，不會改回。
 
 **守門與驗證**：
 - SmokeCheck：上游指紋——`processServer` 恰讀已讀頁數欄位 1 次、緊接交給 `Literature.setAlreadyReadPages`，之後恰呼叫 `setAlreadyReadPagesForCharacter` 1 次（全 class 恰 2 處：`processServer`、`processClient` 各 1）；該方法恰 1 處 `IsoGameCharacter.setAlreadyReadPages`。6 個原版方法本體 SHA 鎖（各配負對照）：`setAlreadyReadPagesForCharacter`，`IsoGameCharacter` 的 `getAlreadyReadPages`、`setAlreadyReadPages`，`Literature` 的 `getAlreadyReadPages`、`setAlreadyReadPages`，`ContainerID.parse`；`processServer` 與 `ContainerID.findObject` 在 W112 的鎖裡。手術後 `setAlreadyReadPagesForCharacter` 只有那一處換成 helper，其餘指令與 frames 不變；`SyncItemFieldsPacket` 其餘方法不變（W102 檢查）。helper 的 catch 只有 `RuntimeException`／`LinkageError`／`ReflectiveOperationException`，每個 `DebugLog.log` 都在含前兩者的 try 內，`fieldsBegin` 的第二個呼叫是 `MdcReadPagesGuard.begin`、不在 try 內、方法開頭到它之間沒有跳轉或 return（配兩個負對照：catch 放寬成 `Throwable`、在 W114 的 `begin` 前插一個 return，都會紅）。
 - `ReadPagesGuardTest`（`build.ps1` [9zzu/10]，on、observe、off、W112 關掉、W102 關掉、jar 原版、logthrow 七個 JVM，自驗 argv）：走真 `processServer` 與真 `setAlreadyReadPagesForCharacter`，書是真的 `Literature`，角色的已讀紀錄也是真的。
-  - on：自己背包變高時書與紀錄都不變、變低時書照收、紀錄不變（只計數）、相等不計數、負數留伺服器的（0 送 -1 也記行）；書比紀錄高時原樣送回，書不變、紀錄不寫、只計數；紀錄用封包原值判；沒有紀錄的書不會用高值新增；40 送 41 照擋、只計數；袋子（含屬於自己的袋子）與世界容器照規則，世界容器即使屬於送出者也不寫角色紀錄；容器屬於別的角色時那個角色的紀錄一律不寫；`EditItem` 照原版，被拒一包後、或判完但原版沒走到寫紀錄時，緊接的 `EditItem` 包不受影響；不是書不碰；同一包帶 W102 保留鍵與 W112 耐久時三刀各自生效；helper 中途出例外時角色不寫、書留伺服器的、不外拋。
+  - on：自己背包變高時書與紀錄都不變、變低時書照收、紀錄不變（只計數）、相等不計數、讀過一本後把另一本沒讀過的標成最愛（頁數 0、紀錄 220）紀錄不歸零而最愛照常生效、負數留伺服器的（0 送 -1 也記行）；書比紀錄高時原樣送回，書不變、紀錄不寫、只計數；紀錄用封包原值判；沒有紀錄的書不會用高值新增；40 送 41 照擋、只計數；袋子（含屬於自己的袋子）與世界容器照規則，世界容器即使屬於送出者也不寫角色紀錄；容器屬於別的角色時那個角色的紀錄一律不寫；`EditItem` 連線的書照原版收、角色紀錄一樣不寫，標另一本沒讀過的最愛也不歸零；上一包判完但原版沒走到寫紀錄時，判定不會留給下一包；不是書不碰；同一包帶 W102 保留鍵與 W112 耐久時三刀各自生效；helper 中途出例外時角色不寫、書留伺服器的、不外拋。
   - observe 結果同原版、記 `logged`；off 與 jar 原版照原版（負對照）；W112、W102 關掉時這刀照擋。logthrow：日誌拋例外時保護照做，`OutOfMemoryError` 照常外拋。
-- 實機 E2E（2026-12-05，9950X3D，42.22.2 專用伺服器；情境不公開；帶 agent 的各輪都是 `[mdc-agent] ARMED: 95 patched classes`、零連結錯誤）：on（`w114-on-1205b`，一般權限的客戶端，agent jar `4a49eef0`，`MdcReadPagesGuard`、`MdcItemStatsGuard` 與 patched `SyncItemFieldsPacket` 和這個 commit 的建置逐位元相同）`RESULT PASS`（10 項）——客戶端送高的頁數，伺服器的書與角色紀錄都留原值；送低的頁數，書照收、角色紀錄不變；console 有首次生效行與 2 行 `kept`；照常讀書時頁數照常推進。原版對照（`w114-van-1205a`，伺服器不帶 agent）、observe（`w114-obs-1205a`）、off（`w114-off-1205a`）與有 `EditItem` 的帳號（`w114-adm-1205a`）用前一版 agent jar `890b6b70`（和這個 commit 只差角色紀錄的一個判斷，只影響 on 模式的寫入與計數）`RESULT PASS`（9 項），結果與原版相同；observe 記 2 行 `logged`、零 `kept`，off 與 `EditItem` 零 `kept`。
+- 實機 E2E（2026-12-05，9950X3D，42.22.2 專用伺服器；情境不公開；帶 agent 的各輪都是 `[mdc-agent] ARMED: 95 patched classes`、零連結錯誤）：on（`w114-on-1205b`，一般權限的客戶端，agent jar `4a49eef0`，`MdcReadPagesGuard`、`MdcItemStatsGuard` 與 patched `SyncItemFieldsPacket` 和當時的建置逐位元相同）`RESULT PASS`（10 項）——客戶端送高的頁數，伺服器的書與角色紀錄都留原值；送低的頁數，書照收、角色紀錄不變；console 有首次生效行與 2 行 `kept`；照常讀書時頁數照常推進。原版對照（`w114-van-1205a`，伺服器不帶 agent）、observe（`w114-obs-1205a`）、off（`w114-off-1205a`）與有 `EditItem` 的帳號（`w114-adm-1205a`）用前一版 agent jar `890b6b70`（和當時的版本只差角色紀錄的一個判斷，只影響 on 模式的寫入與計數；`EditItem` 的角色紀錄那時還照原版）`RESULT PASS`（9 項），結果與原版相同；observe 記 2 行 `logged`、零 `kept`，off 與 `EditItem` 零 `kept`。
+- 一般遊玩的回歸（2026-12-24 至 25，42.23.0，和 [2dt](#2dt) 的食物名稱同四輪）：角色把《烹飪入門》讀到 25 或 26 頁（共 220 頁），再把另一本沒讀過的標最愛。on 的角色紀錄留在 26 頁，伺服器重開、重新登入後仍是 26；原版、off 與有 `EditItem` 的帳號（當時角色紀錄還照原版）歸零，重新登入後也是 0。
+- 角色紀錄也套用到 `EditItem` 之後重跑（2026-12-25，42.23.0，和 [2dt](#2dt) 的 `jp608-on-d`、`jp608-admin-d` 同兩輪）：把另一本沒讀過的標最愛後，有 `EditItem` 的帳號角色紀錄留在 26 頁，一般帳號留在 25 頁，伺服器重開、重新登入後都不變。
+  - 有 `EditItem` 的帳號把自己那本的頁數改成 50、按物品編輯器的儲存，再改成 60、用右鍵選單同步：伺服器的書依序是 50、60 頁，角色紀錄留在 26。
+  - 開「動作瞬間完成」讀《木工入門》：伺服器的書是 220 頁、木工經驗加成從 0 變 3 倍，角色紀錄是 0 頁；標最愛後三個值都不變。
 
 **部署**：manifest 新增 `zombie/network/packets/MdcReadPagesGuard.class`，`SyncItemFieldsPacket.class` 換新（95 個 patched class、300 個命中點、123 個 helper）。只進伺服器包。
 
