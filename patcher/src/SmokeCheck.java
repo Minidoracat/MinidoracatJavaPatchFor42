@@ -4211,6 +4211,7 @@ public final class SmokeCheck {
         failed += checkLogRotate(jar, distJava);
         failed += checkLogLineGuard(jar, distJava);
         failed += checkNameGuard(jar, distJava);
+        failed += checkHutchUnload(jar, distJava);
         failed += checkListingQuery(jar, distJava);
         failed += checkVehicleUpdateCuts(jar, distJava);
         failed += checkAnimalCuts(jar, distJava);
@@ -6296,10 +6297,12 @@ public final class SmokeCheck {
                         .replace("INVOKESTATIC zombie/iso/areas/DesignationZone.update ()V",
                                 "INVOKESTATIC " + probe + ".zoneUpdate ()V")
                         .equals(methodText(method(distJava, worldCls, "update", "()V"))));
-        failed += check("W56 removeChunkFromWorld 唯一 unloaded() 同形改道 unloaded，其餘指令與 frames 保留",
+        failed += check("W56／W133 removeChunkFromWorld 唯一 unloaded()、唯一 setDefaultState() 同形改道，其餘指令與 frames 保留",
                 methodText(methodFromJar(jar, popCls, "removeChunkFromWorld", chunkArg))
                         .replace("INVOKEVIRTUAL " + animal + ".unloaded ()V",
                                 "INVOKESTATIC " + probe + ".unloaded (L" + animal + ";)V")
+                        .replace("INVOKEVIRTUAL " + animal + ".setDefaultState ()V",
+                                "INVOKESTATIC zombie/mdc/HutchUnloadGuard.setDefaultState (L" + animal + ";)V")
                         .equals(methodText(method(distJava, popCls, "removeChunkFromWorld", chunkArg))));
         failed += check("W56 槽 addToWorld 兩個 checkOverlayAfterAnimalEat 同形改道 troughAddedToWorld，其餘指令與 frames 保留",
                 countExactCalls(vTroughAdd, Opcodes.INVOKEVIRTUAL, troughCls, "checkOverlayAfterAnimalEat", "()V") == 2
@@ -13509,22 +13512,115 @@ public final class SmokeCheck {
     }
 
     private static String nameGuardViolations(ClassNode h) {
+        return handlerViolations(h, Set.of("flagged", "say"), c -> c.owner.equals("zombie/debug/DebugLog")
+                || c.name.equals("field") || c.name.equals("charAt") || c.name.equals("length"));
+    }
+
+    /** 只有 {@code catching} 這幾個方法有 catch、恰好是 RuntimeException＋LinkageError，而且 {@code guarded} 的呼叫都包在裡面。 */
+    private static String handlerViolations(ClassNode h, Set<String> catching, java.util.function.Predicate<MethodInsnNode> guarded) {
         Set<String> both = Set.of("java/lang/RuntimeException", "java/lang/LinkageError");
         StringBuilder out = new StringBuilder();
         for (MethodNode m : h.methods) {
             Set<String> got = new HashSet<>();
             m.tryCatchBlocks.forEach(t -> got.add(String.valueOf(t.type)));
-            if (!got.equals(m.name.equals("flagged") || m.name.equals("say") ? both : Set.of())) {
+            if (!got.equals(catching.contains(m.name) ? both : Set.of())) {
                 out.append(' ').append(m.name).append(" catch=").append(got);
             }
             for (AbstractInsnNode in : m.instructions) {
-                boolean guarded = in instanceof MethodInsnNode c && (c.owner.equals("zombie/debug/DebugLog") || c.name.equals("field") || c.name.equals("charAt") || c.name.equals("length"));
-                if (guarded && !handlersAt(m, in).equals(both)) {
-                    out.append(' ').append(m.name).append("→").append(((MethodInsnNode) in).name).append(" handlers=").append(handlersAt(m, in));
+                if (in instanceof MethodInsnNode c && guarded.test(c) && !handlersAt(m, in).equals(both)) {
+                    out.append(' ').append(m.name).append("→").append(c.name).append(" handlers=").append(handlersAt(m, in));
                 }
             }
         }
         return out.toString();
+    }
+
+    /** W133：卸載時「先存、再切狀態、切狀態時進雞舍」這條路上的原版方法（最後四個是切狀態到 exit 的那一段），改版轉紅須重估。 */
+    static final String[][] HUTCH_UNLOAD_LOCKED = {
+            {"zombie/characters/animals/AnimalPopulationManager", "removeChunkFromWorld", "(Lzombie/iso/IsoChunk;)V",
+                    "ac88a06830c551ac81c1d750cf65509dfc7b373d088163afa65ae8ead86c7425"},
+            {"zombie/characters/animals/behavior/BaseAnimalBehavior", "doBehaviorAction", "()V",
+                    "a38bd509c794d740333fc74246ffae347a52771268ec59391ddbba9c4452d3de"},
+            {"zombie/characters/animals/behavior/BaseAnimalBehavior", "enterHutch", "()V",
+                    "1e0fbee23d2249d21d3971782d2d39a8dc80e876fd0d18463962f097153eac7c"},
+            {"zombie/characters/animals/behavior/BaseAnimalBehavior", "resetBehaviorAction", "()V",
+                    "212bebb18d9d7a4fedc868b7ce1e4dc7f79a90f4028d2a46138fe46574bc751a"},
+            {"zombie/characters/animals/behavior/BaseAnimalBehavior", "setDoingBehavior", "(Z)V",
+                    "88b9ace32885e629347f91fbfe7497312ffeaca8e29689c373a85c51b1d6d129"},
+            {"zombie/ai/states/animals/AnimalPathFindState", "exit", "(Lzombie/characters/IsoGameCharacter;)V",
+                    "36b57d6dee4b7b14d19f9184553b683bbc19534d1f9100e55055042a9d22ded1"},
+            {"zombie/ai/states/animals/AnimalWalkState", "exit", "(Lzombie/characters/IsoGameCharacter;)V",
+                    "35f1aae6f68118b1e13955495f09970ef6c8212a71576a7342754c0bfe156e83"},
+            {"zombie/ai/states/animals/AnimalFollowWallState", "exit", "(Lzombie/characters/IsoGameCharacter;)V",
+                    "b51f64e3f5926e776635c1e9293bd99eafaab93a5c6ff018e7c2023509a8dc25"},
+            {"zombie/characters/component/StateMachineComponent", "setDefaultState", "()V",
+                    "2ddb8ee6c3cd123278338a3d71e9914a1819fa13e378df8b2854b73a8eec5e28"},
+            {"zombie/characters/component/StateMachineComponent", "ensureActionContextSyncedToAIState", "()V",
+                    "bfa7c56ea1dd88d04ecd058503b9b43ab625e43b01fd0a3270217aecae96068e"},
+            {"zombie/ai/StateMachine", "changeRootState", "(Lzombie/ai/State;Z)V",
+                    "2d9476f5bee10c644b58bb2311193c23cda0c227e35add7f71f8061a80fb3f74"},
+            {"zombie/ai/StateMachine", "stateExit", "(Lzombie/ai/State;)V",
+                    "c67d72404604b90312ec6a8d5a40805eed7526fca3035d1ff1a50ffb15cdde05"},
+    };
+
+    /** W133 區塊卸載時正要進雞舍的動物不再存兩份（docs/patches.md 2ep）。 */
+    static int checkHutchUnload(Path jar, Path distJava) throws Exception {
+        String pop = "zombie/characters/animals/AnimalPopulationManager";
+        String animal = "zombie/characters/animals/IsoAnimal";
+        String behavior = "zombie/characters/animals/behavior/BaseAnimalBehavior";
+        String helper = "zombie/mdc/HutchUnloadGuard";
+        String chunkArg = "(Lzombie/iso/IsoChunk;)V";
+        String owned = "(L" + animal + ";)V";
+        int failed = shaLocks(jar, "W133", HUTCH_UNLOAD_LOCKED);
+        MethodNode vanilla = methodFromJar(jar, pop, "removeChunkFromWorld", chunkArg);
+        int stored = firstCallIndex(vanilla, Opcodes.INVOKEVIRTUAL, pop, "n_addAnimal", owned);
+        failed += check("W133 存在理由：原版卸載時先 n_addAnimal 再 setDefaultState（各恰一次；順序變了就重估，HutchUnloadGuardTest vanilla 不再多一份、也不再跳過才撤刀）",
+                countExactCalls(vanilla, Opcodes.INVOKEVIRTUAL, pop, "n_addAnimal", owned) == 1
+                        && countExactCalls(vanilla, Opcodes.INVOKEVIRTUAL, animal, "setDefaultState", "()V") == 1
+                        && stored >= 0 && stored < firstCallIndex(vanilla, Opcodes.INVOKEVIRTUAL, animal, "setDefaultState", "()V"));
+        List<String> runners = new ArrayList<>();
+        for (ClassNode cn : JarIndex.load(jar).classes().values()) {
+            runners.addAll(ClientModuleCheck.refs(cn, behavior, "doBehaviorAction"));
+        }
+        runners.sort(null);
+        String exit = ".exit(Lzombie/characters/IsoGameCharacter;)V call";
+        String zone = "(Lzombie/iso/areas/DesignationZoneAnimal;)Z call";
+        // BaseAnimalBehavior.try* 是站在食物或水旁邊當場吃喝，執行的是自己剛設的待辦，不會是 ENTERHUTCH
+        failed += check("W133 vanilla 前提：執行待辦的只有三個走路類狀態的 exit 與七個當場吃喝的 try*（逐筆相同；多一處要重看會不會進雞舍、atDoor 要不要補）；實際=" + runners,
+                runners.equals(List.of("zombie/ai/states/animals/AnimalFollowWallState" + exit,
+                        "zombie/ai/states/animals/AnimalPathFindState" + exit, "zombie/ai/states/animals/AnimalWalkState" + exit,
+                        behavior + ".tryDrinkFromGround" + zone, behavior + ".tryDrinkFromPuddle()Z call", behavior + ".tryDrinkFromRiver()Z call",
+                        behavior + ".tryDrinkFromTrough()Z call", behavior + ".tryEatFromGround" + zone, behavior + ".tryEatFromTrough()Z call",
+                        behavior + ".tryEatGrass()Z call")));
+        MethodNode entry = method(distJava, helper, "setDefaultState", owned);
+        List<String> order = callOrder(entry);
+        failed += check("W133 helper 契約：先 cancelEnterHutch 再照原版 setDefaultState 恰一次、是最後一個呼叫、不包 try",
+                order.contains(helper + ".cancelEnterHutch") && order.getLast().equals(animal + ".setDefaultState")
+                        && java.util.Collections.frequency(order, animal + ".setDefaultState") == 1 && entry.tryCatchBlocks.isEmpty());
+        MethodNode cancel = method(distJava, helper, "cancelEnterHutch", owned);
+        failed += check("W133 helper 契約：只認 ENTERHUTCH；setDoingBehavior(false) 後 resetBehaviorAction 各恰一次",
+                countExactFields(cancel, Opcodes.GETSTATIC, "zombie/characters/animals/behavior/BehaviorAction", "ENTERHUTCH",
+                        "Lzombie/characters/animals/behavior/BehaviorAction;") == 1
+                        && countExactCalls(cancel, Opcodes.INVOKEVIRTUAL, behavior, "setDoingBehavior", "(Z)V") == 1
+                        && countExactCalls(cancel, Opcodes.INVOKEVIRTUAL, behavior, "resetBehaviorAction", "()V") == 1
+                        && firstCallIndex(cancel, Opcodes.INVOKEVIRTUAL, behavior, "setDoingBehavior", "(Z)V")
+                        < firstCallIndex(cancel, Opcodes.INVOKEVIRTUAL, behavior, "resetBehaviorAction", "()V"));
+        String bad = hutchUnloadViolations(classNode(distJava, helper));
+        failed += check("W133 helper 契約：取消待辦與寫 log 各自包在 RuntimeException＋LinkageError 裡，其他方法沒有 catch" + bad, bad.isEmpty());
+        for (String m : List.of("cancelEnterHutch", "say")) {
+            ClassNode widened = classNode(distJava, helper), narrowed = classNode(distJava, helper), bare = classNode(distJava, helper);
+            method(widened, m).tryCatchBlocks.getFirst().type = "java/lang/Throwable";
+            method(narrowed, m).tryCatchBlocks.removeIf(t -> "java/lang/LinkageError".equals(t.type));
+            method(bare, m).tryCatchBlocks.clear();
+            failed += check("W133 helper 契約負對照：" + m + " 的 catch 放寬成 Throwable、收窄成只有 RuntimeException、整個拿掉都會紅",
+                    !hutchUnloadViolations(widened).isEmpty() && !hutchUnloadViolations(narrowed).isEmpty() && !hutchUnloadViolations(bare).isEmpty());
+        }
+        return failed;
+    }
+
+    private static String hutchUnloadViolations(ClassNode h) {
+        return handlerViolations(h, Set.of("cancelEnterHutch", "say"), c -> c.owner.equals("zombie/debug/DebugLog")
+                || c.owner.equals("zombie/characters/animals/behavior/BaseAnimalBehavior") || c.name.equals("vanillaWouldEnter"));
     }
 
     private SmokeCheck() {}

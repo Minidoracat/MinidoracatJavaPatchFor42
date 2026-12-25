@@ -7002,6 +7002,55 @@ console（第一次檢查名稱時印一行，之後有命中才印；每 10 秒
 
 ---
 
+<a id="2ep"></a>
+## 2ep. 區塊卸載時正要進雞舍的動物不再存兩份（W133，server，預設 on）
+
+**現象**（[issue #13](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/13)）：雞舍開著，玩家在家禽走回雞舍的時候離開。伺服器卸載那一帶的瞬間，正好走到雞舍門口的那一隻在外面和雞舍裡各存一份，玩家回來就多一隻；和牠站在同一格、排在後面的那一隻兩邊都沒存，直接不見。多半發生在晚上，因為家禽那時會一起走回雞舍。多出來的那隻動物編號和基因都相同，之後照常長大、下蛋。
+
+**根因**：`AnimalPopulationManager.removeChunkFromWorld` 逐格用索引走訪動物，每隻依序 `unloaded()` → `n_addAnimal()`（存進區塊外的動物資料，javap offset 139）→ `setDefaultState()`（offset 150）。切狀態會跑走路類狀態（`AnimalPathFindState`、`AnimalWalkState`、`AnimalFollowWallState`）的 `exit`，它呼叫 `BaseAnimalBehavior.doBehaviorAction()`。待辦是 `ENTERHUTCH`、雞舍開著而且沒滿、距離小於 2 格時，當場 `IsoHutch.addAnimalInside()`，再把自己移出格子：
+- 這一隻在區塊外的資料和雞舍各有一份，兩份都寫進存檔。
+- 格子的動物清單少一筆，外層的索引照樣加 1，下一隻被跳過，沒有存進區塊外的資料。接著的區塊清場照樣把牠移出世界，玩家回來就不見了。
+
+`virtualizeAnimal`（動物走出已載入範圍）先移出格子再切狀態，這時 `getCurrentSquare()` 已是 null，不會進雞舍，沒有同樣的問題。
+
+**手術**（1 個新命中點，併在 [W56](#2bt) 的 `AnimalPopulationManager` ClassPatch，同方法 `expectedHits` 由 1 改 2）：`removeChunkFromWorld` 內唯一的 `IsoAnimal.setDefaultState()` 同形改道 `HutchUnloadGuard.setDefaultState`。待辦是 `ENTERHUTCH` 時先取消（`setDoingBehavior(false)`、`resetBehaviorAction()`，和原版雞舍拒收後的結果相同），再照原版切狀態。動物只留在外面那一份，玩家回來後照原版重新走進雞舍。其他待辦（吃、喝、交配等）不碰。
+
+**不處理的**：已經多出來的動物不會刪掉，也不找回已經不見的。
+
+console（第一次卸載到動物時印一行，之後取消才印；前 20 行逐筆印，再來每 5 分鐘最多一行，中間沒印到的由下一次卸載補一行 `total`）：
+
+```text
+[MinidoracatJavaPatch][HutchUnloadGuard] 首次生效（-Dmdc.hutchUnloadGuard=0|off 照原版）mode=<on|off>
+[MinidoracatJavaPatch][HutchUnloadGuard] cancel animal=<動物編號> door=<true|false> cancelled=N atDoor=N anomalies=N
+[MinidoracatJavaPatch][HutchUnloadGuard] total cancelled=N atDoor=N anomalies=N
+[MinidoracatJavaPatch][HutchUnloadGuard] anomaly reason=<例外類別> cancelled=N atDoor=N anomalies=N
+```
+
+`cancelled` 是取消的待辦數，多數動物還在路上。`atDoor` 是其中符合原版進雞舍條件（在走路、離門口不到 2 格、雞舍開著而且沒滿）的次數，是原版會多出幾份的上限：同一格連著兩隻時原版會跳過後一隻，剩下的位置被產蛋箱裡的動物佔住時原版也會拒收。`anomalies` 是檢查自己出錯或寫 console 失敗的次數；待辦先取消才計數，計數出錯不會多一份，切狀態照原版。
+
+**開關**：`-Dmdc.hutchUnloadGuard=0|off` 照原版，預設 on（未知值也是），需重啟。
+
+**守門與驗證**：
+- SmokeCheck：這條路上 12 個原版方法本體 SHA 鎖（`removeChunkFromWorld`、`doBehaviorAction`、`enterHutch`、`resetBehaviorAction`、`setDoingBehavior`、三個狀態的 `exit`，以及切狀態走到 `exit` 的 4 個），各配負對照；存在理由（原版仍是先存再切狀態）；全 jar 執行待辦的 10 處逐筆鎖（三個 `exit`、七個當場吃喝的 `try*`），多一處就紅；手術後只差兩個改道點；helper 契約（含負對照）。
+- `HutchUnloadGuardTest`（`build.ps1` [9zzzh/10]，on、日誌丟例外、off、jar 原版，共四個 JVM，自驗 argv）：真的 `removeChunkFromWorld`、動物資料儲存、三個狀態的 `exit`、`doBehaviorAction` 與 `IsoHutch.addAnimalInside`。同一格 4 隻、第 2 隻在門口：off 與 jar 原版第 2 隻有兩份、第 3 隻不見（負對照），on 每隻恰一份。18 隻分兩格、9 隻在門口：off 與 jar 原版多 9 份、不見 8 隻，on 恰 18 隻。雞舍關著、滿了、太遠、不在格子上、沒有雞舍、還沒開始走：動物份數與原版相同。其他 10 種待辦原封不動。取消後把待辦重新排給同一隻，照樣走得進雞舍。計數出錯、日誌丟例外都不影響份數，日誌丟 `OutOfMemoryError` 照常往外丟。
+- 實機 E2E（專用伺服器 42.23.0＋1 個客戶端，Windows，只載測試探針）：雞舍旁放 18 隻（雞舍容量 20），玩家在下列時機傳送離開，伺服器卸載那一帶後再回來數，每輪關服後再核對存檔。
+
+  |離開的時機|開啟|關閉|
+  |---|---|---|
+  |20 點，雞自己走回雞舍，裡面有 2 或 3 隻時|2 輪，每輪離開再回來 3 次、第 4 次離開後直接關服：每次都恰 18 隻|1 輪，第 1 次回來就 20 份：3 隻各有兩份、1 隻不見，存檔相同|
+  |中午叫雞進雞舍（原版 `callToHutch`），裡面有 2 到 4 隻時|3 輪都 18 隻|1 輪，20 份：4 隻各有兩份、2 隻不見|
+  |中午母雞要進雞舍下蛋，裡面有 2 到 4 隻時|2 輪都 18 隻|1 輪，21 份：4 隻各有兩份、1 隻不見|
+  |20 點打開關著的門叫雞進去，裡面有 2 隻時|2 輪都 18 隻|1 輪，19 份：1 隻有兩份|
+  |中午散步；抱起、放下再放一隻進雞舍|各 1 輪，都 18 隻|各 1 輪，都 18 隻|
+
+  夜間 2 輪的 `cancelled` 都至少 20，`atDoor` 至少 7 與 4，`anomalies` 都是 0。被留在外面的 14 與 16 隻，玩家回來後沒有再下任何指令，85 與 39 秒內全部自己走進雞舍；隔天 7:30 起 91 與 93 秒內 18 隻全部走出來。回來後改用叫的：叫的當下正在走路的雞會忘掉那一次，關閉時也一樣（開啟叫一次進 15 隻、關閉進 14 隻，沒進去的都是當下正在走的），再叫就全部進去。
+
+**部署**：manifest 新增 `zombie/mdc/HutchUnloadGuard.class`，`AnimalPopulationManager.class` 換新（100 個 patched class、338 個命中點、138 個 helper）。只進伺服器包。
+
+**退場**：官方改了這條路上的任何一個方法（SmokeCheck 的 SHA 鎖或存在理由轉紅）就重估；只對調「存」和「切狀態」還不夠，走訪中少一筆仍會跳過下一隻，要 `HutchUnloadGuardTest vanilla` 在新版每隻恰一份才撤刀。撤刀步驟：刪 `patcher/game/zombie/mdc/HutchUnloadGuard.java`、`PatchConfig` 的 `setDefaultState` 改道（`expectedHits` 改回 1，W56 的 `unloaded` 那一筆留著）、`build.ps1` helper 清單一筆與 [9zzzh/10]、`patcher/tests/hutch-unload-guard`、SmokeCheck 的 `checkHutchUnload`（連呼叫點）、`hutchUnloadViolations` 與 `HUTCH_UNLOAD_LOCKED`（W56 那條比對拿掉 `setDefaultState` 的替換），以及 README、`docs/catalog`（條目與開頭的三個數字）和本節。
+
+---
+
 <a id="3"></a>
 ## 3. 部署後驗證清單
 

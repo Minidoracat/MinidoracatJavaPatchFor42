@@ -1605,7 +1605,13 @@ public final class PatchConfig {
         Patcher.MethodOps chunkRemoved = animalPop.method("removeChunkFromWorld", "(Lzombie/iso/IsoChunk;)V");
         chunkRemoved.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
                 "zombie/characters/animals/IsoAnimal", "unloaded", "()V", awayProbe, "unloaded"));
-        chunkRemoved.expectedHits = 1;
+        // ---- W133 區塊卸載時正要進雞舍的動物不再存兩份（docs/patches.md 2ep；併在 W56 的這個 ClassPatch）----
+        // 原版先 n_addAnimal（javap offset 139）再 setDefaultState（offset 150）；切狀態會執行待辦 ENTERHUTCH，動物又存進雞舍，
+        // 同格下一隻被走訪跳過。唯一的 setDefaultState 同形改道，先取消這一種待辦。-Dmdc.hutchUnloadGuard=0|off 照原版。
+        // virtualizeAnimal 先 delete 再切狀態，getCurrentSquare 已是 null，不會進雞舍，不改。
+        chunkRemoved.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/characters/animals/IsoAnimal",
+                "setDefaultState", "()V", "zombie/mdc/HutchUnloadGuard", "setDefaultState"));
+        chunkRemoved.expectedHits = 2;
         patches.add(animalPop);
         Patcher.ClassPatch trough = new Patcher.ClassPatch("zombie/iso/objects/IsoFeedingTrough");
         Patcher.MethodOps troughAdded = trough.method("addToWorld", "()V");

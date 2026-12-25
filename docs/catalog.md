@@ -2,7 +2,7 @@
 
 [English](catalog.en.md) | **繁體中文** · [回到 README](../README.zh-TW.md)
 
-本 repo 的所有修補，依類別分表：原版哪裡出錯、修補做什麼、有沒有回報給 TIS。第一欄的連結會開啟那項修補在 [patches.md](patches.md) 的技術說明（附 bytecode 證據的根因、安全論證、檢查、實測結果）。42.23.0 的伺服器修補共 100 個 patched class、337 個命中點、137 個 helper class。
+本 repo 的所有修補，依類別分表：原版哪裡出錯、修補做什麼、有沒有回報給 TIS。第一欄的連結會開啟那項修補在 [patches.md](patches.md) 的技術說明（附 bytecode 證據的根因、安全論證、檢查、實測結果）。42.23.0 的伺服器修補共 100 個 patched class、338 個命中點、138 個 helper class。
 
 
 狀態欄以 42.23.0 的預設值為準。每項伺服器修補都有 `-Dmdc.*` 開關可回原版（見各節）。**TIS** 欄：編號連到我們的論壇回報；「草稿」表示回報稿寫好了但還沒發；「未回報」表示還沒寫；「不回報」後面寫原因；「42.xx 已修」表示官方那一版已修好，所以不回報。42.22.2–42.23.0 由官方修掉（或前提失效）而退役的修補移到[官方已修](#官方已修)。
@@ -44,6 +44,7 @@
 | W69 實體 ID 撞號時的移除（[2ce](patches.md#2ce)） | `IsoObject.getEntityNetID` 以座標加上物件在格子清單的序號當 ID，但地板一律算序號 0。玩家後蓋的地板排在牆或家具後面時，排第 0 個的物件就跟地板同 ID。伺服器移除它時 `UnregisterEntity` 丟 `Stored entity mismatch`：移除封包已經送給 client，伺服器卻留著物件，重登後變成拆不掉、擋住放置的殘件（多格家具缺了幾格之後，撿起、拆解、大錘都拆不掉）；chunk 卸載時整個 cell 的卸載中斷。本服 8 天 248 次，其中 19 次在移除時。 | ID 表那一格存的是別的實體時，先放進要移除的實體，讓原版照常移除，再把原本的實體放回；ID 表沒有它的實體也會離開 engine。ID 算法不動（client 也用同一套）。 | [#102413](https://theindiestone.com/forums/topic/102413-42210-stable-reproducible-freeze-when-leaving-riverside-base-stored-entity-mismatch-isochunkmapright/) |
 | W87 `Map=` 列了不存在的地圖資料夾（[2cv](patches.md#2cv)） | 地圖 MOD 更新拿掉 `Map=` 還列著的資料夾時，原版照資料夾在 `Map=` 的序號算地圖優先順序（略過的也佔一號），比對時卻當成實際載入清單的索引：排在缺的資料夾後面的地圖比到自己，建築全部不載入（原生開關、燈、室內透視都壞，`map_meta.bin` 的建築狀態下次存檔就掉了）。客戶端拿同一份清單跑同一段程式，一起壞。本服一次 MOD 更新後 6 張地圖（含 Muldraugh）建築消失。 | 伺服器讀地圖時先拿掉不存在的資料夾（與原版同一個判斷），送給客戶端的清單也換成剩下的，等於管理員把那一項從 `Map=` 拿掉；客戶端不用裝東西。ini 不改。有缺的資料夾時 console 印一行警告。`-Dmdc.mapFolderGuard=off` 照原版保留、只警告。 | [#103583](https://theindiestone.com/forums/topic/103583-42222-mp-dedicated-a-missing-folder-in-map-makes-every-later-map-lose-its-buildings/) |
 | W109 長大撞同號只刪同物種（[2dq](patches.md#2dq)） | 幼體長大時，原版只要 ±4 格內有同一個 `animalId` 的動物就把牠（連同長大後的新動物）刪掉，用來擋複製體長大，但不看物種；而 `animalId` 只是 0–9999 的亂數，幼雞會因為旁邊剛好同號的兔子整隻消失，沒有死亡紀錄。W60 觀測在本服 8 天記到 11 次，其中 2 次是異種同號。 | 範圍內每隻同號者都和長大前、長大後的動物確定不同物種（雙方 `AnimalDefinitions.group` 都有值且不同）時照常長大；有同物種同號、物種資料不全或判定出錯，照原版刪。不重抽 ID。`-Dmdc.animalGrowIdClash=off` 照原版。 | [#103595](https://theindiestone.com/forums/topic/103595-42222-sp-a-young-animal-vanishes-when-it-grows-up-near-an-animal-of-another-species-with-the-same-animalid/) |
+| W133 卸載時正要進雞舍的動物（[2ep](patches.md#2ep)） | 玩家在家禽走回雞舍時離開，伺服器卸載那一帶的瞬間，正好在雞舍門口的那隻先存進區塊外的資料，切狀態時又走進雞舍，變成兩隻；同一格的下一隻被跳過，兩邊都沒存，直接不見。 | 切狀態前先取消「進雞舍」這一種待辦，牠只留在外面那一份，玩家回來後照原版再走進去。已經多出來或不見的不處理。`-Dmdc.hutchUnloadGuard=off` 照原版。 | [#104355](https://theindiestone.com/forums/topic/104355-42230-mp-dedicated-sp-leaving-while-chickens-walk-into-their-hutch-can-duplicate-some-of-them-and-delete-others/) |
 
 ## 效能：主執行緒耗時
 
