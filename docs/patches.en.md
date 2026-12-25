@@ -8007,6 +8007,24 @@ Console (one line when the first command arrives):
 - SmokeCheck (standard, low-memory, compatible): the reason to exist — the 7 vanilla methods on this path are locked by the SHA-256 of their bodies, each with a negative control (`createPhysics`, `addToWorld`, `adoptParts`, `getParts`, `getLightCount` and `getLightByIndex` in `BaseVehicle`, and `VirtualVehicle.removeFromMeta`; a TIS change to any of them turns red); only `VirtualVehicle.removeFromMeta` refers to `adoptParts` in the whole jar; in `BaseVehicle` only the constructor, `createPhysics` and the two read methods above touch `lights`; `checkLights` reads the list through `getLightByIndex`. After surgery `removeFromMeta` differs only in the redirect and the other `VirtualVehicle` methods are unchanged; the helper has exactly one `adoptParts` call and no try block in that method, and a failing log write does not escape.
 - `VehicleLightRebindBehaviorTest` (bare JVM, real classes only, through the real `VirtualVehicle.removeFromMeta`; once on the vanilla jar, on and off for each variant): after a vehicle with 12 lights adopts its parts, with the patch on every light is a current part in part order, while off and vanilla keep 12 old parts (negative control). A list that goes from 0 to 2 lights or from 2 to 0 follows as well. Adopting twice, a different script, a background vehicle without parts, and getting its own parts back do not rebuild.
 
+**In game** (2026-12-25 to 26, 42.23.0 `bda9fe80f6`, single player, `-debug`, 1920×1080, in-game time 02:00, no zombies; family scenario `vehicle-light-rebind`): the character sits in the vehicle and the script reads R+G+B of the square 8 tiles straight ahead of it. After every switch it waits 1.8 seconds and reads for 1.5 seconds (about 30 reads). Lit is 2.678, dark is 0.553. One trip means walking away until the vehicle disappears, waiting 8 more seconds and coming back: at 77.5 tiles the vehicle was still there, at 85.5 tiles it was gone (one vanilla round ran at 1512×949: still there at 69.5, gone at 77.5). After each trip the headlights are switched on, off and on again, and all three reads must be right.
+
+|Case (vanilla sedan and police cars)|Vanilla|Patched (standard)|
+|---|---|---|
+|Away with the engine on|18 trips, all broken|13 trips, all fine|
+|Away with the engine off, siren on|3 trips, all broken|1 trip, fine|
+|Away with the engine off, alarm on|1 trip, broken|1 trip, fine|
+|Away with everything off|7 trips, all fine|2 trips, all fine, no rebuild|
+|Engine on, only 12 tiles from the car|7 trips, all fine|1 trip, fine, no rebuild|
+
+- With the patch, every return from the background adds exactly one `rebuilt` line to the console: 6 in `jpi14-f1`, 5 in `jpi14-f2`, 4 in `jpi14-f3`, the same as the number of returns from the background.
+- A repaired vehicle stays fine when you keep using it (`jpi14-f2`): engine off and on, getting out and in, both front bulbs taken out (the ground stays dark with the switch on) and put back, another trip with the engine on, another trip with the engine off.
+- The police light bar behaves the same before and after a trip, vanilla and patched: the brightest square around the car reads 1.067 or 1.118 when on (depending on which police car spawned) and 0.553 when off.
+- `-Dmdc.vehicleLightRebind=off`: 4 trips with the engine on, all broken, the same as vanilla (`jpi14-off`).
+- Compatible variant together with PZ Optimization (`2f1dd6da`, both agents active): 4 trips with the engine on, all fine (`jpi14-cmp`).
+- No mods loaded: the four snippets from our forum draft pasted into the in-game console in two new saves. After coming back, switching on the headlights that were off and switching off the ones that were on reads 0.553 and 2.678 in vanilla (the wrong way round, `jpi14-con-v`), and 2.678 and 0.553 with the patch (`jpi14-con-f`).
+- Multiplayer (vanilla dedicated server, one client), away with the engine on: 4 trips with a vanilla client and 2 with a patched client were all fine, and the patch rebuilt nothing (`jpi14-mp`).
+
 **Deployment**: client package 0.3.19 and later, all three variants. +1 patched class (`VirtualVehicle`), +1 hit, +1 helper (`zombie/mdc/VehicleLightRebind.class`).
 
 **Retirement**: remove the patch when TIS rebuilds `lights` on adoption and the reason-to-exist checks in SmokeCheck turn red: delete `VehicleLightRebind.java`, `VehicleLightRebindBehaviorTest.java`, the `VirtualVehicle` ClassPatch in `PatchConfig` and its entry in `clientCompat()`, the helper entry and both behaviour test blocks in `build-client.ps1`, and the W135 block in SmokeCheck.

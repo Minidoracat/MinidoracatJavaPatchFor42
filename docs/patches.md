@@ -7128,6 +7128,24 @@ console（第一次有人打指令時印一行）：
 - SmokeCheck（標準、省記憶體、相容版）：存在理由——這條路上的 7 個原版方法鎖本體 SHA-256、各附負對照（`BaseVehicle` 的 `createPhysics`、`addToWorld`、`adoptParts`、`getParts`、`getLightCount`、`getLightByIndex`，與 `VirtualVehicle.removeFromMeta`；官方改到其中任何一個就轉紅）；全 jar 只有 `VirtualVehicle.removeFromMeta` 引用 `adoptParts`；`BaseVehicle` 裡碰 `lights` 的只有建構子與上面的 `createPhysics`、兩個讀取方法；`checkLights` 經 `getLightByIndex` 讀清單。手術後 `removeFromMeta` 只有改道不同、`VirtualVehicle` 其他方法不變；helper 恰一個 `adoptParts` 而且方法內沒有 try，寫 log 的例外不外拋。
 - `VehicleLightRebindBehaviorTest`（裸 JVM、全用真 class，經真的 `VirtualVehicle.removeFromMeta`；原版 jar 跑一次，三個版本各跑 on、off）：12 顆燈的車收養後，on 每一顆都是車上現在的零件、照零件順序，off 與原版 12 顆全是舊零件（負對照）；清單從 0 顆變 2 顆、從 2 顆變 0 顆都跟著換；再收養一次、腳本不同、背景車沒有零件、拿回自己的零件都不重建。
 
+**實機**（2026-12-25 至 26，42.23.0 `bda9fe80f6`，單人，`-debug`，1920×1080，遊戲時間 02:00，沒有殭屍；家族情境 `vehicle-light-rebind`）：角色坐在車上，讀車頭正前方第 8 格那一格的 R+G+B，每次切換後等 1.8 秒、連讀 1.5 秒（約 30 次）。亮是 2.678，暗是 0.553。一趟是「走到車消失、再等 8 秒、走回來」：離車 77.5 格時車還在，85.5 格時不見（原版有一輪是 1512×949，69.5 格還在、77.5 格不見）。回來後開、關、開各讀一次，三次都對才算正常。
+
+|情況（原版轎車與警車）|原版|修補版（標準版）|
+|---|---|---|
+|引擎開著走遠|18 趟全壞|13 趟全正常|
+|熄火、警笛開著走遠|3 趟全壞|1 趟正常|
+|熄火、警報響著走遠|1 趟壞|1 趟正常|
+|熄火走遠|7 趟全正常|2 趟全正常，沒有重建|
+|引擎開著，只離車 12 格|7 趟全正常|1 趟正常，沒有重建|
+
+- 修補版每次從背景回來 console 恰好多一行 `rebuilt`：`jpi14-f1` 6 行、`jpi14-f2` 5 行、`jpi14-f3` 4 行，和各輪從背景回來的趟數相同。
+- 修好的車再動它也正常（`jpi14-f2`）：熄火再發動、下車再上車、兩顆前燈燈泡拆下（開燈照不亮地面）再裝回、引擎開著再走遠一次、熄火再走遠一次。
+- 警示燈在走遠前後、原版與修補版都一樣：車身周圍最亮一格，開著 1.067 或 1.118（依生出來的警車款式），關掉 0.553。
+- `-Dmdc.vehicleLightRebind=off`：引擎開著走遠 4 趟全壞，和原版一樣（`jpi14-off`）。
+- 相容版加 PZ Optimization（`2f1dd6da`，兩個 agent 都啟用）：引擎開著走遠 4 趟全正常（`jpi14-cmp`）。
+- 不載任何 MOD：兩個全新存檔把 TIS 稿的四段指令貼進遊戲內的主控台。回來後打開原本關著的大燈、關掉原本開著的大燈，原版讀到 0.553 與 2.678（剛好相反，`jpi14-con-v`），修補版讀到 2.678 與 0.553（`jpi14-con-f`）。
+- 多人（原版專用伺服器加一個客戶端）：引擎開著走遠，原版客戶端 4 趟、修補版客戶端 2 趟都正常，修補版沒有重建（`jpi14-mp`）。
+
 **部署**：client 包 0.3.19 起，三個版本都有。patched class +1（`VirtualVehicle`）、命中點 +1、helper +1（`zombie/mdc/VehicleLightRebind.class`）。
 
 **退場**：官方在收養時重建 `lights`，SmokeCheck 的存在理由轉紅時撤刀：刪 `VehicleLightRebind.java`、`VehicleLightRebindBehaviorTest.java`、`PatchConfig` 的 `VirtualVehicle` ClassPatch 與 `clientCompat()` 清單一筆、`build-client.ps1` 的 helper 一筆與兩段行為測試、SmokeCheck 的 W135 一段。
