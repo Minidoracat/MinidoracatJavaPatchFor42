@@ -4750,7 +4750,69 @@ public final class SmokeCheck {
         // VehiclePacket.doRemove 遇 Local／LocalCollide 直接 return false）
 
         // W108 已於 42.23.0-RC2 退役（官方已修：BaseVehicle.adoptParts 尾段自行重綁 models 的 ModelInfo.part）
+
+        // ---- W135 車從背景回來後照明清單仍是舊零件（docs/patches.md 2er）----
+        // 存在理由：lights 只在 createPhysics 建立，收養零件排在它之後，照明又只經 getLightCount／getLightByIndex 讀這份清單。
+        // 全 jar 多一個 adoptParts 呼叫點、adoptParts（或新方法）開始碰 lights、照明改讀別處＝轉紅，重估撤刀。
+        String virtualCls = "zombie/vehicles/VirtualVehicle";
+        String lightRebindCls = "zombie/mdc/VehicleLightRebind";
+        String adoptDesc = "(Lzombie/vehicles/VehicleParts;)V";
+        String fromMetaDesc = "(L" + vehCls + ";)V";
+        String adoptCall = "INVOKEVIRTUAL " + vehCls + ".adoptParts " + adoptDesc;
+        String adoptRedirect = "INVOKESTATIC " + lightRebindCls + ".adoptParts (L" + vehCls + ";" + adoptDesc.substring(1);
+        failed += check("W135 vanilla 前提：全 jar 呼叫 BaseVehicle.adoptParts 的只有 VirtualVehicle.removeFromMeta",
+                jarWideCallers(jar, Opcodes.INVOKEVIRTUAL, vehCls, "adoptParts", adoptDesc)
+                        .equals(List.of(virtualCls + ".removeFromMeta" + fromMetaDesc)));
+        Set<String> lightsUsers = Set.of("<init>", "createPhysics", "getLightCount", "getLightByIndex");
+        failed += check("W135 vanilla 前提：lights 是 ArrayList，BaseVehicle 只有建構子、createPhysics 與兩個讀取方法碰它（實際 "
+                        + fieldUsers(vVeh, "lights") + "）",
+                hasField(vVeh, "lights", "Ljava/util/ArrayList;") && fieldUsers(vVeh, "lights").equals(lightsUsers));
+        ClassNode fixedVeh = classNodeFromJar(jar, vehCls);
+        InsnList touch = new InsnList();
+        touch.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        touch.add(new FieldInsnNode(Opcodes.GETFIELD, vehCls, "lights", "Ljava/util/ArrayList;"));
+        touch.add(new InsnNode(Opcodes.POP));
+        declaredMethod(fixedVeh, "adoptParts", adoptDesc).instructions.insert(touch);
+        failed += check("W135 前提負對照：adoptParts 開始碰 lights（官方修好）會轉紅",
+                !fieldUsers(fixedVeh, "lights").equals(lightsUsers));
+        MethodNode vAddToWorld = declaredMethod(vVeh, "addToWorld", "(Z)V");
+        int physicsAt = firstCallIndex(vAddToWorld, Opcodes.INVOKEVIRTUAL, vehCls, "createPhysics", "()V");
+        int fromMetaAt = firstCallIndex(vAddToWorld, Opcodes.INVOKEVIRTUAL, virtualCls + "Manager", "removeFromMeta", fromMetaDesc);
+        MethodNode vCheckLights = methodFromJar(jar, "zombie/iso/LightingJNI", "checkLights", "()V");
+        failed += check("W135 vanilla 前提：addToWorld 先 createPhysics 才 removeFromMeta；checkLights 經 getLightByIndex 讀清單",
+                physicsAt >= 0 && physicsAt < fromMetaAt
+                && countExactCalls(vCheckLights, Opcodes.INVOKEVIRTUAL, vehCls, "getLightByIndex",
+                        "(I)Lzombie/vehicles/VehiclePart;") == 1);
+        ClassNode vVirtual = classNodeFromJar(jar, virtualCls);
+        ClassNode pVirtual = classNode(distJava, virtualCls);
+        List<String> virtualDiff = new ArrayList<>();
+        for (MethodNode v : vVirtual.methods) {
+            MethodNode p = declaredMethod(pVirtual, v.name, v.desc);
+            if (p == null || !methodText(v).equals(methodText(p))) {
+                virtualDiff.add(v.name + v.desc);
+            }
+        }
+        failed += check("W135 VirtualVehicle 只有 removeFromMeta 不同（實際 " + virtualDiff + "）",
+                virtualDiff.equals(List.of("removeFromMeta" + fromMetaDesc)) && pVirtual.methods.size() == vVirtual.methods.size());
+        failed += check("W135 removeFromMeta 唯一的 adoptParts 同形改道 VehicleLightRebind.adoptParts，其餘指令與 frames 保留",
+                methodText(declaredMethod(vVirtual, "removeFromMeta", fromMetaDesc)).replace(adoptCall, adoptRedirect)
+                        .equals(methodText(declaredMethod(pVirtual, "removeFromMeta", fromMetaDesc))));
+        MethodNode lightRebind = method(distJava, lightRebindCls, "adoptParts", "(L" + vehCls + ";" + adoptDesc.substring(1));
+        failed += check("W135 helper：恰一個 BaseVehicle.adoptParts，方法內沒有 try（原版收養一定做完、例外照原版外拋）",
+                countExactCalls(lightRebind, Opcodes.INVOKEVIRTUAL, vehCls, "adoptParts", adoptDesc) == 1
+                && lightRebind.tryCatchBlocks.isEmpty());
         return failed;
+    }
+
+    /** cn 裡讀寫自己這個欄位的方法名。 */
+    static Set<String> fieldUsers(ClassNode cn, String field) {
+        Set<String> users = new HashSet<>();
+        for (MethodNode m : cn.methods) {
+            if (countFieldTouches(m, cn.name, field) > 0) {
+                users.add(m.name);
+            }
+        }
+        return users;
     }
 
     /** W55 isBoneReparented 快速路徑（AnimationPlayer；PZ_Optimization 也換這個 class，相容版不裝）。 */

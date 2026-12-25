@@ -129,7 +129,7 @@ $recipes = @(
     # 相容版：只裝 42.22 版 PZ_Optimization 不替換的 class（PatchConfig.clientCompat），helper 只帶這幾刀用到的；它 2026-12-18 起的版本連這版都會撞到
     @{ id='client-fixes-compat'; mode='client-compat'; name='客戶端修復・相容版（只含車輛、地圖標記與搬屍體修補）'; nameEn='Client fixes - compatible (vehicle, map marker, corpse carrying only)'; version="v3.13-compat($sourceRef)"; requires=@('core'); group='client-fixes';
        helpers=@('zombie/mdc/PatchInfo.class', 'zombie/mdc/VehicleAnimGate.class', 'zombie/mdc/VehicleAnimGate$PoseState.class',
-                 'zombie/mdc/VehicleClampGuard.class', 'zombie/vehicles/MdcVehicleSinkGuard.class',
+                 'zombie/mdc/VehicleClampGuard.class', 'zombie/vehicles/MdcVehicleSinkGuard.class', 'zombie/mdc/VehicleLightRebind.class',
                  'zombie/mdc/MapSymbolMemo.class', 'zombie/mdc/MapSymbolMemo$Slot.class',
                  'zombie/mdc/CorpseItemBuffer.class') }
 )
@@ -220,6 +220,9 @@ foreach ($key in @('mapsym-digest', 'mapsym-mut', 'mapsym-after')) {
 # W120：在沒有手術的測試 jar 上跑一次原版（20,000 通過、20,001 拋 BufferOverflowException）
 & $JAVA --enable-native-access=ALL-UNNAMED -Xverify:all -cp "$OUT;$TJ" zombie.mdc.CorpseItemBufferTest vanilla
 Assert-Ok 'CorpseItemBufferTest vanilla'
+# W135：在沒有手術的測試 jar 上跑一次原版（收養後照明清單全是舊零件）
+& $JAVA --enable-native-access=ALL-UNNAMED -cp "$OUT;$TJ" zombie.mdc.VehicleLightRebindBehaviorTest vanilla
+Assert-Ok 'VehicleLightRebindBehaviorTest vanilla'
 foreach ($id in @('client-fixes-standard', 'client-fixes-lowmem', 'client-fixes-compat')) {
     $cp = "$OUT;$DIST\checks\$id;$TJ"
     # 相容版只有車輛、W117 與 W120 的修補；貼圖、串流、W55、W57、W68、W84、W100、W116、W124、W126 的 class 不在它的 view 裡，只在完整版測
@@ -271,6 +274,12 @@ foreach ($id in @('client-fixes-standard', 'client-fixes-lowmem', 'client-fixes-
         Assert-Ok "MdcVehicleSinkGuardBehaviorTest $($run[0]) $id"
     }
     # W108（VehicleModelRebindBehaviorTest）已於 42.23.0-RC2 退役（官方已修）
+    # W135：on 與 off 各跑一次（三個變體都裝；off＝kill switch 實跑，收養後照明清單全是舊零件＝原版負對照）
+    foreach ($run in @(@('on', @()), @('off', @('-Dmdc.vehicleLightRebind=off')))) {
+        $jvmArgs = @($run[1])
+        & $JAVA --enable-native-access=ALL-UNNAMED @jvmArgs -cp $cp zombie.mdc.VehicleLightRebindBehaviorTest $run[0]
+        Assert-Ok "VehicleLightRebindBehaviorTest $($run[0]) $id"
+    }
     # W117：on、verify、off 各跑一次（off＝kill switch 實跑）。主情境與之後一幀的摘要必須和原版相同；迴圈進行中改安全屋
     # 成員的那一幀 verify、off 和原版相同，on 必須不同（負對照：記憶真的生效、測試分得出差別）
     foreach ($run in @(@('on', @()), @('verify', @('-Dmdc.mapSymbolMemo=verify')), @('off', @('-Dmdc.mapSymbolMemo=off')))) {

@@ -702,7 +702,7 @@ PZ_Optimization (Workshop 3805285544) also replaces `AnimationPlayer`, `ImageDat
 `WorldStreamer`, `IsoChunk`, `RoomDef` and `FBORenderCutaways` (the version subscribed locally on 2026-10-29 also
 replaces `FBORenderCell`; the 42.22.2 build on GitHub, read on 2026-12-06, also has `IsoGridSquare`; release `b42.22.2-20261128-1554-52286a9f`, checked on 2026-12-14, also has `IsoGameCharacter`, and `LightingJNI` when checked again on 2026-12-22), and only one copy of a class can load. A third mutually exclusive variant,
 `client-fixes-compat` (`PatchConfig.clientCompat()`; the Patcher/LoadCheck/SmokeCheck mode is `client-compat`),
-carries only the BaseVehicle, SymbolsRenderData, WorldMapBaseSymbol and InventoryItem surgery (W54, W61, W65, W117, W120; W62, W63 and W108 were retired because 42.23.0 fixed them, and the XL tree room fix was retired on
+carries only the BaseVehicle, VirtualVehicle (client package 0.3.19 on), SymbolsRenderData, WorldMapBaseSymbol and InventoryItem surgery (W54, W61, W65, W117, W120, W135; W62, W63 and W108 were retired because 42.23.0 fixed them, and the XL tree room fix was retired on
 42.22.2, see [§2bl](#2bl)). Its ClassPatches are taken from `client(false)`, so the surgery is byte-identical to the
 full variants. The texture, streaming, W55, W57, W84, W100, W101, W116, W124 and W126 patches are not in it, and because W68 must lock every call
 site, IsoBuilding, DataRoot and MetaGridPacket are left out too. The agent only transforms classes loaded from the
@@ -7985,6 +7985,31 @@ Console (one line when the first command arrives):
 **Known limit**: a connection that has not joined the server chat yet does not get replies meant only for itself. Vanilla does this for every command and this patch does not change it.
 
 **Retirement**: when TIS limits who gets the reply, or re-evaluate when a SmokeCheck SHA lock turns red. To remove the patch: delete `patcher/game/zombie/mdc/DiceCardReply.java`; the `handleClientCommand` and `receiveReceiveCommand` blocks in `PatchConfig`; the `build.ps1` helper entry and [9zzzi/10]; `patcher/tests/dice-card-reply`; and `checkDiceCardReply` (with its call), `onlyInsns` and `DICE_CARD_LOCKED` in SmokeCheck.
+
+---
+
+<a id="2er"></a>
+## 2er. Single player: walk away with the engine, siren or alarm on, and the headlight switch no longer controls the light on the ground (W135, client, on by default; client package 0.3.19 and later, all three variants)
+
+**Symptom** (single player; TIS [#100379](https://theindiestone.com/forums/topic/100379-42-stable-bug-with-headlights/)): you get out while the engine is running, or with the siren or the alarm on, walk until the vehicle disappears and come back. From then on the headlight switch only changes the dashboard and the look of the lamps. The light on the ground stays as it was when you left: if the headlights were off it never lights up again, if they were on it cannot be switched off. The roof light bar is not affected. It does not happen when the engine, siren and alarm are off before you leave, or when you stay close enough that the vehicle is not unloaded. It does not happen in multiplayer.
+
+**Root cause** (javap on the 42.23.0 jar):
+- The ground is lit from `BaseVehicle.lights`: on every lighting update `LightingJNI.checkLights()V` walks that list through `getLightCount` and `getLightByIndex`. The list is only built in `createPhysics`, from the parts that have a light at that moment.
+- When a vehicle with its engine, siren or alarm on leaves the loaded area, a `VirtualVehicle` keeps simulating it in the background and takes its parts (`VehicleParts`) along. When the player returns, the chunk creates a new `BaseVehicle`. `addToWorld(Z)V` first runs `createPhysics`, which builds `lights` from the new vehicle's own parts; only then does `VirtualVehicleManager.removeFromMeta` → `VirtualVehicle.removeFromMeta` (offset 17) call `BaseVehicle.adoptParts`, which swaps in the parts from the background.
+- In 42.23 `adoptParts` rebinds `models` (our [W108](#2dp) on 42.22) but leaves `lights` alone. Every entry is a replaced part: the headlight switch changes the current parts, the lighting keeps reading the old ones. `addToWorld` only calls `removeFromMeta` in single player (neither a server nor connected to one), so only single player breaks.
+
+**Surgery**: the only `invokevirtual BaseVehicle.adoptParts` in `VirtualVehicle.removeFromMeta` is redirected 1:1 to `VehicleLightRebind.adoptParts(BaseVehicle, VehicleParts)`. It calls vanilla `adoptParts` first (outside any try, so exceptions propagate as in vanilla). If the vehicle now holds a different set of parts, it clears `lights` and rebuilds it with the same loop as `createPhysics`. When the parts did not change, the list is left alone: vanilla's three early returns (null parts, different script, parts that already belong to a vehicle), and `stopUpdatingInMeta` handing the parts back to the vehicle they came from.
+
+**Kill switch**: `-Dmdc.vehicleLightRebind=off` (or `0`) gives vanilla behaviour; restart required. Each rebuild writes one line to console.txt, `[MinidoracatJavaPatch][VehicleLightRebind] rebuilt #<count>: <n> light(s) of <vehicle script>`, once per vehicle returning from the background. If the `lights` field cannot be found (another mod replaced `BaseVehicle`), it logs one line and behaves like vanilla.
+
+**Gates and verification**:
+- Patcher: 1 hit in `VirtualVehicle.removeFromMeta`.
+- SmokeCheck (standard, low-memory, compatible): the reason to exist — only `VirtualVehicle.removeFromMeta` calls `adoptParts` in the whole jar; in `BaseVehicle` only the constructor, `createPhysics`, `getLightCount` and `getLightByIndex` touch `lights` (turns red when TIS handles the list on adoption; with a negative control); `addToWorld` runs `createPhysics` before `removeFromMeta`; `checkLights` reads the list through `getLightByIndex`. After surgery `removeFromMeta` differs only in the redirect and the other `VirtualVehicle` methods are unchanged; the helper has exactly one `adoptParts` call and no try block in that method.
+- `VehicleLightRebindBehaviorTest` (bare JVM, real classes only, through the real `VirtualVehicle.removeFromMeta`; once on the vanilla jar, on and off for each variant): after a vehicle with 12 lights adopts its parts, with the patch on every light is a current part in part order, while off and vanilla keep 12 old parts (negative control). An empty list is filled as well. Adopting twice, a different script, and getting its own parts back do not rebuild.
+
+**Deployment**: client package 0.3.19 and later, all three variants. +1 patched class (`VirtualVehicle`), +1 hit, +1 helper (`zombie/mdc/VehicleLightRebind.class`).
+
+**Retirement**: remove the patch when TIS rebuilds `lights` on adoption and the reason-to-exist checks in SmokeCheck turn red: delete `VehicleLightRebind.java`, `VehicleLightRebindBehaviorTest.java`, the `VirtualVehicle` ClassPatch in `PatchConfig` and its entry in `clientCompat()`, the helper entry and both behaviour test blocks in `build-client.ps1`, and the W135 block and `fieldUsers` in SmokeCheck.
 
 ---
 

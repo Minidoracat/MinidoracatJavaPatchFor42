@@ -2375,6 +2375,20 @@ public final class PatchConfig {
         // 42.23 的 BaseVehicle.adoptParts 尾段已自行遍歷 this.models 把每個 ModelInfo.part 重綁為 this.parts.getPartById(part.getId())。
         // 復活：git checkout b217c7f -- patcher/game-client/zombie/mdc/VehicleModelRebind.java patcher/tests-client/zombie/mdc/VehicleModelRebindBehaviorTest.java
 
+        // ---- W135 單機的車從背景回來後照明清單仍是舊零件，大燈開關管不到地面的光（docs/patches.md 2er）----
+        // 引擎運轉、警笛或警報開著時走遠，車改由 VirtualVehicle 模擬；回來時 BaseVehicle.addToWorld 先跑 createPhysics（照自己的
+        // 零件建好 lights），再經 removeFromMeta 的 adoptParts（javap offset 17，全 jar 唯一呼叫點）換上背景那一份零件。
+        // 42.23 的 adoptParts 重綁 models、不重建 lights，LightingJNI.checkLights 經 getLightByIndex 讀到的一直是舊零件。
+        // 1:1 改道 VehicleLightRebind：先照原版收養，零件真的換了一份才重建 lights。-Dmdc.vehicleLightRebind=off。
+        // PZ_Optimization 不換 VirtualVehicle，三個變體都裝。
+        Patcher.ClassPatch virtualVehicle = new Patcher.ClassPatch("zombie/vehicles/VirtualVehicle");
+        Patcher.MethodOps fromMeta = virtualVehicle.method("removeFromMeta", "(Lzombie/vehicles/BaseVehicle;)V");
+        fromMeta.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
+                "zombie/vehicles/BaseVehicle", "adoptParts", "(Lzombie/vehicles/VehicleParts;)V",
+                "zombie/mdc/VehicleLightRebind", "adoptParts"));
+        fromMeta.expectedHits = 1;
+        patches.add(virtualVehicle);
+
         // 退役（2026-12-07，42.23.0-RC2 官方已修）：W63 doRemove 把本機模擬的車的駕駛移到伺服器舊位置（docs/patches.md 2bz）。
         // 42.23 的 VehiclePacket.doRemove 在 square == null 分支開頭先檢查 vehicle.isNetPlayerAuthorization(Local || LocalCollide)
         // 就直接 return false，不再移動駕駛。復活：git checkout b217c7f -- patcher/game-client/zombie/mdc/VehicleOrphanGuard.java patcher/tests-client/zombie/mdc/VehicleOrphanGuardBehaviorTest.java
@@ -2586,14 +2600,14 @@ public final class PatchConfig {
     }
 
     /**
-     * client-fixes-compat：client() 裡不碰 42.22 版 PZ_Optimization 所換 class 的幾刀——BaseVehicle（W54、W61、W65）、
+     * client-fixes-compat：client() 裡不碰 42.22 版 PZ_Optimization 所換 class 的幾刀——BaseVehicle（W54、W61、W65）、VirtualVehicle（W135）、
      * SymbolsRenderData 與 WorldMapBaseSymbol（W117）、InventoryItem（W120）。2026-12-18 起的 PZ_Optimization 也換 BaseVehicle、
      * InventoryItem 與 clientCore 的 Core，那些版本裝不上相容版，由安裝器核對後拒裝。它也換的貼圖三個 class、WorldStreamer、AnimationPlayer（W55）、
      * IsoChunk、RoomDef、FBORenderCutaways（W57、W68）、FBORenderCell（W84，另含 IsoChunk 建構子）、IsoGridSquare（W116）、IsoGameCharacter（W124）與 LightingJNI（W126）不裝；W68 要鎖住全部呼叫點，所以 IsoBuilding、DataRoot、MetaGridPacket
      * 也不裝。ClassPatch 直接取自 client(false)，手術與完整版逐位相同。
      */
     public static List<Patcher.ClassPatch> clientCompat() {
-        List<String> compat = List.of("zombie/vehicles/BaseVehicle",
+        List<String> compat = List.of("zombie/vehicles/BaseVehicle", "zombie/vehicles/VirtualVehicle",
                 "zombie/worldMap/symbols/SymbolsRenderData",
                 "zombie/worldMap/symbols/WorldMapBaseSymbol", "zombie/inventory/InventoryItem");
         return client(false).stream().filter(p -> compat.contains(p.internalName)).toList();
