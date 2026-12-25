@@ -214,6 +214,7 @@ $helperEntries = @(
     'zombie/mdc/LogLineGuard.class',
     'zombie/mdc/NameGuard.class',
     'zombie/mdc/HutchUnloadGuard.class',
+    'zombie/mdc/DiceCardReply.class',
     'zombie/mdc/PatchInfo.class'
 )
 $manifestLines = foreach ($entry in $helperEntries) {
@@ -1331,6 +1332,17 @@ java -Xverify:all "-Dmdc.hutchUnloadGuard=off" -cp $hugCp zombie.characters.anim
 Assert-Ok "HutchUnloadGuardTest（off，kill switch）"
 java -Xverify:all -cp "$R\work\out;$TJ" zombie.characters.animals.HutchUnloadGuardTest vanilla
 Assert-Ok "HutchUnloadGuardTest（vanilla，jar 原版負對照）"
+
+Write-Host "[9zzzi/10] 骰子與抽牌指令的回覆範圍（W134）：封包表的真回呼收位元組流、真 ChatServer 寫封包，兩條連線各自收；平常的骰子、抽牌與其他指令三種組態都一樣；隨機 20,000 個指令逐個核對回覆的字與收到的人，不是結果的回覆只給打指令的人，off 與 jar 原版必須不成立（負對照）；沒有角色、還沒加入聊天的連線；記 log 拋例外..."
+$dcrCp = "$R\work\out;$R\dist\java;$TJ"
+java -Xverify:all -cp $dcrCp zombie.mdc.DiceCardReplyTest on
+Assert-Ok "DiceCardReplyTest（on，出貨組態）"
+java -Xverify:all "-Dmdc.diceCardReply=off" -cp $dcrCp zombie.mdc.DiceCardReplyTest off
+Assert-Ok "DiceCardReplyTest（off，kill switch）"
+java -Xverify:all -cp $dcrCp zombie.mdc.DiceCardReplyTest logthrow
+Assert-Ok "DiceCardReplyTest（logthrow，日誌一寫就拋例外）"
+java -Xverify:all -cp "$R\work\out;$TJ" zombie.mdc.DiceCardReplyTest vanilla
+Assert-Ok "DiceCardReplyTest（vanilla，jar 原版負對照）"
 
 Write-Host "[10/10] entity removal 尺度 benchmark（時間只報告，不設機器相依閾值）..."
 java -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.FastIdentityArrayRemovalBenchmark

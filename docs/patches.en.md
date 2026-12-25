@@ -7954,6 +7954,40 @@ Console (one line the first time an animal is unloaded, then only on a cancel; t
 
 ---
 
+<a id="2eq"></a>
+## 2eq. Who sees replies to the dice and card commands (W134, server, default on)
+
+Stronger server-side validation: a reply that is not a dice or card result goes only to the player who typed the command. Actual results keep vanilla's audience. For dedicated servers. Vanilla has a gap in server-side validation here; the details are not published.
+
+**What the player sees**: dice and card results look the same as before, and the ones vanilla shows to everyone are still shown to everyone; every other reply is seen only by the player who typed the command, with the same text as in vanilla. Admin commands typed in the game also pass through here, and as in vanilla their replies go only to the admin who typed them. The server console, RCON and the built-in Discord link do not pass through here.
+
+**Surgery** (4 patch sites on the existing `GameServer` ClassPatch, all same-shape redirects):
+- In `handleClientCommand` the calls that produce a result, `ServerOptions.getRandomCard()` (javap offset 127) and `Rand.Next(int)` (offset 203), are redirected to `DiceCardReply.card` and `roll`: vanilla is called first, then the helper notes that this command has a result.
+- In `receiveReceiveCommand` the two `String.startsWith(String)` calls (offsets 53 and 67) are redirected to `DiceCardReply.startsWith`: only when this command has a result does it compare as vanilla does; otherwise it returns false and vanilla replies only to the player who typed the command. The comparison and the logging come after the note is cleared, so it does not carry over to the next command when the comparison fails or logging throws.
+
+Parsing, the number rolled, the card drawn and the reply text are all vanilla's; the patch does not parse the command text itself, it only looks at whether vanilla really produced a result this time. The server receives this packet only on the main thread, and producing the result and choosing the recipients happen within one call, so the note is a plain static field.
+
+Console (one line when the first command arrives):
+
+```text
+[MinidoracatJavaPatch][DiceCardReply] 首次生效 mode=<on|off>（-Dmdc.diceCardReply=on|off）
+```
+
+**Switch**: `-Dmdc.diceCardReply=on|off`, default on (also for unknown values), needs a restart. `off` (or `0`) is vanilla.
+
+**Guards and verification**:
+- SmokeCheck: SHA locks on `handleClientCommand`, `receiveReceiveCommand` and both overloads of `ChatServer.sendMessageToServerChat`, each with a negative control. After surgery only the redirects differ. In the whole jar only `receiveReceiveCommand` calls `handleClientCommand`, only the packet table refers to `receiveReceiveCommand`, and only the main loop calls `mainLoopDealWithNetData`, which handles the packets. Helper contract (`roll` and `card` are compared instruction by instruction: the argument goes to vanilla unchanged, the note is made, the value is returned unchanged; and what the logging catch covers), with negative controls.
+- `DiceCardReplyTest` (`build.ps1` [9zzzi/10]; four JVMs: on, off, logthrow, vanilla jar; argv self-checked): the real callback from the packet table parses the command from bytes, the real `ChatServer` writes the packets, and two connections receive them separately. Ordinary dice, card and other commands behave the same in all three configurations. Of 20,000 random commands with a fixed seed, 1,056 have a result; with the patch on, none of the replies to the other 18,944 reaches the other player, while off and the vanilla jar fail that check (negative control) and match each other reply by reply. The text of replies that are not results, and whether a result is sent to the other player, have the same SHA-256 in all three. Connections without a character and connections not in the chat yet are tested as well. logthrow (a dice command and a card command each as the first command after startup): when logging throws, the result is still sent; an `OutOfMemoryError` is still thrown to the caller; the next command is not affected.
+- In-game test (dedicated server 42.23.0, two clients): one round each on vanilla, with the patch off and with the patch on; the scenario is not published. The vanilla and off rounds PASS. The on round passed 33 of 34 checks. The one that failed is the total message count on one client (14 received, 13 expected): the scenario left out the receipt an admin gets for their own announcement. Comparing both clients' logs afterwards, message by message, the authors, texts and order all match; the round was not repeated. The on round used a build from before W133 was merged; the two classes this patch touches, `GameServer` and `DiceCardReply`, are byte-identical. Each round has 8 dice and card results, and both players receive the same text in all three rounds. Each round has 4 replies that are not results (2 per player): with the patch on none reaches the other player, while on vanilla and with the patch off all 4 do (negative control). Unknown commands, admin commands, the admin announcement and RCON are the same in all three rounds.
+
+**Deployment**: the manifest gains `zombie/mdc/DiceCardReply.class`, and `zombie/network/GameServer.class` changes (100 patched classes, 346 patch sites, 139 helpers). Server package only.
+
+**Known limit**: a connection that has not joined the server chat yet does not get replies meant only for itself. Vanilla does this for every command and this patch does not change it.
+
+**Retirement**: when TIS limits who gets the reply, or re-evaluate when a SmokeCheck SHA lock turns red. To remove the patch: delete `patcher/game/zombie/mdc/DiceCardReply.java`; the `handleClientCommand` and `receiveReceiveCommand` blocks in `PatchConfig`; the `build.ps1` helper entry and [9zzzi/10]; `patcher/tests/dice-card-reply`; and `checkDiceCardReply` (with its call), `onlyInsns` and `DICE_CARD_LOCKED` in SmokeCheck.
+
+---
+
 <a id="3"></a>
 ## 3. Post-deployment verification checklist
 

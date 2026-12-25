@@ -1125,6 +1125,23 @@ public final class PatchConfig {
                 "zombie/core/logger/ZLogger", "write", "(Ljava/lang/String;)V", commandLog, "write"));
         commandIngress.expectedHits = 2;
 
+        // W134：骰子與抽牌指令的回覆範圍（docs/patches.md 2eq）。handleClientCommand 裡產生結果的 getRandomCard()（javap offset 127）與
+        // Rand.Next(int)（offset 203）改道 DiceCardReply 記下有結果；receiveReceiveCommand 的兩個 startsWith（offset 53、67）
+        // 改道同名 helper，沒有結果就只回給打指令的人。解析、結果與文字都是原版的。kill switch -Dmdc.diceCardReply=on|off，預設 on。
+        String diceCard = "zombie/mdc/DiceCardReply";
+        Patcher.MethodOps clientCommand = gameServer.method("handleClientCommand",
+                "(Ljava/lang/String;Lzombie/core/raknet/UdpConnection;)Ljava/lang/String;");
+        clientCommand.redirects.add(new Patcher.Site(Opcodes.INVOKESTATIC,
+                "zombie/network/ServerOptions", "getRandomCard", "()Ljava/lang/String;", diceCard, "card"));
+        clientCommand.redirects.add(new Patcher.Site(Opcodes.INVOKESTATIC,
+                "zombie/core/random/Rand", "Next", "(I)I", diceCard, "roll"));
+        clientCommand.expectedHits = 2;
+        Patcher.MethodOps commandReply = gameServer.method("receiveReceiveCommand",
+                "(Lzombie/core/network/ByteBufferReader;Lzombie/core/raknet/UdpConnection;S)V");
+        commandReply.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
+                "java/lang/String", "startsWith", "(Ljava/lang/String;)Z", diceCard, "startsWith"));
+        commandReply.expectedHits = 2;
+
         // W130：紀錄檔寫滿時留舊檔（docs/patches.md 2em）。checkSizeUnsafe 看到檔案超過 10000 KB 才呼叫的 recreateLogFileUnsafe()
         //（javap offset 21，清空重開）改道 LogRotate.roll：先複製成 <檔名>.txt.N，換上接在後面寫的新串流，再把原檔截短。
         // 沒寫滿時走的指令和原版一樣。kill switch -Dmdc.logRotate=on|off，預設 on；off 呼叫原版那個方法。

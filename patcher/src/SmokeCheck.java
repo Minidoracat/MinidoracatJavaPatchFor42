@@ -4212,6 +4212,7 @@ public final class SmokeCheck {
         failed += checkLogLineGuard(jar, distJava);
         failed += checkNameGuard(jar, distJava);
         failed += checkHutchUnload(jar, distJava);
+        failed += checkDiceCardReply(jar, distJava);
         failed += checkListingQuery(jar, distJava);
         failed += checkVehicleUpdateCuts(jar, distJava);
         failed += checkAnimalCuts(jar, distJava);
@@ -13654,6 +13655,77 @@ public final class SmokeCheck {
     private static String hutchUnloadViolations(ClassNode h) {
         return handlerViolations(h, Set.of("cancelEnterHutch", "say"), c -> c.owner.equals("zombie/debug/DebugLog")
                 || c.owner.equals("zombie/characters/animals/behavior/BaseAnimalBehavior") || c.name.equals("vanillaWouldEnter"));
+    }
+
+    /** W134：哪裡產生結果、之後直接返回、依序比對兩個指令名、兩條回覆各送給誰，helper 都靠這些原版本體。 */
+    static final String[][] DICE_CARD_LOCKED = {
+            {"zombie/network/GameServer", "handleClientCommand", "(Ljava/lang/String;Lzombie/core/raknet/UdpConnection;)Ljava/lang/String;",
+                    "2bf82f77d441683310656702c9cfa13996ca870f4c633c5d100375a8b01fdda4"},
+            {"zombie/network/GameServer", "receiveReceiveCommand", "(Lzombie/core/network/ByteBufferReader;Lzombie/core/raknet/UdpConnection;S)V",
+                    "44b94ebdbbc7b915c787c6e4572f0f56140dae625ca2ff2baaa8be148585896d"},
+            {"zombie/network/chat/ChatServer", "sendMessageToServerChat", "(Ljava/lang/String;)V",
+                    "a36ee46af5fd7f9e2bef3aa617677485d6ae8a83fbbf4b697fcc3942238a065d"},
+            {"zombie/network/chat/ChatServer", "sendMessageToServerChat", "(Lzombie/core/raknet/UdpConnection;Ljava/lang/String;)V",
+                    "83369a175060030ee353454c9437f24c07fb6aee598bce66b2d5d3d739e817d8"},
+    };
+
+    /** W134 骰子與抽牌指令的回覆範圍（docs/patches.md 2eq）。 */
+    static int checkDiceCardReply(Path jar, Path distJava) throws Exception {
+        String gs = "zombie/network/GameServer";
+        String helper = "zombie/mdc/DiceCardReply";
+        String make = DICE_CARD_LOCKED[0][2];
+        String receive = DICE_CARD_LOCKED[1][2];
+        String str = "Ljava/lang/String;";
+        String card = insnLine("INVOKESTATIC zombie/network/ServerOptions.getRandomCard ()" + str);
+        String roll = insnLine("INVOKESTATIC zombie/core/random/Rand.Next (I)I");
+        int failed = shaLocks(jar, "W134", DICE_CARD_LOCKED);
+        String vanilla = methodText(methodFromJar(jar, gs, "handleClientCommand", make));
+        String want = vanilla.replace(card, insnLine("INVOKESTATIC " + helper + ".card ()" + str)).replace(roll, insnLine("INVOKESTATIC " + helper + ".roll (I)I"));
+        failed += check("W134 手術後：handleClientCommand 只把 getRandomCard 與 Rand.Next(int) 各恰一處同形改道，其餘指令與 frames 不變",
+                hasOnce(vanilla, card) && hasOnce(vanilla, roll) && methodText(method(distJava, gs, "handleClientCommand", make)).equals(want));
+        failed += check("W134 手術後：receiveReceiveCommand 只把兩個 startsWith 同形改道，其餘指令與 frames 不變", onlyRedirected(jar, distJava, gs,
+                "receiveReceiveCommand", receive, "INVOKEVIRTUAL java/lang/String.startsWith (" + str + ")Z", "INVOKESTATIC " + helper + ".startsWith (" + str + str + ")Z", 2));
+        failed += check("W134 負對照：原版兩個方法跑手術後斷言必失敗", !vanilla.equals(want)
+                && !methodText(methodFromJar(jar, gs, "receiveReceiveCommand", receive)).contains(helper));
+        List<String> made = new ArrayList<>(), received = new ArrayList<>(), dealt = new ArrayList<>();
+        for (ClassNode cn : JarIndex.load(jar).classes().values()) {
+            made.addAll(ClientModuleCheck.refs(cn, gs, "handleClientCommand"));
+            received.addAll(ClientModuleCheck.refs(cn, gs, "receiveReceiveCommand"));
+            dealt.addAll(ClientModuleCheck.refs(cn, gs, "mainLoopDealWithNetData"));
+        }
+        String main = gs + ".main([Ljava/lang/String;)V call";
+        failed += check("W134 vanilla 前提：全 jar 只有 receiveReceiveCommand 呼叫 handleClientCommand，它只由封包表引用；收包的 mainLoopDealWithNetData 只有主迴圈呼叫"
+                + "（同一個執行緒，記號才不必分執行緒）；實際=" + made + received + dealt, made.equals(List.of(gs + ".receiveReceiveCommand" + receive + " call"))
+                && received.equals(List.of("zombie/network/PacketTypes$PacketType.<clinit>()V indy")) && dealt.equals(List.of(main, main, main)));
+
+        ClassNode h = classNode(distJava, helper);
+        String mark = "PUTSTATIC " + helper + ".result : " + str;
+        String[] rolls = {"ILOAD 0", roll.strip(), "ISTORE 1", "LDC \"roll\"", mark, "ILOAD 1", "IRETURN"};
+        failed += check("W134 helper 契約：roll、card 只有「參數原樣交給原版、記號、原樣傳回」這幾條指令，沒有 try；記 log 只接 RuntimeException＋LinkageError" + logHandlerViolations(h),
+                onlyInsns(declaredMethod(h, "roll", "(I)I"), rolls)
+                        && onlyInsns(declaredMethod(h, "card", "()" + str), card.strip(), "ASTORE 0", "LDC \"card\"", mark, "ALOAD 0", "ARETURN")
+                        && logHandlerViolations(h).isEmpty());
+        ClassNode widened = classNode(distJava, helper), narrowed = classNode(distJava, helper);
+        method(widened, "announce").tryCatchBlocks.getFirst().type = "java/lang/Throwable";
+        method(narrowed, "announce").tryCatchBlocks.removeIf(t -> "java/lang/LinkageError".equals(t.type));
+        boolean red = !logHandlerViolations(widened).isEmpty() && !logHandlerViolations(narrowed).isEmpty();
+        for (int slot : new int[]{0, 1}) {   // 交給原版的上限、傳回的點數各換成常數
+            MethodNode fixed = declaredMethod(classNode(distJava, helper), "roll", "(I)I");
+            for (AbstractInsnNode in : fixed.instructions) {
+                if (in.getOpcode() == Opcodes.ILOAD && ((org.objectweb.asm.tree.VarInsnNode) in).var == slot) {
+                    fixed.instructions.set(in, new org.objectweb.asm.tree.InsnNode(Opcodes.ICONST_1));
+                    break;
+                }
+            }
+            red &= !onlyInsns(fixed, rolls);
+        }
+        failed += check("W134 helper 契約負對照：上限或點數換成常數、catch 放寬成 Throwable、拿掉 LinkageError 都會紅", red);
+        return failed;
+    }
+
+    /** 方法恰好是這幾條指令（不看行號與堆疊大小；有 try 也不相同）。 */
+    private static boolean onlyInsns(MethodNode m, String... want) {
+        return methodText(m).lines().filter(l -> l.startsWith("    ") && !l.matches(" +(LINENUMBER|MAX).*")).map(String::strip).toList().equals(List.of(want));
     }
 
     private SmokeCheck() {}

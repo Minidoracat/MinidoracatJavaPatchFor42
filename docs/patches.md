@@ -7075,6 +7075,40 @@ console（第一次卸載到動物時印一行，之後取消才印；前 20 行
 
 ---
 
+<a id="2eq"></a>
+## 2eq. 骰子與抽牌指令的回覆範圍（W134，server，預設 on）
+
+強化伺服器端驗證：不是骰子或抽牌結果的回覆，只回給打指令的人；真正的結果，看得到的人和原版一樣。適用專用伺服器。原版在這裡的伺服器端驗證有缺口，細節不在公開文件描述。
+
+**玩家看到什麼**：骰子與抽牌的結果和以前一樣，原版會給所有人看的照樣所有人看得到；其他回覆只有打指令的人看得到，文字和原版相同。遊戲裡打的管理員指令也走這裡，回覆照原版只給打的人；伺服器主控台、RCON 與內建 Discord 不經過這裡。
+
+**手術**（4 個命中點，沿用 `GameServer` ClassPatch，都是同形改道）：
+- `handleClientCommand` 產生結果的 `ServerOptions.getRandomCard()`（javap offset 127）與 `Rand.Next(int)`（offset 203）改道 `DiceCardReply.card`、`roll`：先呼叫原版，再記下這一次有結果。
+- `receiveReceiveCommand` 的兩個 `String.startsWith(String)`（offset 53、67）改道 `DiceCardReply.startsWith`：這一次有結果才照原版比對，沒有就回 false，由原版只回給打指令的人。記號清掉之後才比對與印 log，比對不符或 log 拋例外時不會留到下一個指令。
+
+指令怎麼解析、骰出幾點、抽到哪張、回覆的文字都是原版的；修補不另外解析指令文字，只看原版這一次有沒有真的產生結果。伺服器只在主執行緒收這種封包，從產生結果到決定回給誰是同一個呼叫，記號用普通的 static 欄位。
+
+console（第一次有人打指令時印一行）：
+
+```text
+[MinidoracatJavaPatch][DiceCardReply] 首次生效 mode=<on|off>（-Dmdc.diceCardReply=on|off）
+```
+
+**開關**：`-Dmdc.diceCardReply=on|off`，預設 on（未知值也是），需重啟。`off`（或 `0`）照原版。
+
+**守門與驗證**：
+- SmokeCheck：`handleClientCommand`、`receiveReceiveCommand` 與 `ChatServer.sendMessageToServerChat` 兩個多載的本體 SHA 鎖，各配負對照；手術後只差改道點；全 jar 只有 `receiveReceiveCommand` 呼叫 `handleClientCommand`，它只由封包表引用，收包的 `mainLoopDealWithNetData` 只有主迴圈呼叫；helper 契約（`roll`、`card` 的指令逐條比對：參數原樣交給原版、記號、原樣傳回；記 log 的 catch 範圍），含負對照。
+- `DiceCardReplyTest`（`build.ps1` [9zzzi/10]，on、off、logthrow、jar 原版四個 JVM，自驗 argv）：封包表裡的真回呼從位元組解析指令，真的 `ChatServer` 寫封包，兩條連線各自收。平常的骰子、抽牌與其他指令三種組態都一樣；種子固定的隨機指令 20,000 個，1,056 個有結果，其餘 18,944 個的回覆在 on 沒有一則送到別人那裡，off 與 jar 原版不成立（負對照），而且兩者逐則送給誰都相同；結果以外的回覆文字、結果有沒有送給別人，三種組態的 SHA-256 相同。沒有角色的連線與還沒加入聊天的連線也各測一段。logthrow（骰子、抽牌各當一次開服後的第一個指令）：記 log 拋例外時結果照樣送出，拋 `OutOfMemoryError` 時照常外拋，下一個指令都不受影響。
+- 實機 E2E（專用伺服器 42.23.0、2 個客戶端）：原版、關閉、開啟各 1 輪，情境不公開。原版與關閉兩輪 PASS。開啟那輪 34 項檢查過 33 項，沒過的是一個客戶端的總則數（收到 14 則，情境寫 13 則）：情境少算了管理員公告給本人的 1 則回條；事後拿兩邊的紀錄逐則比對，作者、內容與順序都相符，沒有重跑。開啟那輪用的是併入 W133 之前的建置，這一刀改到的 `GameServer` 與 `DiceCardReply` 逐位元相同。骰子與抽牌的結果每輪 8 則，三輪都是兩邊逐字相同。不是結果的回覆每輪 4 則（一人 2 則）：開啟時沒有一則送到另一個人那裡，原版與關閉時 4 則都送到（負對照）。認不得的指令、管理員指令、管理員公告與 RCON 三輪相同。
+
+**部署**：manifest 新增 `zombie/mdc/DiceCardReply.class`，`zombie/network/GameServer.class` 換新（100 個 patched class、346 個命中點、139 個 helper）。只進伺服器包。
+
+**已知限制**：還沒加入伺服器聊天的連線收不到只回本人的回覆，原版對每一個指令都是這樣，這一刀不改。
+
+**退場**：官方自己限制回覆的範圍，或 SmokeCheck 的 SHA 鎖轉紅時重估。撤刀步驟：刪 `patcher/game/zombie/mdc/DiceCardReply.java`、`PatchConfig` 的 `handleClientCommand` 與 `receiveReceiveCommand` 兩段、`build.ps1` helper 清單一筆與 [9zzzi/10]、`patcher/tests/dice-card-reply`、SmokeCheck 的 `checkDiceCardReply`（連呼叫點）、`onlyInsns`、`DICE_CARD_LOCKED`。
+
+---
+
 <a id="3"></a>
 ## 3. 部署後驗證清單
 
