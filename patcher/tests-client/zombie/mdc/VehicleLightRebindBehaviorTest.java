@@ -51,30 +51,46 @@ public final class VehicleLightRebindBehaviorTest {
         failed += check("再收養一次（零件已經是這台車的，原版提早 return）：清單不變、不重建",
                 drawn(car).equals(lights(on ? adopted : own)) && rebuilt(on ? 1 : 0));
 
-        BaseVehicle bare = car(script, 0);
-        VirtualVehicle lit = meta(script, 2);
-        lit.removeFromMeta(bare);
-        failed += check("清單原本是空的：" + (on ? "照收養的零件補上 2 顆" : "仍是空的（原版負對照）"),
-                drawn(bare).equals(on ? lights(lit.getParts()) : List.of()) && rebuilt(on ? 2 : 0));
+        failed += adopt("清單原本是空的，收養 2 顆燈的零件", car(script, 0), meta(script, 2), 2);
+        failed += adopt("清單原本有 2 顆，收養沒有燈的零件", car(script, 2), meta(script, 0), 3);
 
         BaseVehicle other = car(TestObjects.alloc(VehicleScript.class), 2);
-        VehicleParts otherOwn = other.getParts();
-        meta(script, 2).removeFromMeta(other);
-        failed += check("腳本不同（原版不收養）：零件與清單不變、不重建",
-                other.getParts() == otherOwn && drawn(other).equals(lights(otherOwn)) && rebuilt(on ? 2 : 0));
+        failed += keeps("腳本不同", other, meta(script, 2));
+        VirtualVehicle empty = meta(script, 0);
+        TestObjects.set(VirtualVehicle.class, empty, "parts", null);
+        failed += keeps("背景車沒有零件", car(script, 2), empty);
 
         BaseVehicle same = car(script, 2);
+        same.addedToWorld = false;
         VirtualVehicle back = meta(script, 0);
         same.getParts().setOwner(back);
         TestObjects.set(VirtualVehicle.class, back, "parts", same.getParts());
         back.removeFromMeta(same);
         failed += check("拿回自己的零件（stopUpdatingInMeta 那條路）：owner 換回車、清單不變、不重建",
-                same.getParts().getOwner() == same && drawn(same).equals(lights(same.getParts())) && rebuilt(on ? 2 : 0));
+                same.getParts().getOwner() == same && drawn(same).equals(lights(same.getParts())) && rebuilt(on ? 3 : 0));
 
         if (failed > 0) {
             System.exit(1);
         }
         System.out.println("VehicleLightRebind 行為驗證全數通過（" + mode + "）");
+    }
+
+    /** 換了一份零件：車與零件互相認得，on 時清單換成新的那份並記第 {@code count} 次重建。 */
+    private static int adopt(String what, BaseVehicle car, VirtualVehicle meta, int count) {
+        VehicleParts own = car.getParts();
+        VehicleParts adopted = meta.getParts();
+        meta.removeFromMeta(car);
+        return check(what + "：" + (on ? "清單換成新的" : "清單還是舊的（原版負對照）"),
+                car.getParts() == adopted && adopted.getOwner() == car
+                        && drawn(car).equals(lights(on ? adopted : own)) && rebuilt(on ? count : 0));
+    }
+
+    /** 原版提早 return、不收養：零件與清單都不變，也不重建。 */
+    private static int keeps(String what, BaseVehicle car, VirtualVehicle meta) {
+        VehicleParts own = car.getParts();
+        meta.removeFromMeta(car);
+        return check(what + "（原版不收養）：零件與清單不變、不重建",
+                car.getParts() == own && drawn(car).equals(lights(own)) && rebuilt(on ? 3 : 0));
     }
 
     private static boolean rebuilt(int want) {
@@ -100,7 +116,7 @@ public final class VehicleLightRebindBehaviorTest {
         return out;
     }
 
-    /** chunk 新建的車：清單照自己的零件建好（createPhysics 之後的狀態）。 */
+    /** chunk 新建、正在 addToWorld 的車：清單照自己的零件建好（createPhysics 之後的狀態）。 */
     private static BaseVehicle car(VehicleScript script, int lights) throws Exception {
         BaseVehicle car = TestObjects.alloc(BaseVehicle.class);
         VehicleParts parts = parts(car, lights);
@@ -110,6 +126,7 @@ public final class VehicleLightRebindBehaviorTest {
         TestObjects.set(BaseVehicle.class, car, "lightbarSirenMode", new LightbarSirenMode());
         TestObjects.set(BaseVehicle.class, car, "parts", parts);
         TestObjects.set(BaseVehicle.class, car, "lights", new ArrayList<>(lights(parts)));
+        car.addedToWorld = true;
         return car;
     }
 

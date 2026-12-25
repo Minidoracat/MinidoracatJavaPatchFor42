@@ -4752,37 +4752,38 @@ public final class SmokeCheck {
         // W108 已於 42.23.0-RC2 退役（官方已修：BaseVehicle.adoptParts 尾段自行重綁 models 的 ModelInfo.part）
 
         // ---- W135 車從背景回來後照明清單仍是舊零件（docs/patches.md 2er）----
-        // 存在理由：lights 只在 createPhysics 建立，收養零件排在它之後，照明又只經 getLightCount／getLightByIndex 讀這份清單。
-        // 全 jar 多一個 adoptParts 呼叫點、adoptParts（或新方法）開始碰 lights、照明改讀別處＝轉紅，重估撤刀。
+        // 存在理由：lights 只在 createPhysics 建立，addToWorld 收養零件排在它之後，照明又只經 getLightCount／getLightByIndex 讀這份清單。
+        // helper 照抄 createPhysics 的迴圈，所以這條路上的原版方法全部鎖本體；BaseVehicle 別處開始碰 lights、
+        // adoptParts 多一個參照、照明改讀別處＝轉紅，重估撤刀。
         String virtualCls = "zombie/vehicles/VirtualVehicle";
         String lightRebindCls = "zombie/mdc/VehicleLightRebind";
         String adoptDesc = "(Lzombie/vehicles/VehicleParts;)V";
         String fromMetaDesc = "(L" + vehCls + ";)V";
         String adoptCall = "INVOKEVIRTUAL " + vehCls + ".adoptParts " + adoptDesc;
         String adoptRedirect = "INVOKESTATIC " + lightRebindCls + ".adoptParts (L" + vehCls + ";" + adoptDesc.substring(1);
-        failed += check("W135 vanilla 前提：全 jar 呼叫 BaseVehicle.adoptParts 的只有 VirtualVehicle.removeFromMeta",
-                jarWideCallers(jar, Opcodes.INVOKEVIRTUAL, vehCls, "adoptParts", adoptDesc)
-                        .equals(List.of(virtualCls + ".removeFromMeta" + fromMetaDesc)));
-        Set<String> lightsUsers = Set.of("<init>", "createPhysics", "getLightCount", "getLightByIndex");
-        failed += check("W135 vanilla 前提：lights 是 ArrayList，BaseVehicle 只有建構子、createPhysics 與兩個讀取方法碰它（實際 "
-                        + fieldUsers(vVeh, "lights") + "）",
-                hasField(vVeh, "lights", "Ljava/util/ArrayList;") && fieldUsers(vVeh, "lights").equals(lightsUsers));
-        ClassNode fixedVeh = classNodeFromJar(jar, vehCls);
-        InsnList touch = new InsnList();
-        touch.add(new VarInsnNode(Opcodes.ALOAD, 0));
-        touch.add(new FieldInsnNode(Opcodes.GETFIELD, vehCls, "lights", "Ljava/util/ArrayList;"));
-        touch.add(new InsnNode(Opcodes.POP));
-        declaredMethod(fixedVeh, "adoptParts", adoptDesc).instructions.insert(touch);
-        failed += check("W135 前提負對照：adoptParts 開始碰 lights（官方修好）會轉紅",
-                !fieldUsers(fixedVeh, "lights").equals(lightsUsers));
-        MethodNode vAddToWorld = declaredMethod(vVeh, "addToWorld", "(Z)V");
-        int physicsAt = firstCallIndex(vAddToWorld, Opcodes.INVOKEVIRTUAL, vehCls, "createPhysics", "()V");
-        int fromMetaAt = firstCallIndex(vAddToWorld, Opcodes.INVOKEVIRTUAL, virtualCls + "Manager", "removeFromMeta", fromMetaDesc);
-        MethodNode vCheckLights = methodFromJar(jar, "zombie/iso/LightingJNI", "checkLights", "()V");
-        failed += check("W135 vanilla 前提：addToWorld 先 createPhysics 才 removeFromMeta；checkLights 經 getLightByIndex 讀清單",
-                physicsAt >= 0 && physicsAt < fromMetaAt
-                && countExactCalls(vCheckLights, Opcodes.INVOKEVIRTUAL, vehCls, "getLightByIndex",
-                        "(I)Lzombie/vehicles/VehiclePart;") == 1);
+        failed += shaLocks(jar, "W135", new String[][]{
+                {vehCls, "createPhysics", "(Z)V", "e1ede894c1f5f68c7758ed217addb10e284ba2aa8a814e6ce6c1cb21da294262"},
+                {vehCls, "addToWorld", "(Z)V", "367d2b7228426e5329401f6c89f79a096bcb7fa36da3998841eb285e8844d019"},
+                {vehCls, "adoptParts", adoptDesc, "08d3e38cdda47e89eefc9e03d51cef139b9de5410c426b3dc3343a2dd818f365"},
+                {vehCls, "getParts", "()Lzombie/vehicles/VehicleParts;", "57203f3a4b390214a1c23a4378ecb29977211504113549f6d39abeced0526caf"},
+                {vehCls, "getLightCount", "()I", "034b96beaad5371825b00d6659a135afe72064f516a5be95175543b656060182"},
+                {vehCls, "getLightByIndex", "(I)Lzombie/vehicles/VehiclePart;", "7f76156b770e87c57cf8c10e7ec02effcca43a8445f21ce17841aae7a0c0a936"},
+                {virtualCls, "removeFromMeta", fromMetaDesc, "9fb8ba66b072865917059db8dbb7b3a90ae92ad62933a51e814c76d64ec19398"},
+        });
+        List<String> adoptRefs = new ArrayList<>();
+        for (ClassNode cn : JarIndex.load(jar).classes().values()) {
+            adoptRefs.addAll(ClientModuleCheck.refs(cn, vehCls, "adoptParts"));
+        }
+        failed += check("W135 vanilla 前提：全 jar 只有 VirtualVehicle.removeFromMeta 引用 BaseVehicle.adoptParts（實際 " + adoptRefs + "）",
+                adoptRefs.equals(List.of(virtualCls + ".removeFromMeta" + fromMetaDesc + " call")));
+        Set<String> lightsRefs = new java.util.TreeSet<>(ClientModuleCheck.refs(vVeh, vehCls, "lights"));
+        failed += check("W135 vanilla 前提：lights 是 ArrayList，BaseVehicle 只有建構子、createPhysics 與兩個讀取方法碰它（實際 " + lightsRefs + "）",
+                hasField(vVeh, "lights", "Ljava/util/ArrayList;") && lightsRefs.equals(Set.of(
+                        vehCls + ".<init>(Lzombie/iso/IsoCell;)V field", vehCls + ".createPhysics(Z)V field",
+                        vehCls + ".getLightCount()I field", vehCls + ".getLightByIndex(I)Lzombie/vehicles/VehiclePart; field")));
+        failed += check("W135 vanilla 前提：checkLights 經 getLightByIndex 讀清單",
+                countExactCalls(methodFromJar(jar, "zombie/iso/LightingJNI", "checkLights", "()V"), Opcodes.INVOKEVIRTUAL, vehCls,
+                        "getLightByIndex", "(I)Lzombie/vehicles/VehiclePart;") == 1);
         ClassNode vVirtual = classNodeFromJar(jar, virtualCls);
         ClassNode pVirtual = classNode(distJava, virtualCls);
         List<String> virtualDiff = new ArrayList<>();
@@ -4801,18 +4802,13 @@ public final class SmokeCheck {
         failed += check("W135 helper：恰一個 BaseVehicle.adoptParts，方法內沒有 try（原版收養一定做完、例外照原版外拋）",
                 countExactCalls(lightRebind, Opcodes.INVOKEVIRTUAL, vehCls, "adoptParts", adoptDesc) == 1
                 && lightRebind.tryCatchBlocks.isEmpty());
+        MethodNode lightLog = method(distJava, lightRebindCls, "log", "(Ljava/lang/String;)V");
+        failed += check("W135 helper：診斷行只吞 RuntimeException 與 LinkageError，不讓它中斷收養之後的原版步驟",
+                countExactCalls(lightLog, Opcodes.INVOKESTATIC, "zombie/debug/DebugLog", "log", "(Ljava/lang/String;)V") == 1
+                && java.util.Arrays.stream(lightLog.instructions.toArray())
+                        .filter(in -> isCall(in, Opcodes.INVOKESTATIC, "zombie/debug/DebugLog", "log", "(Ljava/lang/String;)V"))
+                        .allMatch(in -> handlersAt(lightLog, in).equals(Set.of("java/lang/RuntimeException", "java/lang/LinkageError"))));
         return failed;
-    }
-
-    /** cn 裡讀寫自己這個欄位的方法名。 */
-    static Set<String> fieldUsers(ClassNode cn, String field) {
-        Set<String> users = new HashSet<>();
-        for (MethodNode m : cn.methods) {
-            if (countFieldTouches(m, cn.name, field) > 0) {
-                users.add(m.name);
-            }
-        }
-        return users;
     }
 
     /** W55 isBoneReparented 快速路徑（AnimationPlayer；PZ_Optimization 也換這個 class，相容版不裝）。 */

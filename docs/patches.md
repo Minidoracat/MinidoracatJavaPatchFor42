@@ -7125,12 +7125,12 @@ console（第一次有人打指令時印一行）：
 
 **守門與驗證**：
 - Patcher：`VirtualVehicle.removeFromMeta` 1 個命中點。
-- SmokeCheck（標準、省記憶體、相容版）：存在理由——全 jar 呼叫 `adoptParts` 的只有 `VirtualVehicle.removeFromMeta`；`BaseVehicle` 裡碰 `lights` 的只有建構子、`createPhysics`、`getLightCount`、`getLightByIndex`（官方在收養時處理清單就轉紅，附負對照）；`addToWorld` 先 `createPhysics` 才 `removeFromMeta`；`checkLights` 經 `getLightByIndex` 讀清單。手術後 `removeFromMeta` 只有改道不同、`VirtualVehicle` 其他方法不變；helper 恰一個 `adoptParts` 而且方法內沒有 try。
-- `VehicleLightRebindBehaviorTest`（裸 JVM、全用真 class，經真的 `VirtualVehicle.removeFromMeta`；原版 jar 跑一次，三個版本各跑 on、off）：12 顆燈的車收養後，on 每一顆都是車上現在的零件、照零件順序，off 與原版 12 顆全是舊零件（負對照）；清單原本是空的也補得上；再收養一次、腳本不同、拿回自己的零件都不重建。
+- SmokeCheck（標準、省記憶體、相容版）：存在理由——這條路上的 7 個原版方法鎖本體 SHA-256、各附負對照（`BaseVehicle` 的 `createPhysics`、`addToWorld`、`adoptParts`、`getParts`、`getLightCount`、`getLightByIndex`，與 `VirtualVehicle.removeFromMeta`；官方改到其中任何一個就轉紅）；全 jar 只有 `VirtualVehicle.removeFromMeta` 引用 `adoptParts`；`BaseVehicle` 裡碰 `lights` 的只有建構子與上面的 `createPhysics`、兩個讀取方法；`checkLights` 經 `getLightByIndex` 讀清單。手術後 `removeFromMeta` 只有改道不同、`VirtualVehicle` 其他方法不變；helper 恰一個 `adoptParts` 而且方法內沒有 try，寫 log 的例外不外拋。
+- `VehicleLightRebindBehaviorTest`（裸 JVM、全用真 class，經真的 `VirtualVehicle.removeFromMeta`；原版 jar 跑一次，三個版本各跑 on、off）：12 顆燈的車收養後，on 每一顆都是車上現在的零件、照零件順序，off 與原版 12 顆全是舊零件（負對照）；清單從 0 顆變 2 顆、從 2 顆變 0 顆都跟著換；再收養一次、腳本不同、背景車沒有零件、拿回自己的零件都不重建。
 
 **部署**：client 包 0.3.19 起，三個版本都有。patched class +1（`VirtualVehicle`）、命中點 +1、helper +1（`zombie/mdc/VehicleLightRebind.class`）。
 
-**退場**：官方在收養時重建 `lights`，SmokeCheck 的存在理由轉紅時撤刀：刪 `VehicleLightRebind.java`、`VehicleLightRebindBehaviorTest.java`、`PatchConfig` 的 `VirtualVehicle` ClassPatch 與 `clientCompat()` 清單一筆、`build-client.ps1` 的 helper 一筆與兩段行為測試、SmokeCheck 的 W135 一段與 `fieldUsers`。
+**退場**：官方在收養時重建 `lights`，SmokeCheck 的存在理由轉紅時撤刀：刪 `VehicleLightRebind.java`、`VehicleLightRebindBehaviorTest.java`、`PatchConfig` 的 `VirtualVehicle` ClassPatch 與 `clientCompat()` 清單一筆、`build-client.ps1` 的 helper 一筆與兩段行為測試、SmokeCheck 的 W135 一段。
 
 ---
 

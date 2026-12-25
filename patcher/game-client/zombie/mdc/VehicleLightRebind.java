@@ -23,7 +23,7 @@ import zombie.vehicles.VehicleParts;
 public final class VehicleLightRebind {
 
     static final boolean ENABLED = !VehicleClampGuard.isOff(System.getProperty("mdc.vehicleLightRebind"));
-    private static final VarHandle LIGHTS = lights();
+    private static final VarHandle LIGHTS = ENABLED ? lights() : null;
     /** 重建過清單的次數。 */
     static int rebuilt;
 
@@ -44,7 +44,7 @@ public final class VehicleLightRebind {
         VehicleParts before = vehicle.getParts();
         vehicle.adoptParts(parts);
         VehicleParts current = vehicle.getParts();
-        if (!ENABLED || LIGHTS == null || current == before) {
+        if (LIGHTS == null || current == before) {
             return;
         }
         @SuppressWarnings("unchecked")
@@ -63,7 +63,7 @@ public final class VehicleLightRebind {
     private static void log(String message) {
         try {
             DebugLog.log("[MinidoracatJavaPatch][VehicleLightRebind] " + message);
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException | LinkageError ignored) {
             // 診斷行寫不出來也照常運作。
         }
     }
