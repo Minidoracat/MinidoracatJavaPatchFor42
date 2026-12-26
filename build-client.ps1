@@ -10,7 +10,7 @@ $JAVAC = Join-Path $JDK 'bin/javac.exe'
 $JAR = Join-Path $R 'work/projectzomboid.jar'
 if (-not (Test-Path -LiteralPath $JAR)) { throw '缺 work/projectzomboid.jar' }
 $GAME_VERSION = '42.23.0'
-$PACKAGE_VERSION = '0.3.18'
+$PACKAGE_VERSION = '0.3.19'
 $DIST = Join-Path $R 'dist-client-modular'
 $OUT = Join-Path $R 'work/out-client-modular'
 $GEN = Join-Path $R 'work/gen-client-modular'
@@ -124,10 +124,10 @@ Write-Host '[3/8] 產生各模組 payload 與逐方法守門'
 $recipes = @(
     @{ id='core'; mode='client-core'; name='核心元件（自動安裝）'; nameEn='Core components (installed automatically)'; version=$coreVersion; requires=@() },
     @{ id='profiler'; mode='client-profiler'; name='DevProfiler 效能分析工具（模組開發者用）'; nameEn='DevProfiler performance tool (for mod developers)'; version=$coreVersion; requires=@('core') },
-    @{ id='client-fixes-standard'; mode='client'; name='客戶端修復・標準版（記憶體 32GB 以上）'; nameEn='Client fixes - standard (32 GB RAM or more)'; version="v3.14($sourceRef)"; requires=@('core'); group='client-fixes' },
-    @{ id='client-fixes-lowmem'; mode='client-lowmem'; name='客戶端修復・省記憶體版（記憶體不到 32GB）'; nameEn='Client fixes - low memory (less than 32 GB RAM)'; version="v3.14-lowmem($sourceRef)"; requires=@('core'); group='client-fixes' },
+    @{ id='client-fixes-standard'; mode='client'; name='客戶端修復・標準版（記憶體 32GB 以上）'; nameEn='Client fixes - standard (32 GB RAM or more)'; version="v3.15($sourceRef)"; requires=@('core'); group='client-fixes' },
+    @{ id='client-fixes-lowmem'; mode='client-lowmem'; name='客戶端修復・省記憶體版（記憶體不到 32GB）'; nameEn='Client fixes - low memory (less than 32 GB RAM)'; version="v3.15-lowmem($sourceRef)"; requires=@('core'); group='client-fixes' },
     # 相容版：只裝 42.22 版 PZ_Optimization 不替換的 class（PatchConfig.clientCompat），helper 只帶這幾刀用到的；它 2026-12-18 起的版本連這版都會撞到
-    @{ id='client-fixes-compat'; mode='client-compat'; name='客戶端修復・相容版（只含車輛、地圖標記與搬屍體修補）'; nameEn='Client fixes - compatible (vehicle, map marker, corpse carrying only)'; version="v3.13-compat($sourceRef)"; requires=@('core'); group='client-fixes';
+    @{ id='client-fixes-compat'; mode='client-compat'; name='客戶端修復・相容版（只含車輛、地圖標記與搬屍體修補）'; nameEn='Client fixes - compatible (vehicle, map marker, corpse carrying only)'; version="v3.14-compat($sourceRef)"; requires=@('core'); group='client-fixes';
        helpers=@('zombie/mdc/PatchInfo.class', 'zombie/mdc/VehicleAnimGate.class', 'zombie/mdc/VehicleAnimGate$PoseState.class',
                  'zombie/mdc/VehicleClampGuard.class', 'zombie/vehicles/MdcVehicleSinkGuard.class', 'zombie/mdc/VehicleLightRebind.class',
                  'zombie/mdc/MapSymbolMemo.class', 'zombie/mdc/MapSymbolMemo$Slot.class',
