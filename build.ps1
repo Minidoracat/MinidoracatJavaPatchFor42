@@ -215,6 +215,8 @@ $helperEntries = @(
     'zombie/mdc/NameGuard.class',
     'zombie/mdc/HutchUnloadGuard.class',
     'zombie/mdc/DiceCardReply.class',
+    'zombie/mdc/AnimalUpdateCuts.class',
+    'zombie/mdc/FarAnimalThrottle.class',
     'zombie/mdc/PatchInfo.class'
 )
 $manifestLines = foreach ($entry in $helperEntries) {
@@ -460,7 +462,7 @@ Assert-Ok "GameEntityTrafficTest（兩把 kill switch 全關，純委派）"
 Write-Host "[9o/10] 動物 LOS 節流閘（W18）七組態行為驗證（獨立 JVM）..."
 # observe＝預設出貨（自驗預設 N=2、size 採樣兩分支、錯誤契約：簿記 fail-open 恰一次委派＋
 # vanilla RuntimeException/Error 原樣外逃）；enforce 反射驅動 frameCounter——逐幀公式 oracle
-# ＋同幀一致＋輪轉硬保證（無失明）＋相位分散＋LOD fail-open（frameMod>1 恆 forward）；
+# ＋同幀一致＋輪轉硬保證（無失明）＋相位分散＋W138 每 4 幀更新一次的動物照涵蓋的幀數補；
 # N=4 主測、出貨組態 N=2、clamp 兩端（0→1 等效全跑、999→16）；off＝純直通計數凍結。
 # MODE 與 N 都自驗防 property 假綠；文字別名（off/enforce/observe）由 parseMode 支援。
 java -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.AnimalLosGateTest observe
@@ -1343,6 +1345,32 @@ java -Xverify:all -cp $dcrCp zombie.mdc.DiceCardReplyTest logthrow
 Assert-Ok "DiceCardReplyTest（logthrow，日誌一寫就拋例外）"
 java -Xverify:all -cp "$R\work\out;$TJ" zombie.mdc.DiceCardReplyTest vanilla
 Assert-Ok "DiceCardReplyTest（vanilla，jar 原版負對照）"
+
+Write-Host "[9zzzj/10] 動物不查鍵盤（W136）、推不動的小動物不找鄰居（W137）：真 frameStep、真 separate；on 時按鍵查詢 0 次而 62 種按鍵查詢答案與原版相同，玩家的按鍵照常更新；小動物 100 次掃描位置不變，大型動物照推；有模組監聽 OnCharacterCollide、世界裡有可推動物件、不是伺服器時照原版；記 log 拋例外..."
+$aucCp = "$R\work\out;$R\dist\java;$TJ"
+java -Xverify:all -cp $aucCp zombie.mdc.AnimalUpdateCutsTest on
+Assert-Ok "AnimalUpdateCutsTest（on，出貨組態）"
+java -Xverify:all -cp $aucCp zombie.mdc.AnimalUpdateCutsTest logthrow
+Assert-Ok "AnimalUpdateCutsTest（logthrow，日誌一寫就拋例外）"
+java -Xverify:all "-Dmdc.animalInputSkip=off" "-Dmdc.smallAnimalSeparateSkip=0" -cp $aucCp zombie.mdc.AnimalUpdateCutsTest off
+Assert-Ok "AnimalUpdateCutsTest（off，兩個 kill switch）"
+java -Xverify:all -cp "$R\work\out;$TJ" zombie.mdc.AnimalUpdateCutsTest vanilla
+Assert-Ok "AnimalUpdateCutsTest（vanilla，jar 原版負對照）"
+
+Write-Host "[9zzzk/10] 遠處沒在動的動物每 4 幀更新一次（W138）：真排程器與真的桶；on 每隻約四分之一次、倍率加總恰等於經過的幀數，計時器到期與換小時那一次都照原版的倍率；20 格邊界、野生警戒距離、71 個玩家；45 種照原版的狀態各記在對的原因、拿掉就降頻；一組中途走近或被攻擊同一幀就更新；離開世界再回來；4 fps 與快轉；observe、off 與 jar 原版每幀一次（負對照）；判斷拋例外就停用；記 log 拋例外..."
+$fatCp = "$R\work\out;$R\dist\java;$TJ"
+java -Xverify:all -cp $fatCp zombie.mdc.FarAnimalThrottleTest observe
+Assert-Ok "FarAnimalThrottleTest（observe，出貨組態）"
+java -Xverify:all "-Dmdc.farAnimalThrottle=on" -cp $fatCp zombie.mdc.FarAnimalThrottleTest on
+Assert-Ok "FarAnimalThrottleTest（on）"
+java -Xverify:all "-Dmdc.farAnimalThrottle=1" -cp $fatCp zombie.mdc.FarAnimalThrottleTest logthrow
+Assert-Ok "FarAnimalThrottleTest（on，日誌一寫就拋例外）"
+java -Xverify:all "-Dmdc.farAnimalThrottle=on" -cp $fatCp zombie.mdc.FarAnimalThrottleTest throw
+Assert-Ok "FarAnimalThrottleTest（on，判斷拋例外就照原版）"
+java -Xverify:all "-Dmdc.farAnimalThrottle=off" -cp $fatCp zombie.mdc.FarAnimalThrottleTest off
+Assert-Ok "FarAnimalThrottleTest（off，kill switch）"
+java -Xverify:all -cp "$R\work\out;$TJ" zombie.mdc.FarAnimalThrottleTest vanilla
+Assert-Ok "FarAnimalThrottleTest（vanilla，jar 原版負對照）"
 
 Write-Host "[10/10] entity removal 尺度 benchmark（時間只報告，不設機器相依閾值）..."
 java -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.FastIdentityArrayRemovalBenchmark

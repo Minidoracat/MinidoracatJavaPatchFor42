@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import zombie.GameTime;
 import zombie.MovingObjectUpdateScheduler;
 import zombie.characters.animals.IsoAnimal;
 import zombie.iso.IsoCell;
@@ -33,9 +34,8 @@ import zombie.iso.IsoWorld;
  *
  * <p>錯誤契約（observe JVM 內續測）：簿記 RuntimeException（null animal 於 sample 幀的
  * {@code getCell()} NPE）⇒ anomalies+1 且仍恰好委派一次（以委派 NPE 外逃為證）；vanilla
- * 委派的 RuntimeException 與 Error 原樣外逃、不計 anomalies。LOD fail-open：
- * {@code getCurrentSimulationLevel().getFrameMod() != 1} 的動物在 enforce 下恆 forward、
- * 計 lodPassthrough（frameMod==1 者照常輪轉）。
+ * 委派的 RuntimeException 與 Error 原樣外逃、不計 anomalies。隔幾幀才更新一次的動物
+ * （{@code perObjectMultiplier}＝4，W138 降頻）：照涵蓋的幀數補次數，加權後恰是每 N 幀一次，計 lodSpan。
  */
 public final class AnimalLosGateTest {
 
@@ -211,7 +211,7 @@ public final class AnimalLosGateTest {
 
     /**
      * enforce：反射驅動 frameCounter，四軌斷言（公式 oracle／同幀一致／輪轉硬保證／相位分散）
-     * ＋LOD fail-open。N 由 property 決定（build.ps1 傳 4／2／clamp 邊界 0→1、999→16）。
+     * ＋降頻動物照涵蓋的幀數補次數。N 由 property 決定（build.ps1 傳 4／2／clamp 邊界 0→1、999→16）。
      */
     private static void testEnforce(List<TestAnimal> animals) throws Exception {
         final int n = AnimalLosGate.N;
@@ -291,23 +291,51 @@ public final class AnimalLosGateTest {
             throw new AssertionError("enforce N=1 應等效全跑（skipped=" + AnimalLosGate.skippedForTest() + "）");
         }
 
-        // LOD fail-open：frameMod>1 的動物恆 forward 計 lodPassthrough；frameMod==1 照常輪轉。
+        // 隔幾幀才更新一次的動物（W138 降頻）：只在 frame ≡ id (mod span) 的幀被更新，一次涵蓋 span 幀。逐次對照「逐幀數輪到幾次」，
+        // 掃描時的 perObjectMultiplier＝輪到的次數，跑完還原成桶設的 span；整段加起來恰是每 N 幀一次（和 N 有公因數也不失明）。
         TestAnimal lodAnimal = alloc(TestAnimal.class);
-        lodAnimal.simLevel = UpdateSchedulerSimulationLevelHolder.nonFull();
-        long beforeLod = AnimalLosGate.lodPassthroughForTest();
-        int lodFwd = 0;
-        for (long off = 0; off < n; off++) {
-            fc.setLong(sched, base + 100 + off);
-            int before = lodAnimal.losCalls;
-            AnimalLosGate.updateLOS(lodAnimal);
-            if (lodAnimal.losCalls > before) {
-                lodFwd++;
+        GameTime gt = GameTime.getInstance();
+        final int span = zombie.UpdateSchedulerSimulationLevel.QUARTER.getFrameMod();
+        long lodPhase = (System.identityHashCode(lodAnimal) * 0x9E3779B9) >>> 16;
+        long beforeLod = AnimalLosGate.lodSpanForTest();
+        float weight = 0F;
+        for (int id = 0; id < span; id++) {
+            for (long end = base + id; end < base + id + 4L * span * n; end += span) {
+                int want = 0;
+                for (long f = end - span + 1; f <= end; f++) {
+                    want += Math.floorMod(lodPhase + f, n) == 0 ? 1 : 0;
+                }
+                fc.setLong(sched, end);
+                gt.perObjectMultiplier = span;
+                int before = lodAnimal.losCalls;
+                AnimalLosGate.updateLOS(lodAnimal);
+                assertEq("降頻動物 frame=" + end + " 掃描次數", want > 0 ? 1 : 0, lodAnimal.losCalls - before);
+                if (want > 0 && lodAnimal.seenMultiplier != want) {
+                    throw new AssertionError("降頻動物掃描時的倍率 want=" + want + " got=" + lodAnimal.seenMultiplier);
+                }
+                weight += want > 0 ? lodAnimal.seenMultiplier : 0F;
+                if (gt.perObjectMultiplier != span) {
+                    throw new AssertionError("掃描後沒有還原倍率：" + gt.perObjectMultiplier);
+                }
             }
         }
-        assertEq("LOD fail-open：N 幀內全 forward", n, lodFwd);
-        assertEq("LOD fail-open：lodPassthrough 計數", beforeLod + n, AnimalLosGate.lodPassthroughForTest());
+        assertEq("降頻動物：" + span + " 種編號各 " + 4 * span * n + " 幀，加權次數＝每 N 幀一次", 4L * span * span, (long) weight);
+        assertEq("降頻動物：lodSpan 計數", beforeLod + 4L * span * n, AnimalLosGate.lodSpanForTest());
+        ThrowingAnimal lodThrower = alloc(ThrowingAnimal.class);
+        boolean threw = false;
+        for (int i = 0; i < n * span && !threw; i++) {
+            fc.setLong(sched, base + i);
+            try {
+                AnimalLosGate.updateLOS(lodThrower);
+            } catch (IllegalStateException e) {
+                threw = true;
+            }
+        }
+        if (!threw || gt.perObjectMultiplier != span) {
+            throw new AssertionError("掃描拋例外時要原樣外拋並還原倍率 threw=" + threw + " multiplier=" + gt.perObjectMultiplier);
+        }
+        gt.perObjectMultiplier = 1F;
         TestAnimal fullAnimal = alloc(TestAnimal.class);
-        fullAnimal.simLevel = UpdateSchedulerSimulationLevelHolder.full();
         int fullFwd = 0;
         for (long off = 0; off < n; off++) {
             fc.setLong(sched, base + 200 + off);
@@ -322,7 +350,7 @@ public final class AnimalLosGateTest {
         // maybeBeat 內層覆蓋（review r2）：4096-call 閘讓七組態的正常呼叫量（最大 N=16 組態
         // 約 2080，均 < 4096）永遠不進
         // 內層。反射把 calls 推到閘界，下一呼叫時 (calls & 0xFFF)==0 進入 300s 節流判斷＋
-        // beat 拼接（lastBeatNs==0 ⇒ 必印一行含 lodPassthrough 的 beat）——驗拼接不炸、
+        // beat 拼接（lastBeatNs==0 ⇒ 必印一行含 lodSpan 的 beat）——驗拼接不炸、
         // 不計 anomalies。註：此步破壞 calls=forwarded+skipped 恆等式，故置於對帳斷言之後。
         Field callsField = AnimalLosGate.class.getDeclaredField("calls");
         callsField.setAccessible(true);
@@ -355,10 +383,9 @@ public final class AnimalLosGateTest {
         }
     }
 
-    /** getCurrentSimulationLevel 覆寫載體：simLevel 可由測試注入（null＝視同適用 gate）。 */
     static class TestAnimal extends IsoAnimal {
         int losCalls;
-        zombie.UpdateSchedulerSimulationLevel simLevel;
+        float seenMultiplier;
 
         TestAnimal() {
             super(null);
@@ -367,11 +394,7 @@ public final class AnimalLosGateTest {
         @Override
         public void updateLOS() {
             losCalls++;
-        }
-
-        @Override
-        public zombie.UpdateSchedulerSimulationLevel getCurrentSimulationLevel() {
-            return simLevel;
+            seenMultiplier = GameTime.getInstance().perObjectMultiplier;
         }
     }
 
@@ -386,23 +409,6 @@ public final class AnimalLosGateTest {
         @Override
         public void updateLOS() {
             throw new NoClassDefFoundError("sentinel-err");
-        }
-    }
-
-    /** 取 enum 實例的小工具（FULL 與任一非 FULL）。 */
-    static final class UpdateSchedulerSimulationLevelHolder {
-        static zombie.UpdateSchedulerSimulationLevel full() {
-            return zombie.UpdateSchedulerSimulationLevel.FULL;
-        }
-
-        static zombie.UpdateSchedulerSimulationLevel nonFull() {
-            for (zombie.UpdateSchedulerSimulationLevel lvl
-                    : zombie.UpdateSchedulerSimulationLevel.values()) {
-                if (lvl.getFrameMod() != 1) {
-                    return lvl;
-                }
-            }
-            throw new AssertionError("找不到 frameMod>1 的 simulation level");
         }
     }
 }

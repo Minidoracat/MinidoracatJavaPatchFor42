@@ -105,7 +105,7 @@ boolean run = Math.floorMod((long) phase + frame, N) == 0;            // N 預�
 - 幀源＝vanilla `MovingObjectUpdateScheduler.frameCounter`。**Δframe 恆 1 是條件性事實**（§1.4 前提鏈：server ⇒ FULL ⇒ frameMod=1），成立時每隻動物嚴格每 N tick 輪跑一次、首次偵測延遲 ≤(N-1) tick、CPU 砍幅恆 (N-1)/N 與 fps 無關。
 - **v1 草案否決記錄（grok BLOCKING）**：nanoTime 牆鐘窗口是單點抽樣——tick=k×window 且
   gcd(k,N)>1 時整個剩餘類永久 skip（fps5、N=4 ⇒ 半數動物視覺失明），且恰在本刀要救的低 fps 情境發作。幀源在前提鏈成立時 Δframe=1 ⇒ gcd(1,N)=1 恆互質。
-- **前提防護雙保險（review B1）**：① 建置期——SmokeCheck 五支結構釘（server⇒FULL 短路、`getFrameMod=1<<idx`、`startFrame` 增量 lconst_1/ladd、bucket `getID()%frameMod` 形狀、MOUS.update 每幀全桶掃描——最後者堵「隔幀呼叫 bucket 而 frameMod 仍 1」的雙保險共同盲區），TIS 動排程結構＝建置紅、重驗 gcd 面；② runtime——`gateApplies()` fail-open：`animal.getCurrentSimulationLevel().getFrameMod() != 1` 的動物直接 forward 不 gate（計 `lodPassthrough`），寧可失去節流也不失明。
+- **前提防護雙保險（review B1）**：① 建置期——SmokeCheck 五支結構釘（server⇒FULL 短路、`getFrameMod=1<<idx`、`startFrame` 增量 lconst_1/ladd、bucket `getID()%frameMod` 形狀、MOUS.update 每幀全桶掃描——最後者堵「隔幀呼叫 bucket 而 frameMod 仍 1」的雙保險共同盲區），TIS 動排程結構＝建置紅、重驗 gcd 面；② runtime——`gateApplies()` fail-open：`animal.getCurrentSimulationLevel().getFrameMod() != 1` 的動物直接 forward 不 gate（計 `lodPassthrough`），寧可失去節流也不失明。**2026-12-26 改寫**：W138（[patches.md 2eu](patches.md#2eu)）會把遠處沒在動的動物放進每 4 幀一次的桶，② 改成照這次更新涵蓋的幀數補次數（`span()`／`turns()`），計數改名 `lodSpan`；本檔以下的 `gateApplies`、`lodPassthrough` 是當時的設計。
 - mix 防 `-XX:hashCode` 切換與低位聚集；同 tick 內幀值恆定（無中幀翻轉）；`floorMod(long,int)` 全程 long 累加無 `(int)` 截斷（無 2^31 相位不連續議題）。
 - 參數 property：`-Dmdc.animalLosN`（clamp 1..16；1＝等效全跑）。windowMs 參數隨 v1 廢除。
 - **N 上調前必須重驗**：§2.3b 的速率代價與 §1.4 的排程結構都要重秤（「數學免疫」不存在，防護是釘＋fail-open，不是公式本身）。

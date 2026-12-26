@@ -1,7 +1,7 @@
 package zombie.mdc;
 
+import zombie.GameTime;
 import zombie.MovingObjectUpdateScheduler;
-import zombie.UpdateSchedulerSimulationLevel;
 import zombie.characters.animals.IsoAnimal;
 import zombie.debug.DebugLog;
 import zombie.iso.IsoCell;
@@ -26,10 +26,10 @@ import zombie.iso.IsoCell;
  * ⇒ {@code frameMod==1} ⇒ 動物每 tick 都被 bucket update」這條 42.20.3 前提鏈（SmokeCheck 以
  * 五支結構釘鎖住：server⇒FULL 短路、{@code getFrameMod=1<<idx}、{@code startFrame} 的 +1、
  * bucket 的 {@code getID()%frameMod}、MOUS.update 每幀全桶掃描）。
- * TIS 若在 server 開 LOD 分級（{@code frameMod>1}），動物被 update 的幀集合變成
- * {@code frame ≡ getID() (mod frameMod)}，與 N 有公因數時會產生剩餘類永久失明——除了建置期
- * 釘死，runtime 亦有 {@link #gateApplies fail-open}：{@code getCurrentSimulationLevel().getFrameMod()
- * != 1} 的動物直接 forward 不 gate（計 {@code lodPassthrough}），寧可失去節流也不失明。
+ * 隔幾幀才更新一次的動物（{@code frameMod>1}；2026-12-26 起 W138 {@code FarAnimalThrottle} 會把遠處沒在動的動物放進
+ * 4 幀一次的桶），被 update 的幀集合是 {@code frame ≡ getID() (mod frameMod)}，只看當幀會和 N 有公因數而永久失明。所以改數
+ * 「這次更新涵蓋的 frameMod 個幀裡輪到幾次」（{@link #turns}）：0 次略過，h 次就把 {@code perObjectMultiplier} 暫設成 h 掃一次。
+ * 每一幀恰被算一次，掃描頻率與照時間累加的壓力都和每幀更新時相同（計 {@code lodSpan}）。
  * 相位用 Fibonacci mix（{@code h*0x9E3779B9 >>> 16}）防 -XX:hashCode 切換與低位聚集；
  * {@code floorMod(long,int)} 全程 long 累加，無 {@code (int)} 截斷不連續。
  *
@@ -67,7 +67,7 @@ public final class AnimalLosGate {
     private static long calls;
     private static long forwarded;
     private static long skipped;
-    private static long lodPassthrough;
+    private static long lodSpan;
     private static long sizeSamples;
     private static long sizeSum;
     private static long sizeMax;
@@ -90,14 +90,22 @@ public final class AnimalLosGate {
         }
         boolean sample = false;
         boolean skip = false;
+        int covered = 0;   // 非 0：這次掃描代表幾幀
         try {
             calls++;
             if (!bannerShown) {
                 showBanner();
             }
-            if (MODE == MODE_ENFORCE && gateApplies(animal)
-                    && Math.floorMod((long) mixPhase(animal)
-                            + MovingObjectUpdateScheduler.instance.getFrameCounter(), N) != 0) {
+            int turns = 1;
+            if (MODE == MODE_ENFORCE) {
+                int span = span();
+                turns = turns(mixPhase(animal) + MovingObjectUpdateScheduler.instance.getFrameCounter(), span);
+                if (span > 1) {
+                    lodSpan++;
+                    covered = turns;
+                }
+            }
+            if (turns == 0) {
                 skip = true;
                 skipped++;
             } else {
@@ -123,6 +131,7 @@ public final class AnimalLosGate {
             anomalies++;
             sample = false;
             skip = false;
+            covered = 0;
         }
         maybeBeat();
         if (skip) {
@@ -131,11 +140,19 @@ public final class AnimalLosGate {
         // 一次性 Scan banner 在 LOS sample t0 之前完成，避免永久污染 losMaxUs。
         AnimalLosScan.prepare();
         long t0 = sample ? System.nanoTime() : 0L;
+        GameTime time = covered > 0 ? GameTime.getInstance() : null;
+        float multiplier = time == null ? 0F : time.perObjectMultiplier;
+        if (time != null) {
+            time.perObjectMultiplier = covered;
+        }
         try {
             // W18-2 疊加：forward 路徑 delegate 給 AnimalLosScan（scan off 時其內部直通
             // vanilla patched 本體；Gate off 直通不經 Scan——kill switch 分層，設計 §5 銜接）。
             AnimalLosScan.updateLOS(animal);
         } finally {
+            if (time != null) {
+                time.perObjectMultiplier = multiplier;
+            }
             if (sample) {
                 long dt = System.nanoTime() - t0;
                 losSamples++;
@@ -148,19 +165,16 @@ public final class AnimalLosGate {
     }
 
     /**
-     * runtime fail-open：動物不在 frameMod==1 的 bucket（TIS 開 LOD 分級）時不 gate，
-     * 直接 forward——寧可失去節流也不產生 gcd 剩餘類失明。null（測試注入/初始化前）視同適用。
-     * 讀寫同源（javap 實證）：bucket.update 於呼叫物件 update() 前先
-     * setCurrentSimulationLevel(bucket.simulationLevel)，故此處讀到的正是本 tick 分桶用的
-     * level，與排程端不可分叉；vanilla 建構子亦將初值設為 FULL（production 永不 null）。
+     * 這次更新涵蓋幾幀（平常 1，W138 降頻的動物 4）。{@code bucket.update} 跑一桶之前設成該桶的 frameMod、跑完還原成 1，
+     * 全 jar 沒有別人寫；不看動物的 {@code getCurrentSimulationLevel()}，那是上次排程留下的，被車直接更新的動物會讀到舊值。
      */
-    private static boolean gateApplies(IsoAnimal animal) {
-        UpdateSchedulerSimulationLevel lvl = animal.getCurrentSimulationLevel();
-        if (lvl != null && lvl.getFrameMod() != 1) {
-            lodPassthrough++;
-            return false;
-        }
-        return true;
+    private static int span() {
+        return (int) GameTime.getInstance().perObjectMultiplier;
+    }
+
+    /** 以 {@code last} 結尾的連續 {@code span} 幀裡，輪到（≡ 0 mod N）幾次。 */
+    static int turns(long last, int span) {
+        return (int) (Math.floorDiv(last, (long) N) - Math.floorDiv(last - span, (long) N));
     }
 
     private static int mixPhase(IsoAnimal animal) {
@@ -190,7 +204,7 @@ public final class AnimalLosGate {
             }
             lastBeatNs = now;
             DebugLog.log(TAG + " beat calls=" + calls + " forwarded=" + forwarded
-                    + " skipped=" + skipped + " lodPassthrough=" + lodPassthrough
+                    + " skipped=" + skipped + " lodSpan=" + lodSpan
                     + " sizeAvg=" + (sizeSamples > 0L ? sizeSum / sizeSamples : 0L)
                     + " sizeMin=" + Math.max(sizeMin, 0L) + " sizeMax=" + sizeMax
                     + " losAvgUs=" + (losSamples > 0L ? losNsSum / losSamples / 1000L : 0L)
@@ -249,8 +263,8 @@ public final class AnimalLosGate {
         return skipped;
     }
 
-    static long lodPassthroughForTest() {
-        return lodPassthrough;
+    static long lodSpanForTest() {
+        return lodSpan;
     }
 
     static long sizeSamplesForTest() {

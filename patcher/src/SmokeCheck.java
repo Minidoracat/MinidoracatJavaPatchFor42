@@ -2042,24 +2042,19 @@ public final class SmokeCheck {
                                 isoAnimalCls, "updateLOS", "()V") - 1);
 
         // helper 契約（W18-2 疊加後）：Gate off 仍直通 vanilla 一次；forward 路徑改為
-        // AnimalLosScan 靜態委派恰 1。幀源/LOD fail-open/零配置/例外型別紀律原樣。
+        // AnimalLosScan 靜態委派恰 1。這次更新涵蓋幾幀讀 perObjectMultiplier（W138），不讀會殘留的 simulation level。
         MethodNode gAlgUpd = method(distJava, algCls, "updateLOS", "(L" + isoAnimalCls + ";)V");
         String scanCls = "zombie/mdc/AnimalLosScan";
         String aniRecvDesc = "(L" + isoAnimalCls + ";)V";
-        failed += check("W18 helper：vanilla直通1＋Scan委派1、幀源1、LOD fail-open、零NEW零Rand",
+        failed += check("W18 helper：vanilla直通1＋Scan委派1、幀源1、不讀 simulation level、零NEW零Rand",
                 countExactCalls(gAlgUpd, Opcodes.INVOKEVIRTUAL,
                         isoAnimalCls, "updateLOS", "()V") == 1
                 && countExactCalls(gAlgUpd, Opcodes.INVOKESTATIC,
                         scanCls, "updateLOS", aniRecvDesc) == 1
                 && countExactCalls(gAlgUpd, Opcodes.INVOKEVIRTUAL,
                         "zombie/MovingObjectUpdateScheduler", "getFrameCounter", "()J") == 1
-                && classNode(distJava, algCls).methods.stream()
-                        .mapToInt(m -> countExactCalls(m, Opcodes.INVOKEVIRTUAL,
-                                isoAnimalCls, "getCurrentSimulationLevel",
-                                "()Lzombie/UpdateSchedulerSimulationLevel;")).sum() == 1
-                && classNode(distJava, algCls).methods.stream()
-                        .mapToInt(m -> countExactCalls(m, Opcodes.INVOKEVIRTUAL,
-                                "zombie/UpdateSchedulerSimulationLevel", "getFrameMod", "()I")).sum() == 1
+                && classWideCalls(classNode(distJava, algCls), Opcodes.INVOKEVIRTUAL, isoAnimalCls,
+                        "getCurrentSimulationLevel", "()Lzombie/UpdateSchedulerSimulationLevel;") == 0
                 && countOpcode(gAlgUpd, Opcodes.NEW) == 0
                 && classNode(distJava, algCls).methods.stream()
                         .mapToInt(m -> countCallsToOwner(m, "zombie/core/random/Rand")).sum() == 0
@@ -4213,6 +4208,8 @@ public final class SmokeCheck {
         failed += checkNameGuard(jar, distJava);
         failed += checkHutchUnload(jar, distJava);
         failed += checkDiceCardReply(jar, distJava);
+        failed += checkAnimalUpdateCuts(jar, distJava);
+        failed += checkFarAnimalThrottle(jar, distJava);
         failed += checkListingQuery(jar, distJava);
         failed += checkVehicleUpdateCuts(jar, distJava);
         failed += checkAnimalCuts(jar, distJava);
@@ -13784,6 +13781,191 @@ public final class SmokeCheck {
     /** 方法恰好是這幾條指令（不看行號與堆疊大小；有 try 也不相同）。 */
     private static boolean onlyInsns(MethodNode m, String... want) {
         return methodText(m).lines().filter(l -> l.startsWith("    ") && !l.matches(" +(LINENUMBER|MAX).*")).map(String::strip).toList().equals(List.of(want));
+    }
+
+    /** W136／W137：動物的按鍵計時器只由 frameStep 推進；collidable=false 的動物掃鄰居不會被推開，效果只剩 collideWith 的兩個分支。 */
+    static final String[][] ANIMAL_UPDATE_CUTS_LOCKED = {
+            {"zombie/characters/component/CharacterInputComponent", "updateToggleButtons", "()V", "ae76e2ac0eaff76048771e61a0681d33dccae3cdfcfaf5a3abe4b491f4dc1091"},
+            {"zombie/characters/component/CharacterInputComponent", "updateToggleToAim", "()V", "9a807117c48f025ccde79a411b269c4960257f9341635d9f3f3658525f09ef9a"},
+            {"zombie/characters/component/CharacterInputComponent", "updateToggleToSprint", "()V", "6962b200fd794fdba87f24716d45b8c7ccf9f7a3bd53cb71050364c4ac9d44a1"},
+            {"zombie/characters/component/CharacterInputComponent", "updateToggleToRun", "()V", "db3adb20e2d6986a50673c7acdccd0aeb89c9a3a5efee672d0c2a45c7df4c1c1"},
+            {"zombie/characters/TimedInputHandler", "updateState", "()V", "cafec00e6f6b57ae8a500d9df28a65dbd6b21ceed4b562dc92c4713c0c304fc3"},
+            {"zombie/iso/IsoMovingObject", "separate", "()V", "2d6cbcd60994dca23982566bfe0865b8e2ce574e4abdf1e739867820fba6caf6"},
+            {"zombie/iso/IsoMovingObject", "collideWith", "(Lzombie/iso/IsoObject;)V", "6e7d73a53ae4fc336cf10a482de3b50ab743611ef4b8aad25d1f854b42626023"},
+            {"zombie/iso/IsoMovingObject", "isPushedByForSeparate", "(Lzombie/iso/IsoMovingObject;)Z", "060c25ced48693d698613eac6cc1cff6dbfbc3de070233d4dc5efba0d9e63255"},
+            {"zombie/characters/IsoGameCharacter", "isPushedByForSeparate", "(Lzombie/iso/IsoMovingObject;)Z", "af2ddb732090e0d4eac385946c2dbbd4ad04c495030f5bdae2dd930edd14ae27"},
+            {"zombie/characters/IsoPlayer", "isPushedByForSeparate", "(Lzombie/iso/IsoMovingObject;)Z", "85c0cc48e5f6cb4b5ed571d40b8972ef2f39b11577a9ef450ecb6b8d1369ed6f"},
+            {"zombie/characters/IsoPlayer", "updateInternal1", "()V", "28b9a5b4bece83867f972751bf1e0d64f2869dc182f888bbc61d1c0ccf0c77bf"},
+    };
+
+    /** W136 動物不查鍵盤、W137 推不動的小動物不找鄰居（docs/patches.md 2es、2et）。 */
+    static int checkAnimalUpdateCuts(Path jar, Path distJava) throws Exception {
+        String helper = "zombie/mdc/AnimalUpdateCuts";
+        String input = "zombie/characters/component/CharacterInputComponent";
+        String animal = "zombie/characters/animals/IsoAnimal";
+        String player = "zombie/characters/IsoPlayer";
+        int failed = shaLocks(jar, "W136／W137", ANIMAL_UPDATE_CUTS_LOCKED);
+        failed += check("W136 手術後：frameStep 唯一的 updateToggleButtons 同形改道，其餘指令與 frames 不變；CharacterInputComponent 其餘方法不變",
+                onlyRedirected(jar, distJava, input, "frameStep", "()V", "INVOKEVIRTUAL " + input + ".updateToggleButtons ()V",
+                        "INVOKESTATIC " + helper + ".updateToggleButtons (L" + input + ";)V", 1)
+                        && otherMethodsSame(jar, distJava, input, "frameStep", "()V"));
+        // 沒有按鍵時 updateToggleButtons 只碰 11 個計時器與三個 force 旗標；旗標只有 setter 寫，全 jar 的呼叫者都是玩家輸入
+        boolean forceOk = true;
+        for (String flag : List.of("Aim", "Run", "Sprint")) {
+            forceOk &= jarWideFieldRefs(jar, Opcodes.PUTFIELD, input, "force" + flag).equals(Map.of(input + ".setForce" + flag, 1));
+        }
+        failed += check("W136 vanilla 前提：forceAim／forceRun／forceSprint 只有各自的 setter 寫", forceOk);
+
+        String sep = "INVOKEVIRTUAL " + animal + ".separate ()V";
+        String vUpdate = methodText(methodFromJar(jar, animal, "updateInternal", "()V"));
+        String want = vUpdate.replace(sep, "INVOKESTATIC " + helper + ".separate (L" + animal + ";)V")
+                .replace("INVOKEVIRTUAL " + animal + ".updateLOS ()V", "INVOKESTATIC zombie/mdc/AnimalLosGate.updateLOS (L" + animal + ";)V");
+        failed += check("W18／W137 手術後：updateInternal 只把兩個 separate 與一個 updateLOS 同形改道，其餘指令與 frames 不變",
+                vUpdate.split(java.util.regex.Pattern.quote(sep), -1).length == 3 && !want.equals(vUpdate)
+                        && methodText(method(distJava, animal, "updateInternal", "()V")).equals(want));
+        JarIndex index = JarIndex.load(jar);
+        Map<String, Set<String>> overrides = declarersUnder(index.classes(), animal,
+                List.of("separate()V", "isPushedByForSeparate(Lzombie/iso/IsoMovingObject;)Z", "collideWith(Lzombie/iso/IsoObject;)V"));
+        failed += check("W137 vanilla 前提：IsoAnimal 與子類不覆寫 separate／isPushedByForSeparate／collideWith（實際 " + overrides + "）", overrides.isEmpty());
+        Map<String, Integer> running = jarWideFieldRefs(jar, Opcodes.PUTFIELD, player, "runningTime");
+        failed += check("W137 vanilla 前提：跑步撞人要 runningTime > 0.5，它只在 IsoPlayer.updateInternal2 寫，動物走不到（實際 " + running + "）",
+                running.keySet().stream().allMatch(w -> w.equals(player + ".updateInternal2") || w.equals(player + ".<init>")) && !running.isEmpty());
+
+        ClassNode h = classNode(distJava, helper);
+        failed += check("W136／W137 helper 契約：兩個原版呼叫各恰一處，除了記 log 沒有 catch（原版例外照樣上拋）" + handlerViolations(h, Set.of("log"),
+                        c -> c.owner.equals("zombie/debug/DebugLog")),
+                handlerViolations(h, Set.of("log"), c -> c.owner.equals("zombie/debug/DebugLog")).isEmpty()
+                        && classWideCalls(h, Opcodes.INVOKEVIRTUAL, input, "updateToggleButtons", "()V") == 1
+                        && classWideCalls(h, Opcodes.INVOKEVIRTUAL, animal, "separate", "()V") == 1);
+        ClassNode widened = classNode(distJava, helper), narrowed = classNode(distJava, helper);
+        method(widened, "log").tryCatchBlocks.getFirst().type = "java/lang/Throwable";
+        method(narrowed, "log").tryCatchBlocks.removeIf(t -> "java/lang/LinkageError".equals(t.type));
+        failed += check("W136／W137 helper 契約負對照：catch 放寬成 Throwable、拿掉 LinkageError 都會紅",
+                !handlerViolations(widened, Set.of("log"), c -> false).isEmpty() && !handlerViolations(narrowed, Set.of("log"), c -> false).isEmpty());
+        return failed;
+    }
+
+    /** W138：「換小時才算」「照時間扣」「照次數擲骰」的分類靠這些原版本體；任一改版就要重做 docs/patches.md 2eu 的逐項對照。 */
+    static final String[][] FAR_ANIMAL_LOCKED = {
+            {"zombie/characters/animals/datas/AnimalData", "update", "()V", "f09be121250c764fc970b6dde2076bda950f7f8b628db12f0da87d7d45767d4f"},
+            {"zombie/characters/animals/datas/AnimalData", "checkPregnancy", "()V", "f11d3550615f0b073374e49a1fb468ddaa4adfc7bca436dd1408438b6d9f27b1"},
+            {"zombie/characters/animals/datas/AnimalData", "updateHungerAndThirst", "(Z)V", "699254e34301c370b03397f04944fbc4fc375cdd3e872f8798aeffffb800851d"},
+            {"zombie/characters/animals/datas/AnimalData", "updateHealth", "()V", "dffcdc6afb763083e20b9f567c758673c0603c2b8fb5a1743b2a89638103ed23"},
+            {"zombie/characters/animals/datas/AnimalData", "hourGrow", "(Z)V", "04003ba52929acf5b6056bb1139c750e95e218dfb3fb2259c0e3fced70902ae6"},
+            {"zombie/characters/animals/behavior/BaseAnimalBehavior", "update", "()V", "8c6ff7a2c255758ca8d2389df4dafea5a85dc9a6f49fc39d425a489e744c999a"},
+            {"zombie/characters/animals/behavior/BaseAnimalBehavior", "checkSit", "()V", "01ae97ed86e9925f9a5d2c264ff6be31b9fc2e7a444033539f4d7326c2f802b5"},
+            {"zombie/characters/animals/behavior/BaseAnimalBehavior", "checkBehavior", "()V", "6667e1650f5f4aa1c1f76ae37ed5ba5f9c52e0c4085117d9bba57c8434c1d4ce"},
+            {"zombie/characters/animals/IsoAnimal", "update", "()V", "65e729187e23b816c43cade1f603d34ef002179f15c2b054cdfc89068d581d39"},
+            {"zombie/characters/animals/IsoAnimal", "updateInternal", "()V", "93e1488dd3d465e2b130dd85cce15c71dffca010910b1628d2d41fd07bbca091"},
+            {"zombie/characters/animals/IsoAnimal", "updateLOS", "()V", "8bd7fc995da0b8495d438b9623e9bd617e6ffd3c8ed8090c7864d01eb070b9aa"},
+            {"zombie/characters/animals/IsoAnimal", "updateStress", "()V", "c7681715a06b2c197a6c0916d3fa9ab6f9a03882a514f2f0055fcc6cfa19d24d"},
+            {"zombie/characters/animals/IsoAnimal", "updateZoneAcceptance", "()V", "da9d87caf9fc4129b71df3a64d7ed65c08e865ea023f8b4b2bf538ace12f4998"},
+            {"zombie/characters/animals/IsoAnimal", "checkZone", "()V", "848b15354da831502396cb53034d2d509294d464eae3027b23b281f8c5f81c60"},
+            {"zombie/characters/animals/IsoAnimal", "respondToSound", "()V", "665e29695e3bbb84e9d0f8acedfae0203d2fb777ac27f48207e89df2547f2a6b"},
+            {"zombie/characters/animals/IsoAnimal", "reattachBackToMom", "()V", "0653939c2dd3ada98257a35270a787faaf45f1810684c881c5741ec1bab5971a"},
+            {"zombie/characters/IsoPlayer", "update", "()V", "e6d5ca877935699b3bbd67e49eb85368cca7a0185a45e72282941397945b6e89"},
+            {"zombie/ai/states/animals/AnimalIdleState", "execute", "(Lzombie/characters/IsoGameCharacter;)V", "2be0df52f3967d098300c1b151157ac977a9cb1c23a4cc984b07315912f71b46"},
+            {"zombie/GameTime", "getMultiplier", "()F", "9be73e3b42de6086cb9371456b5a4edae8df9bc27c88fd3d06e9fb1fefddb9eb"},
+            {"zombie/GameTime", "update", "(Z)V", "1f38af321435290b620516ae71df86e1b6de58325637ee0e277fbef64749f958"},
+            {"zombie/characters/ecs/ECSEntity", "getFrameNo", "()I", "da424824ca7a1628c1349a1cdece7d418391cfb3d710685e8c529ca436950dc6"},
+            {"zombie/characters/ecs/ECSEntity", "frameStep", "()V", "678fed6cbfdac91045dc89576aafdcb0975a93cbc09b09cdcd4d70f6b803b1a4"},
+            {"zombie/characters/component/FrameKeeperComponent", "getFrameNo", "()I", "9b443a373cd8486b49baa8f0347c7f4492cd84e411989a04f9fb2bc74be63150"},
+            {"zombie/characters/component/FrameKeeperComponent", "setFrameNo", "(I)V", "bba78009a8def3a819ace6318f7fd15f267ca65c4a60746f27428333bb931c40"},
+            {"zombie/iso/IsoWorld", "getFrameNo", "()I", "14c665fc2180895c33f105366e968a8292cd94c84f62416f1544462b9cc0635a"},
+            {"zombie/GameTime", "getThirtyFPSMultiplier", "()F", "581ad666a57d116cd2ed797a4f7f2d7d919cd1d562571895c787e5188767f30f"},
+            {"zombie/characters/animals/behavior/BaseAnimalBehavior", "wanderIdle", "()V", "75bb1fe1f313a0fac41e365fc6346e9dc4f949c1ca6e53fb4ec116fb5f92d9c7"},
+            {"zombie/characters/IsoPlayer", "updateInternal1", "()V", "28b9a5b4bece83867f972751bf1e0d64f2869dc182f888bbc61d1c0ccf0c77bf"},
+            {"zombie/characters/IsoGameCharacter", "FireCheck", "()V", "93af8993068b53a63dcb74993a3335652e0dd34daa6b053dda31963448c62d6a"},
+            {"zombie/characters/IsoPlayer", "setVehicle4TestCollision", "(Lzombie/vehicles/BaseVehicle;)V", "fac742db4d40be394108c94a1efe02d8bb2688be2b19a1d8ecd4efcd03cd9c26"},
+    };
+
+    /** W138 遠處沒在動的動物每 4 幀更新一次（docs/patches.md 2eu）。 */
+    static int checkFarAnimalThrottle(Path jar, Path distJava) throws Exception {
+        String helper = "zombie/mdc/FarAnimalThrottle";
+        String behavior = "zombie/characters/animals/behavior/BaseAnimalBehavior";
+        String defs = "zombie/characters/animals/AnimalDefinitions";
+        String animal = "zombie/characters/animals/IsoAnimal";
+        String bucket = "zombie/MovingObjectUpdateSchedulerUpdateBucket";
+        String emote = "GETFIELD " + defs + ".idleEmoteChance : I";
+        int failed = shaLocks(jar, "W138", FAR_ANIMAL_LOCKED);
+        failed += check("W138 手術後：wanderIdle 兩處待機小動作機率同形改道，其餘指令與 frames 不變；BaseAnimalBehavior 其餘方法不變",
+                onlyRedirected(jar, distJava, behavior, "wanderIdle", "()V", emote, "INVOKESTATIC " + helper + ".idleEmoteChance (L" + defs + ";)I", 2)
+                        && otherMethodsSame(jar, distJava, behavior, "wanderIdle", "()V"));
+        MethodNode wander = methodFromJar(jar, behavior, "wanderIdle", "()V");
+        int rolls = 0;
+        for (AbstractInsnNode in : wander.instructions) {
+            if (in instanceof org.objectweb.asm.tree.FieldInsnNode f && f.name.equals("idleEmoteChance")) {
+                rolls += isCall(nextReal(in), Opcodes.INVOKESTATIC, "zombie/core/random/Rand", "NextBool", "(I)Z") ? 1 : 0;
+            }
+        }
+        Map<String, Integer> reads = jarWideFieldRefs(jar, Opcodes.GETFIELD, defs, "idleEmoteChance");
+        failed += check("W138 vanilla 前提：idleEmoteChance 全 jar 只有 wanderIdle 讀 2 次、後面都直接交給 Rand.NextBool（實際 " + reads + "）",
+                rolls == 2 && reads.equals(Map.of(behavior + ".wanderIdle", 2)));
+        // ×4 只由 QUARTER 桶設定並還原；世界幀號只由 IsoWorld.update 加一、由 frameStep 蓋到動物身上
+        Map<String, Integer> multiplier = jarWideFieldRefs(jar, Opcodes.PUTFIELD, "zombie/GameTime", "perObjectMultiplier");
+        Map<String, Integer> frameNo = jarWideFieldRefs(jar, Opcodes.PUTFIELD, "zombie/iso/IsoWorld", "frameNo");
+        List<String> stamps = jarWideCallers(jar, Opcodes.INVOKEVIRTUAL, "zombie/characters/component/FrameKeeperComponent", "setFrameNo", "(I)V");
+        failed += check("W18／W138 vanilla 前提：perObjectMultiplier 只有桶的 update／postupdate 寫、frameNo 只有 IsoWorld 寫、setFrameNo 只有 ECSEntity.frameStep 呼叫"
+                        + "（實際 " + multiplier + frameNo + stamps + "）",
+                multiplier.equals(Map.of(bucket + ".update", 2, bucket + ".postupdate", 2, "zombie/GameTime.<init>", 1))
+                        && frameNo.keySet().stream().allMatch(w -> w.startsWith("zombie/iso/IsoWorld.")) && frameNo.size() == 1
+                        && stamps.equals(List.of("zombie/characters/ecs/ECSEntity.frameStep()V")));
+        MethodNode worldUpdate = methodFromJar(jar, "zombie/iso/IsoWorld", "updateInternal", "()V");
+        failed += check("W138 vanilla 前提：IsoWorld.updateInternal 第一件事就是 frameNo 加一，全 jar 只寫這一次",
+                frameNo.equals(Map.of("zombie/iso/IsoWorld.updateInternal", 1)) && incrementsFrameNoFirst(worldUpdate));
+        MethodNode byTwo = methodFromJar(jar, "zombie/iso/IsoWorld", "updateInternal", "()V");
+        for (AbstractInsnNode in : byTwo.instructions) {
+            if (in.getOpcode() == Opcodes.ICONST_1) {
+                byTwo.instructions.set(in, new org.objectweb.asm.tree.InsnNode(Opcodes.ICONST_2));
+                break;
+            }
+        }
+        failed += check("W138 vanilla 前提負對照：改成加二會紅", !incrementsFrameNoFirst(byTwo));
+        String addDesc = "(L" + bucket + ";L" + animal + ";)V", vanillaAdd = "(Lzombie/iso/IsoMovingObject;)V";
+        MethodNode add = method(distJava, helper, "add", addDesc);
+        MethodNode vehicleAdd = method(distJava, "zombie/mdc/IdleVehicleThrottle", "add", "(L" + bucket + ";Lzombie/iso/IsoMovingObject;)V");
+        failed += check("W138 helper 契約：動物由 W89 的 add 轉進來恰一處；每隻恰好進一個桶（bucket.add 一處、不在 try 內）" + farAnimalViolations(classNode(distJava, helper)),
+                countExactCalls(vehicleAdd, Opcodes.INVOKESTATIC, helper, "add", addDesc) == 1
+                        && countExactCalls(add, Opcodes.INVOKEVIRTUAL, bucket, "add", vanillaAdd) == 1
+                        && callsInTry(add, Opcodes.INVOKEVIRTUAL, bucket, "add", vanillaAdd) == 0
+                        && farAnimalViolations(classNode(distJava, helper)).isEmpty());
+        ClassNode widened = classNode(distJava, helper), narrowed = classNode(distJava, helper), writes = classNode(distJava, helper);
+        method(widened, "add").tryCatchBlocks.getFirst().type = "java/lang/Throwable";
+        method(narrowed, "add").tryCatchBlocks.removeIf(t -> "java/lang/LinkageError".equals(t.type));
+        method(writes, "busy").instructions.insert(new org.objectweb.asm.tree.FieldInsnNode(Opcodes.PUTFIELD, animal, "stressLevel", "F"));
+        failed += check("W138 helper 契約負對照：catch 放寬成 Throwable、拿掉 LinkageError、判斷時寫動物欄位都會紅", !farAnimalViolations(widened).isEmpty()
+                && !farAnimalViolations(narrowed).isEmpty() && !farAnimalViolations(writes).isEmpty());
+        return failed;
+    }
+
+    private static boolean incrementsFrameNoFirst(MethodNode m) {
+        AbstractInsnNode in = m.instructions.getFirst();
+        for (int op : new int[]{Opcodes.ALOAD, Opcodes.DUP, Opcodes.GETFIELD, Opcodes.ICONST_1, Opcodes.IADD, Opcodes.PUTFIELD}) {
+            while (in.getOpcode() < 0) {
+                in = in.getNext();
+            }
+            if (in.getOpcode() != op || in instanceof org.objectweb.asm.tree.FieldInsnNode f && !f.name.equals("frameNo")) {
+                return false;
+            }
+            in = in.getNext();
+        }
+        return true;
+    }
+
+    /** 判斷包在 RuntimeException＋LinkageError 裡、日誌也是；取私有欄位那段只接 ReflectiveOperationException；不寫任何物件欄位、不呼叫 setter。 */
+    private static String farAnimalViolations(ClassNode h) {
+        StringBuilder out = new StringBuilder();
+        MethodNode lookUp = method(h, "lookUp");
+        if (lookUp.tryCatchBlocks.size() != 1 || !"java/lang/ReflectiveOperationException".equals(lookUp.tryCatchBlocks.getFirst().type)) {
+            out.append(" lookUp catch");
+        }
+        for (MethodNode m : h.methods) {
+            if (countOpcode(m, Opcodes.PUTFIELD) != 0 || callNames(m).stream().anyMatch(n -> n.contains(".set"))) {
+                out.append(' ').append(m.name).append(" 寫了物件");
+            }
+        }
+        h.methods.remove(lookUp);
+        return out.append(handlerViolations(h, Set.of("add", "log"), c -> c.owner.equals("zombie/debug/DebugLog") || c.name.equals("decide"))).toString();
     }
 
     private SmokeCheck() {}

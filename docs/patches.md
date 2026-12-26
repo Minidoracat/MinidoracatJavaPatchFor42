@@ -2140,9 +2140,7 @@ tick=k×window 且 gcd(k,N)>1 時整個剩餘類永久 skip（fps5、N=4 ⇒ 半
 bucket 每 tick 全跑」這條 42.20.3 前提鏈——vanilla 的 bucket 本身就在做
 `buckets[frame % frameMod]` 幀輪轉（`getID() % frameMod` 分子桶），TIS 若在 server 開
 LOD 分級，動物被 update 的幀集合變 `frame ≡ getID() (mod frameMod)`，與 N 有公因數 ⇒
-剩餘類永久失明。防護雙保險：SmokeCheck 承重前提釘（建置紅）＋helper `gateApplies()`
-runtime fail-open（`getCurrentSimulationLevel().getFrameMod() != 1` 直接 forward、計
-`lodPassthrough`——寧可失去節流也不失明）。mix 防 `-XX:hashCode` 切換與低位聚集。
+剩餘類永久失明。SmokeCheck 釘住承重前提（建置紅）。2026-12-26 起 W138（[2eu](#2eu)）會把遠處沒在動的動物放進每 4 幀一次的桶，helper 改成數這次更新涵蓋的幾幀裡輪到幾次：0 次略過，h 次就把 `perObjectMultiplier` 暫設成 h 掃一次，掃描頻率與每幀更新時相同（計 `lodSpan`；原本是直接放行、計 `lodPassthrough`）。mix 防 `-XX:hashCode` 切換與低位聚集。
 
 行為代價（誠實語意——速率非單次延遲）：`spotted()` 是速率型副效應，skip ⇒ 速率 ×1/N。受影響：玩家/殭屍近距壓力累積、馴養 `playerAcceptanceList` 累加（dist<10 分支）、野生警戒與偷襲 XP 機會、`attackIfStressed` 起手機率、`lastAlerted` 衰減；另沿 W3-3 已接受結論承擔全域 Rand 序列位移（N 上調時重秤）。首次偵測延遲 ≤(N-1) tick。**故預設 N=2
 保守出貨**（速率減半、延遲 ≤1 tick），體感驗證後 property 上調。`fleeFromChr` 依賴的
@@ -2161,21 +2159,19 @@ RuntimeException（log 故障不外逃、不擋主流程、不再讓 forward 被
 - vanilla 前提：updateInternal 掛點恰 1、updateLOS 內 `getObjectList():Set` 恰 1＋零
   `lastSpotted` 引用（TIS 下放玩家尾段＝skip 不再零差，紅則撤刀重估）。
 - 完備性回歸釘（七呼叫點表 #2）：`IsoPlayer.updateInternal1` 的 isAnimal 短路仍在（isAnimal 恰 1＋`IsoLivingCharacter.update` 恰 2＋玩家版 updateLOS 恰 1）——TIS 拆分流＝動物流入未節流的玩家版 updateLOS，紅則重估。
-- helper：委派恰 2（off 直通＋主路徑 try/finally 夾測合一）、`getFrameCounter` 恰 1（幀源存在性）、`getCurrentSimulationLevel`/`getFrameMod` 各恰 1（fail-open 存在性）、主方法熱路徑零 NEW、全 class 零 Rand、具名 exception handler 只允許 RuntimeException（LinkageError 穿透；finally any-handler 允許）。
+- helper：委派恰 2（off 直通＋主路徑 try/finally 夾測合一）、`getFrameCounter` 恰 1（幀源存在性）、主方法熱路徑零 NEW、全 class 零 Rand、具名 exception handler 只允許 RuntimeException（LinkageError 穿透；finally any-handler 允許）。
 - **承重前提釘（review B1，五支）**：server⇒FULL 短路（`GameServer.server` GETSTATIC 恰 1＋FULL ≥2）、`getFrameMod` 真指令恰 5（`1<<idx` 全形狀）、`startFrame` LCONST_1/LADD 各恰 1、`bucket.add` 的 `getID()` 恰 1＋IREM 恰 1、`MOUS.update()` 每幀全桶掃描形狀（bucket.update
   恰 1＋simulationLevels/frameCounter GETFIELD 各恰 1——堵「隔幀呼叫 bucket 而 frameMod 仍 1」的雙保險共同盲區）。任一紅＝TIS 動排程結構，重驗 gcd 面。
 - **client 支配釘（review I3）**：updateInternal 內 `GameClient.client` GETSTATIC 恰 1 且位於 callsite 前（server-only enforce 的 desync 防線，2n 教訓）。
 - `AnimalLosGateTest` 七組態獨立 JVM（off 別名／observe／enforce N=4、N=2 出貨、clamp
   0→1、999→16／未知值 bogus→observe；MODE 與 N 皆自驗）：off 計數凍結／observe 對帳＋size 採樣兩分支（反射注入 objectList 的非 null 成功路徑精確對帳＋null cell 安全跳過）＋錯誤契約（簿記
-  RuntimeException fail-open 恰一次委派、vanilla RuntimeException/Error sentinel 原樣外逃不計 anomalies）／enforce 四軌斷言——逐 (animal,frame) 公式 oracle（mutation 主力殺手）、同幀重複一致（輔助訊號）、4N 幀內每動物恰 1/N forward 幀（輪轉硬保證＝無失明）、相位分散（mix 退化成常數 ⇒ 全體同幀 ⇒ 紅）＋LOD fail-open（frameMod>1 恆 forward 計
-  lodPassthrough、frameMod==1 照常輪轉）。
-- mutation 6/6 全殺：恆 forward／判定反轉／`+`改`^`／改回牆鐘／拿掉 mix 五隻殺因「逐幀公式不符」＋拿掉 gateApplies fail-open 一隻由 LOD 段「N 幀內全 forward」殺。
+  RuntimeException fail-open 恰一次委派、vanilla RuntimeException/Error sentinel 原樣外逃不計 anomalies）／enforce 四軌斷言——逐 (animal,frame) 公式 oracle（mutation 主力殺手）、同幀重複一致（輔助訊號）、4N 幀內每動物恰 1/N forward 幀（輪轉硬保證＝無失明）、相位分散（mix 退化成常數 ⇒ 全體同幀 ⇒ 紅）＋每 4 幀更新一次的動物照涵蓋的幀數補次數（加權後恰是每 N 幀一次，計 lodSpan；掃描拋例外也還原倍率）。
+- mutation 6/6 全殺：恆 forward／判定反轉／`+`改`^`／改回牆鐘／拿掉 mix 五隻殺因「逐幀公式不符」＋拿掉當時的 LOD 直接放行一隻由 LOD 段殺（這段 2026-12-26 改寫，見 [2eu](#2eu)）。
 
 ### 部署與觀測
 
 - observe 先行一晚：`sizeAvg/sizeMin/sizeMax`（objectList 組成，決定要不要第二刀清單替換）、`losAvgUs×forwarded` 對帳 41.7% 採樣佔比。
-- 切 enforce（property 重啟）後驗收：晚峰 fps 對照（N=2 預期還回 ~20% 主執行緒——推估值，以 observe 實測回填）＋行為面抽查（殭屍咬雞/逃跑、馴養靠近速度、偷襲 XP、高壓動物起手）；AnimalSpottedPrefilter 計數下降屬預期；**`lodPassthrough` 應恆 0**（非 0＝TIS
-  已開 LOD、fail-open 生效中、節流面縮小）。N 上調前重驗速率代價＋Rand 位移＋排程結構。
+- 切 enforce（property 重啟）後驗收：晚峰 fps 對照（N=2 預期還回 ~20% 主執行緒——推估值，以 observe 實測回填）＋行為面抽查（殭屍咬雞/逃跑、馴養靠近速度、偷襲 XP、高壓動物起手）；AnimalSpottedPrefilter 計數下降屬預期；**`lodSpan` 在 W138 是 observe 或 off 時應恆 0**（非 0＝TIS 已在伺服器分級更新動物）。N 上調前重驗速率代價＋Rand 位移＋排程結構。
 - **W18-2 AnimalLosScan 已於 2026-08-29 落地（預設 observe）**：W18 Gate 已佔用
   `updateInternal` 唯一 callsite，故不再新增 bytecode 手術；改為 Gate forward 路徑
   `invokestatic AnimalLosScan.updateLOS`（Gate off 仍直通、不經 Scan，kill switch 分層）。observe＝純 timing wrapper（`calls/elapsedNs/sumObjects`）量 Gate enforce 後的真實殘餘；on 才啟用保守裕度平方預篩（`d² > (threshold+0.25)²`）消除遠距 pair 的 sqrt/
@@ -5311,7 +5307,7 @@ console（首次呼叫一行生效狀態；每次改走 non pvp 一行，玩家�
 **模式與 kill switch**：`-Dmdc.idleVehicleThrottle=2|observe`（程式預設，未設與未知值都是）、`1|on`、`0|off`，需重啟。
 - `observe`：一律放行；對「會跳」的車抽樣記指紋（每台車每 16 個輪次抽一個輪次，一個輪次 N 幀，記錄次數是會跳次數的 1/16），下一幀再比：`pos`（x、y、z、`jniTransform.origin`、目前格子與 chunk 的身分）、`state`（閒置條件用到的欄位、裝置是否開著、是否還在 `cell.vehicles`）、`parts`（每 64 次抽一次電瓶電量）。指紋以 `vehicleId` 為索引並存 `System.identityHashCode`，id 被別台車重用時不比。state 變了算 `stateDiff`（下一幀判斷就不成立，最多延後 1 幀；`device` 位元除外：裝置以快取每 N 幀重掃，最多 N−1 幀，見「不處理」）；state 沒變而 pos 變了才算 `posDiff`（on 會延後到下一個輪次）。
 - `on`：跳過；每 4096 次跳過抽一次照原版放行、下一幀比指紋，`posDiff` 就本次啟動永久回原版並記一行。
-- `off`：直接呼叫原版 `add`，不計數、不記 log。動物仍先經 W95 sim 探針（[2dd](#2dd)，只計數），要完全原版另加 `-Dmdc.animalProbes=off`。
+- `off`：車直接呼叫原版 `add`，不計數、不記 log。動物不看這個開關：先經 W95 sim 探針（[2dd](#2dd)，只計數），再由 W138（[2eu](#2eu)）決定放哪個桶；要完全原版另加 `-Dmdc.animalProbes=off -Dmdc.farAnimalThrottle=off`。
 
 console（首次生效一行、每 5 分鐘一行 beat，停用後照印、停用時一行）：
 
@@ -5508,7 +5504,7 @@ SmokeCheck 的 W94 改成：`postupdateInternal` 語境、讀者／寫入者／�
 **做法與手術**（三個探針共用一個 helper `zombie/characters/animals/MdcAnimalProbes`、一個開關、一行心跳；放在 `zombie.characters.animals` 才讀得到 package-private 的 `loadedCells`／`chunks`／`animals`）：
 - **a0 虛擬動物**：併在 W56 既有的 `IsoWorld` ClassPatch，`updateThread()V` offset 255 唯一的 `invokestatic AnimalZones.updateVirtualAnimals()V`（前面 `"Update VA"` profile→`astore_2`，後面 `aload_2`；全 jar 只有這裡呼叫）同形改道 `MdcAnimalProbes.updateVirtualAnimals()V`，`expectedHits` 1。每次照原版呼叫並量 µs；心跳時在主執行緒掃一次 `AnimalManagerWorker.loadedCells`：cell 數、有虛擬動物或足跡的 chunk 數、虛擬動物數、其中遷徙群組沒有定義的（idle，原版 `VirtualAnimal.update` 第一行就 return）與有定義的（moving）、足跡數，附 JVM uptime，看規模是否隨開服時間長大。
 - **F1 液體容器**：新 ClassPatch `FluidContainerUpdateSystem`，`updateSimulation()V` offset 19 唯一的 `invokevirtual EntityBucket.getEntities()`（前面 `aload_0`→`getfield fluidContainerEntities`，後面 `astore_2`）同形改道 `MdcAnimalProbes.fluidEntities(EntityBucket)ImmutableArray`，`expectedHits` 1。回傳原版同一個陣列，記 bucket 大小；每次讀一次 `ClimateManager.getPrecipitationIntensity() > 0` 記有降水的幀數 `precipFrames`；每 64 次掃一次陣列數 rainCatcher > 0 的實體，其中再數符合原版 `updateEntity` 汽油蒸發分支條件（`canPlayerEmpty()`、非空、主液體是 `Petrol`）的數量，並量這次唯讀掃描的 µs（迴圈對 rainCatcher ≤ 0 的實體什麼都不做，所以這個比例就是索引能省的部分）。非空與主液體不呼叫 `FluidContainer.isEmpty()`／`getPrimaryFluid()`：它們經 `getAmount()` 在快取失效時會 `recalculateCaches()`，寫回快取、各 `FluidInstance` 的比例並呼叫實體的 `onFluidContainerUpdate()`；探針改用 VarHandle 讀 `FluidContainer.fluids`，只呼叫 `FluidInstance.getAmount()`／`getFluid()` 與 `FluidContainer.getCapacity()`（本體只有 getfield）自己算，規則照原版 `recalculateCaches`：各液體量由尾到頭加總（和原版的 float 結果逐位相同），`容量 − 總量 < 0.001` 時總量夾成容量（所以容量 0 的容器有量也算空），總量為 0 視為空；主液體取第一個、後面的量嚴格大於才換。handle 取不到時不數汽油容器，心跳的 `petrolRcAvg`／`petrolRcMax` 印 `n/a`。`updateEntity` 只有蒸發與集雨兩個分支，集雨要有降水，所以 `precipFrames` 與汽油容器數決定「沒下雨時只處理裝汽油的集雨容器」值不值得做。
-- **sim 動物降頻候選**：不加手術，W89 的 `IdleVehicleThrottle.add`（[2cx](#2cx)）入口對每隻 `IsoAnimal` 呼叫 `MdcAnimalProbes.sim`，之後照 W89 原路徑放進 bucket（不改 W89 對車的任何行為）。只在主執行緒、每 16 幀抽一幀：「沒人收得到」＝每條連線 `!RelevantTo(x, y, (getRelevantRange()−2)×10 + 16)`（原版送出半徑再加 16 格）；「沒在移動」＝狀態是 `AnimalIdleState`、沒有路徑、沒在做行為、沒被驚動、沒有回應中的聲音、不在車上、沒被抱或牽、沒被吸引、沒在打架、沒著火、活著、不在鉤子上、不是剛從 meta 轉回。記兩者同時成立的比例 `wouldPct`，以及其中懷孕且壓力 > 80 的平均隻數 `pregStress`。
+- **sim 動物降頻候選**：不加手術，W89 的 `IdleVehicleThrottle.add`（[2cx](#2cx)）入口對每隻 `IsoAnimal` 呼叫 `MdcAnimalProbes.sim`，之後照 W89 原路徑放進 bucket（不改 W89 對車的任何行為；2026-12-26 起動物改由 W138（[2eu](#2eu)）放，探針仍在最前面，所以 `animals` 是在場的動物數，W138 on 時不等於更新的次數）。只在主執行緒、每 16 幀抽一幀：「沒人收得到」＝每條連線 `!RelevantTo(x, y, (getRelevantRange()−2)×10 + 16)`（原版送出半徑再加 16 格）；「沒在移動」＝狀態是 `AnimalIdleState`、沒有路徑、沒在做行為、沒被驚動、沒有回應中的聲音、不在車上、沒被抱或牽、沒被吸引、沒在打架、沒著火、活著、不在鉤子上、不是剛從 meta 轉回。記兩者同時成立的比例 `wouldPct`，以及其中懷孕且壓力 > 80 的平均隻數 `pregStress`。
 - W111（[2ds](#2ds)）起 F1 的改道目標換成 `MdcFluidDrySkip.entities`，由它在 try 外轉呼叫 `MdcAnimalProbes.fluidEntities`，探針的行為與計數不變。
 
 **模式與 kill switch**：`-Dmdc.animalProbes=2|observe`（程式預設；`on` 與未知值也當 observe）、`0|off`，需重啟。只在伺服器生效。原版呼叫都不在 try 內（例外照原版上拋）；探針自己的例外（含首次生效、心跳、格式化與日誌鏈）只記 anomalies，前 5 次各記一行例外類別與訊息（`anomaly #<n> <F1|sim|scan|beat> <類別>: <訊息>`），不外拋（RuntimeException／LinkageError；Error 如 OOM／SOE 照常外拋，不被吞）。sim 在兩個判斷都完成後才計入 `animals`，例外不會讓 `wouldPct` 偏低。off 原樣轉呼叫、不計數、不記 log。
@@ -5529,7 +5525,7 @@ console（首次生效一行、每 5 分鐘一行 beat，由每幀必經的 a0 �
 
 **部署**：manifest 新增 `zombie/characters/animals/MdcAnimalProbes.class` 與 `FluidContainerUpdateSystem.class`，`IsoWorld.class`、`IdleVehicleThrottle.class` 換新。W92–W95 那一批合計 180 → 185 個 class（83 個 patched class、262 個命中點、102 個 helper；歷史批次數字）。之後 F1 的汽油與降水欄位多 1 個 helper（`zombie/characters/animals/MdcAnimalProbes$Fluids.class`）、`MdcAnimalProbes.class` 內容更新，沒有新增手術點。
 
-**退場**：拿到數字、服主裁定之後，a0／sim 併入要做的那一刀或撤掉，F1 依比例決定要不要做索引；SmokeCheck 變紅時先重新核對，不改斷言或 SHA 讓它變綠。
+**退場**：拿到數字、服主裁定之後，a0／sim 併入要做的那一刀或撤掉，F1 依比例決定要不要做索引（2026-12-26 服主核准「離所有玩家 20 格以外又沒在動」的動物降頻，另做成 W138；sim 的條件是「沒有連線收得到」，比較嚴，留著當對照）；SmokeCheck 變紅時先重新核對，不改斷言或 SHA 讓它變綠。
 
 <a id="2de"></a>
 ## 2de. 步行瞬移觀測與踢人（W96，server，預設 observe）
@@ -7153,6 +7149,160 @@ console（第一次有人打指令時印一行）：
 **部署**：client 包 0.3.19 起，三個版本都有。patched class +1（`VirtualVehicle`）、命中點 +1、helper +1（`zombie/mdc/VehicleLightRebind.class`）。
 
 **退場**：官方在收養時重建 `lights`，SmokeCheck 的存在理由轉紅時撤刀：刪 `VehicleLightRebind.java`、`VehicleLightRebindBehaviorTest.java`、`PatchConfig` 的 `VirtualVehicle` ClassPatch 與 `clientCompat()` 清單一筆、`build-client.ps1` 的 helper 一筆與兩段行為測試、SmokeCheck 的 W135 一段。
+
+---
+
+<a id="2es"></a>
+## 2es. 動物不查鍵盤（W136，server，預設 on）
+
+**成本**：動物在程式裡繼承玩家，也帶著玩家的 `CharacterInputComponent`。`frameStep()` 每幀更新 11 個按鍵計時器，每個都讀一次系統時間、查幾次按鍵；伺服器沒有鍵盤，答案永遠是「沒按」。
+
+**手術**（1 個命中點，新 ClassPatch `CharacterInputComponent`）：`frameStep()` 唯一的 `updateToggleButtons()`（javap offset 5）同形改道 `AnimalUpdateCuts.updateToggleButtons`。伺服器上的動物不呼叫它；玩家、客戶端、`frameStep()` 裡的另一個呼叫（搖桿）、動物身上其他元件的 `frameStep()` 都照原版。
+
+**為什麼結果相同**：沒有人按鍵時，`updateToggleButtons()` 只會讓計時器停在「沒按」，並清掉 `forceAim`、`forceRun`、`forceSprint`。原版沒有程式對動物設這三個旗標；有模組設了，那一幀就照原版更新，由原版清掉。
+
+**開關**：`-Dmdc.animalInputSkip`，預設 on（未知值也是），`0` 或 `off` 照原版，需重啟。console 第一次生效印一行：
+
+```text
+[MinidoracatJavaPatch][AnimalUpdateCuts] W136 首次生效：動物不更新按鍵狀態（-Dmdc.animalInputSkip=0|off 原版）
+```
+
+**守門與驗證**：
+- SmokeCheck：`updateToggleButtons`、它呼叫的三個 `updateToggleTo…` 與 `TimedInputHandler.updateState` 的本體 SHA 鎖；三個 force 旗標全 jar 只有各自的 setter 寫；手術後只差改道點；helper 裡只有寫紀錄接例外，附放寬與縮小 catch 的負對照。
+- `AnimalUpdateCutsTest`（`build.ps1` [9zzzj/10]，on、logthrow、off、jar 原版四個 JVM）：真的 `frameStep()` 與 11 個計時器。動物 100 幀在 on 更新 0 次、其他組態 100 次；玩家一律 100 次；更新過與沒更新過的元件，所有不帶參數的按鍵查詢答案都相同；模組設的三個旗標下一幀就清掉；不是伺服器時照原版。
+
+**實測**：見 [2eu](#2eu) 的「實測」。
+
+**部署**：manifest 新增 `zombie/mdc/AnimalUpdateCuts.class` 與 `zombie/characters/component/CharacterInputComponent.class`。只進伺服器包。
+
+**退場**：官方讓伺服器或動物不更新按鍵，或 SHA 鎖轉紅時重估。撤刀：刪 `PatchConfig` 的 `CharacterInputComponent` ClassPatch、`AnimalUpdateCuts` 的 `updateToggleButtons`、SmokeCheck 與測試的 W136 部分。
+
+---
+
+<a id="2et"></a>
+## 2et. 推不動的小動物不找鄰居（W137，server，預設 on）
+
+**成本**：每隻動物每幀跑一次 `separate()`，掃自己和周圍共 9 格，找重疊的角色，把自己推開一點。原版把雞、兔、鼠、浣熊、火雞、仔豬、羔羊設成 `collidable=false`：這些動物不會被推開，掃到誰都不移動，擠在一起時成本卻最高。
+
+**手術**（2 個命中點，沿用 W18 的 `IsoAnimal` ClassPatch）：`updateInternal()` 的兩個 `separate()`（javap offset 46 客戶端分支、125 伺服器分支）改道 `AnimalUpdateCuts.separate`。伺服器上 `adef.collidable` 是 false 的動物不掃；大型動物照掃、照推。
+
+**為什麼結果相同**：`collidable=false` 的動物在三層 `isPushedByForSeparate` 都回 false，掃描不會改牠的位置。剩下的效果只有兩個，有人用到時就照原版掃：
+- 有模組監聽 Lua 事件 `OnCharacterCollide`（每次即時看監聽清單，模組中途加入或移除都算）；
+- 世界裡有可推動物件（`IsoPushableObject`）。原版只在關閉世界時清這份清單，所以有模組放過一個，到重啟前都照原版掃。
+
+別人掃到小動物完全不變：玩家衝刺撞到動物會跌倒、跑步穿過，都由玩家自己的 `separate()` 判斷；殭屍與大型動物也是。種類設定讀的是 `collidable`，其他模組加的小動物自動適用。
+
+**開關**：`-Dmdc.smallAnimalSeparateSkip`，預設 on（未知值也是），`0` 或 `off` 照原版，需重啟。console 各印一次：
+
+```text
+[MinidoracatJavaPatch][AnimalUpdateCuts] W137 首次生效：推不動的小動物不找鄰居（-Dmdc.smallAnimalSeparateSkip=0|off 原版）
+[MinidoracatJavaPatch][AnimalUpdateCuts] W137 照原版找鄰居：有模組監聽 OnCharacterCollide，或世界裡有可推動物件
+```
+
+**守門與驗證**：
+- SmokeCheck：`separate`、`collideWith`、三層 `isPushedByForSeparate`、`IsoPlayer.updateInternal1` 的本體 SHA 鎖；`IsoAnimal` 與子類不覆寫 `separate`／`isPushedByForSeparate`／`collideWith`；跑步撞人用的 `runningTime` 只在動物走不到的 `IsoPlayer.updateInternal2` 寫；`updateInternal` 手術後只差兩個 `separate` 與 W18 的 `updateLOS`。
+- `AnimalUpdateCutsTest`（同 W136）：母雞和小雞、牛、玩家疊在同一格掃 100 次，原版碰撞 300 次、位置不變，on 掃 0 次、位置相同；牛照掃照推；玩家掃描照原版；有監聽、監聽移除、有可推動物件、不是伺服器各測一段。
+
+**實測**：見 [2eu](#2eu) 的「實測」。
+
+**部署**：同 W136 的 helper；`zombie/characters/animals/IsoAnimal.class` 換新。只進伺服器包。
+
+**退場**：官方讓推不動的動物不掃，或 SHA 鎖轉紅時重估。撤刀：刪 `PatchConfig` 的 `separate` 改道（`expectedHits` 3 → 1）、`AnimalUpdateCuts` 的 `separate` 與 `scanHasEffect`、SmokeCheck 與測試的 W137 部分。
+
+---
+
+<a id="2eu"></a>
+## 2eu. 遠處沒在動的動物每 4 幀更新一次（W138，server，預設 observe）
+
+**成本**：伺服器把載入範圍內的每隻動物都當成「就在玩家旁邊」每幀更新。大型農場附近沒人，幾百隻站著不動的牛和雞仍然每幀各跑一輪。
+
+**做法**：原版單機本來就會把遠處的東西放進「每 4 幀更新一次」的 QUARTER 桶，那一次的 `perObjectMultiplier` 是 4，照時間算的計時器自動補足；專用伺服器一律放 FULL。W89 的 `IdleVehicleThrottle.add` 把動物轉給 `FarAnimalThrottle.add`，由它決定放哪個桶。
+
+**哪些動物會降頻**：離每個玩家都超過 20 格（野生動物的警戒距離比 20 格遠時用警戒距離，不看樓層），而且沒有在做任何事。以下任何一種都照原版每幀更新，心跳行記在括號裡的原因：
+- 離玩家 20 格以內（`near`）；
+- 在走、在尋路、上一次更新有移動、往下掉（`moving`）；
+- 吃、喝、交配、擠奶、進雞舍等待辦中，被牽、被抱、被引誘，在車上、在雞舍、在掛鉤上，待機小動作播放中（`acting`）；
+- 警戒、看到東西、聽到聲音、打架、撞柵欄、被殭屍盯上（`alert`）；
+- 著火、站在火上、車子正要撞上、被攻擊過、受擊反應中、野生動物受傷、死亡（`hurt`）；
+- 懷孕而且壓力超過 75（`pregnant`）：流產的門檻是 80，原版每次更新擲一次骰；
+- 這一組可能換小時，或這小時還沒結算（`hour`）；
+- 找吃喝、閒晃、畜牧區檢查、坐下起身的計時器快到期（`timer`）。
+
+**一組 4 幀**：只在一組的第一幀做完整判斷，符合就前 3 幀不跑、第 4 幀跑一次 ×4。中途每幀仍檢查距離、動作、警戒、受傷與懷孕，任何一項成立，那一幀就照原版更新；已經略過的 1–3 幀不補。剛載入、剛下車、剛出雞舍的動物先照原版更新到下一組，所以 ×4 恰好涵蓋上次更新以後的 4 幀。
+
+**動物的狀態各照什麼算**（42.23.0 逐段讀碼；SmokeCheck 鎖住這些方法，改版就要重做這張表）：
+
+|狀態|原版怎麼算|降頻時|
+|---|---|---|
+|飢餓、口渴、健康、餓死渴死老死|換小時算一次|那一次照原版每幀更新，結果相同|
+|成長、年齡、懷孕天數、生產|換小時算一次|同上|
+|產奶、羊毛、羽毛、產蛋、糞便|換小時算一次|同上|
+|壓力|照時間累加|×4 補足|
+|找吃喝、閒晃、畜牧區檢查、找媽媽、坐下起身|照時間倒數|倒數 ×4 補足；到期前後照原版每幀更新|
+|流產|壓力超過 80 的懷孕動物每次更新擲一次|壓力超過 75 就不降頻|
+|待機小動作|每次更新擲一次（1/1000 左右）|機率乘 4，次數相同|
+|看殭屍、看玩家（[W18](#2af)）|每次更新掃一次|照涵蓋的幀數補|
+|腳印|只有虛擬動物會留|不受影響|
+
+**手術**（2 個命中點，新 ClassPatch `BaseAnimalBehavior`）：`wanderIdle()` 兩次讀 `idleEmoteChance`（javap offset 330、646）改道 `FarAnimalThrottle.idleEmoteChance`。放哪個桶沿用 W89 在 `startFrame()` 的命中點。
+
+**W18 一起改**：`AnimalLosGate` 原本遇到隔幾幀更新的動物就不節流。改成數「這次更新涵蓋的幾幀裡輪到幾次」，0 次略過，h 次就把 `perObjectMultiplier` 暫設成 h 掃一次。心跳欄位 `lodPassthrough` 改名 `lodSpan`，是走這條路的更新次數；W138 是 observe 或 off 時恆為 0。
+
+**W89、W95 的判讀**：W89 的 `off` 不再把動物排除在外，動物由 W138 的開關決定；W95 的 sim 探針仍在最前面，數的是「這一幀在場的動物」，on 時不等於實際更新的次數。
+
+**模式**（`-Dmdc.farAnimalThrottle`，需重啟）：
+- `2|observe`（預設，未設與未知值都是）：全部照原版每幀更新，只記有幾隻符合、能少更新幾成、其他的為什麼不行。
+- `1|on`：降頻。
+- `0|off`：照原版，不判斷、不記 log。
+
+判斷時拋例外，那隻動物照原版更新，整個功能到重啟前停用並記一行。`GameServer.fastForward`（全員睡覺的快轉）、或 4 幀的倍率加起來超過 40（約 4.8 FPS 以下）時全部照原版：原版倍率到 40 以上會換算法。
+
+```text
+[MinidoracatJavaPatch][FarAnimalThrottle] 首次生效 mode=<observe|on> raw=<值>（…）
+[MinidoracatJavaPatch][FarAnimalThrottle] beat mode=<observe|on> frames=<n> fullFrames=<n> animals=<n> eligible=<%> saved=<%> woken=<n> | near=<%> moving=<%> acting=<%> alert=<%> hurt=<%> pregnant=<%> hour=<%> timer=<%> | anomalies=<n>
+```
+
+**判讀**（每 5 分鐘一行）：`animals` 是平均每幀的動物數；`eligible` 是一組開始時符合的比例；`saved` 是少更新的比例，observe 時是假設開啟的上限；`fullFrames` 是全部照原版的幀數；`woken` 是中途恢復的次數；直線後面是不符合的原因，合起來加 `eligible` 是 100%。`anomalies` 必須是 0。
+
+**不處理**：
+- ×4 用的是當幀的 FPS。幀率忽快忽慢時，合起來算的時間和逐幀相加差一點，長期平均相同。
+- 恢復每幀更新的那一組少算 1–3 幀的時間（10 FPS 約 0.1–0.3 秒）。
+- 殭屍在遠處靠近、別的動物撞上來、毒氣、幼獸重新找媽媽，反應最多晚 3 幀；附近有好幾個聲音時，只看更新那一幀最響的。
+- 遠處的客戶端收到的定時同步從每 1 秒變成每 4 幀對齊一次（12 FPS 約 1–1.3 秒一次）；玩家走進 20 格就恢復。
+- `OnCharacterCollide` 對疊在一起又都不動的遠處動物，次數變成四分之一。
+- 原版 QUARTER 桶更新動物時拋例外，`perObjectMultiplier` 會停在 4 直到下一幀的 FULL 桶；原版 FULL 桶也沒有保護，只是值本來就是 1。
+
+**守門與驗證**：
+- SmokeCheck：上表用到的原版方法本體 SHA 鎖（`FAR_ANIMAL_LOCKED`，含 `AnimalData` 的整點結算、`BaseAnimalBehavior.update`／`wanderIdle`、`IsoAnimal.updateInternal`／`updateStress`、`GameTime`），各配負對照；`idleEmoteChance` 全 jar 只有 `wanderIdle` 讀 2 次、都直接交給 `Rand.NextBool`；`perObjectMultiplier` 只有桶寫；`IsoWorld.updateInternal` 第一件事是幀號加一（改成加二會紅）；helper 每隻動物恰好放進一個桶、不寫任何物件欄位、catch 範圍，附負對照。
+- `FarAnimalThrottleTest`（`build.ps1` [9zzzk/10]，observe、on、on 記 log 拋例外、on 判斷拋例外、off、jar 原版六個 JVM）：真的排程器與桶。400 幀每隻約 100 次、倍率加總恰等於經過的幀數；4,000 幀的計時器每一次到期都和每幀倒數同一幀；20 格邊界、野生警戒距離、71 個玩家；45 種照原版的狀態各記在對的原因、拿掉就降頻；組中走近或被攻擊同一幀就更新；離開世界 1–9 幀再回來 36 種，回來那一幀就更新。
+- `AnimalLosGateTest`（[9o/10]）：每 4 幀更新一次的動物，掃描次數與每幀更新時相同，暫改的倍率在例外時也還原。
+
+**實測**（2026-12-26 到 12-27，專用伺服器、9950X3D、10 FPS、正式服的 `-Dmdc.*` 開關；W136–W138 一起量，同一個伺服器裡對同一群動物切換開關）。
+
+主執行緒每幀 CPU 毫秒，各 1,000 隻，每段 40 秒，平均 [最小–最大]：
+
+|場面|三項全關|只 W136|只 W137|只 W138 on|三項全開|
+|---|---|---|---|---|---|
+|混養圍場（22–27% 的動物在玩家 20 格內）|19.44 [18.31–20.51]，6 段|18.34 [18.03–18.79]，4 段|18.45 [17.87–18.83]，4 段|13.76 [13.50–14.02]，4 段|12.65 [12.14–13.06]，4 段|
+|大鼠擠在 24×24 格|17.81 [16.71–20.55]，6 段|沒量|14.54 [14.34–14.74]，4 段|9.03，2 段|7.38 [6.73–8.01]，4 段|
+|24–62 格外的圍場|20.40 [18.71–22.96]，4 段|沒量|沒量|沒量|13.21 [12.30–14.34]，4 段|
+|沒圍欄的家畜|19.97 [18.55–22.08]，4 段|沒量|沒量|沒量|12.24 [11.06–13.66]，4 段|
+|野生動物|17.11 [15.58–18.15]，4 段|沒量|沒量|沒量|9.66 [8.89–10.34]，4 段|
+
+W138 observe 是 19.65（2 段），和全關的差距在重跑誤差內。on 時少更新 38–62%。
+
+W138 on 和每幀更新比，同一個圍場裡照動物編號分兩組：
+- **四個遊戲天**（2 輪，每輪開始 312 隻、8 個圍場、一半有飼料，少更新 17–40%）：第 95 小時減去自己開頭的變化，兩組差了飢餓 −0.009、口渴 −0.015、壓力 −0.57、健康 +0.001、體型 −0.00006、體重 −0.004；把同一批動物隨機重新分組，本來就會差 ±0.011、±0.013、±0.44、±0.003、±0.00004、±0.024。走動時間有飼料 45.7% 對 45.6%、沒飼料 56.6% 對 56.5%。羊毛長多快看基因，扣掉基因與壓力後兩組都是預期的 0.995。108 隻生產、32 隻壓力拉高的母羊流產，兩組都在同一個整點。
+- **長大與死亡**（4 輪、各 26 遊戲小時；動物多半在找吃的，少更新 3–18%）：416 隻幼獸全在同一個午夜長大。448 隻餓死、渴死或老死裡，每小時扣血固定的 425 隻都死在用自己的扣血速度算出來的整點；另外 23 隻中途吃到飼料、扣血變慢，兩組都有。
+- **兩個玩家**（20 輪，其中 12 輪有一人走到最近 2.1–4.8 格再走遠；重連 4 次，2 次在降頻打開時）：客戶端看到的位置和伺服器差多少，扣掉走動比例後開和關差 0.0003 格（95% 範圍 −0.036 到 +0.038）。
+
+W137 on 和原版比：走路、跑步穿過母雞和兔子、衝刺撞上去跌倒、牛擋住去路（各 2 輪）；母雞、豬羊、兩頭牛、殭屍和母雞、殭屍和牛疊在一起時誰被推開多少（各 3 輪）；抓起放下、被打、野兔逃跑，都相同。
+
+沒量：10 FPS 以外的幀率、真人玩家、超過四個遊戲天。
+
+**部署**：manifest 新增 `zombie/mdc/FarAnimalThrottle.class` 與 `zombie/characters/animals/behavior/BaseAnimalBehavior.class`，`zombie/mdc/IdleVehicleThrottle.class`、`zombie/mdc/AnimalLosGate.class` 換新。W136–W138 合計 102 個 patched class、351 個命中點、141 個 helper。只進伺服器包。先以 observe 上線看一個晚峰的 `eligible`、`saved`，再決定要不要切 on。
+
+**退場**：官方自己在伺服器分級更新動物，或 SHA 鎖轉紅時重估。撤刀：`IdleVehicleThrottle.add` 的動物分支改回 `bucket.add`，刪 `FarAnimalThrottle.java`、`PatchConfig` 的 `BaseAnimalBehavior` ClassPatch、`build.ps1` helper 一筆與 [9zzzk/10]、`patcher/tests/far-animal-throttle`、SmokeCheck 的 `checkFarAnimalThrottle` 與 `FAR_ANIMAL_LOCKED`；W18 的 `span()`／`turns()` 留著也成立（原版恆為 1）。
 
 ---
 

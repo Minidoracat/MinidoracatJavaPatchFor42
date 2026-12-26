@@ -260,8 +260,32 @@ public final class PatchConfig {
         a5.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
                 "zombie/characters/animals/IsoAnimal", "updateLOS", "()V",
                 "zombie/mdc/AnimalLosGate", "updateLOS"));
-        a5.expectedHits = 1;
+        // W137 推不動的小動物不找鄰居（docs/patches.md 2et）：兩個 separate()（javap offset 46 客戶端分支、125 伺服器分支）改道
+        // AnimalUpdateCuts.separate。-Dmdc.smallAnimalSeparateSkip=0|off 原版。
+        a5.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
+                "zombie/characters/animals/IsoAnimal", "separate", "()V",
+                "zombie/mdc/AnimalUpdateCuts", "separate"));
+        a5.expectedHits = 3;
         patches.add(animal);
+        // W136 動物不查鍵盤（docs/patches.md 2es）：frameStep 唯一的 updateToggleButtons()（javap offset 5，前 aload_0、後 return）改道
+        // AnimalUpdateCuts.updateToggleButtons，伺服器上的動物不呼叫。CharacterInputComponent 原本沒有 ClassPatch。
+        // -Dmdc.animalInputSkip=0|off 原版。
+        Patcher.ClassPatch input = new Patcher.ClassPatch("zombie/characters/component/CharacterInputComponent");
+        Patcher.MethodOps inputStep = input.method("frameStep", "()V");
+        inputStep.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
+                "zombie/characters/component/CharacterInputComponent", "updateToggleButtons", "()V",
+                "zombie/mdc/AnimalUpdateCuts", "updateToggleButtons"));
+        inputStep.expectedHits = 1;
+        patches.add(input);
+        // W138 遠處沒在動的動物每 4 幀更新一次（docs/patches.md 2eu）：放哪個桶由 startFrame 既有的改道（W89 IdleVehicleThrottle.add）決定；
+        // 這裡只補 wanderIdle 兩處每次更新擲一次的待機小動作機率（javap offset 330、646，後面都緊接 Rand.NextBool）。
+        // BaseAnimalBehavior 原本沒有 ClassPatch。-Dmdc.farAnimalThrottle=2|observe（預設）／1|on／0|off。
+        Patcher.ClassPatch behavior = new Patcher.ClassPatch("zombie/characters/animals/behavior/BaseAnimalBehavior");
+        Patcher.MethodOps wander = behavior.method("wanderIdle", "()V");
+        wander.fieldGetRedirects.add(new Patcher.FieldGetRedirect("zombie/characters/animals/AnimalDefinitions", "idleEmoteChance", "I",
+                "zombie/mdc/FarAnimalThrottle", "idleEmoteChance"));
+        wander.expectedHits = 2;
+        patches.add(behavior);
         // W48-2：WorldSoundManager 建構子唯一 PUTFIELD soundList 之前包成 AnimalSoundIndex.SoundList（ArrayList 子類，
         // 記追加與 set 次數，其餘變動看 modCount），索引才知道何時只需補尾端、何時整份重建。
         Patcher.ClassPatch worldSound = new Patcher.ClassPatch("zombie/WorldSoundManager");

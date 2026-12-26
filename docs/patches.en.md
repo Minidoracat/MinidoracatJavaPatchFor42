@@ -2040,7 +2040,7 @@ One caller-side redirect: the only `invokevirtual updateLOS:()V` in `IsoAnimal.u
 
 Enforce uses frame rotation: forward the call only when `floorMod((long)(identityHashCode(animal) * 0x9E3779B9 >>> 16) + frame, N) == 0` (all-`long` arithmetic, no truncation). The frame source is vanilla `MovingObjectUpdateScheduler.instance.getFrameCounter()` (`startFrame()` adds 1 per tick). The hash mix guards against `-XX:hashCode` changes and low-bit clustering.
 
-Why a frame counter, not wall-clock: a wall-clock window sampled once per tick permanently skips whole residue classes when tick = k×window and gcd(k, N) > 1 (at 5 fps with N=4, half the animals would go blind) — exactly the low-fps situation this patch targets. With Δframe = 1, gcd(1, N) = 1 and CPU reduction is always (N−1)/N. **Δframe = 1 is conditional, not guaranteed**: it holds because on the server `getUpdateSchedulerSimulationLevelForObject` always returns FULL ⇒ `frameMod = 1` ⇒ every bucket runs every tick (42.20.3). Vanilla buckets already rotate by `buckets[frame % frameMod]` with `getID() % frameMod` sub-buckets; if TIS enabled LOD tiers on the server, an animal would update only on frames `≡ getID() (mod frameMod)`, and a common factor with N would blind a residue class permanently. Two safeguards: SmokeCheck pins these load-bearing preconditions (build fails), and the helper's `gateApplies()` fails open at runtime (if `getCurrentSimulationLevel().getFrameMod() != 1`, forward and count `lodPassthrough` — lose the throttle rather than blind animals).
+Why a frame counter, not wall-clock: a wall-clock window sampled once per tick permanently skips whole residue classes when tick = k×window and gcd(k, N) > 1 (at 5 fps with N=4, half the animals would go blind) — exactly the low-fps situation this patch targets. With Δframe = 1, gcd(1, N) = 1 and CPU reduction is always (N−1)/N. **Δframe = 1 is conditional, not guaranteed**: it holds because on the server `getUpdateSchedulerSimulationLevelForObject` always returns FULL ⇒ `frameMod = 1` ⇒ every bucket runs every tick (42.20.3). Vanilla buckets already rotate by `buckets[frame % frameMod]` with `getID() % frameMod` sub-buckets; if TIS enabled LOD tiers on the server, an animal would update only on frames `≡ getID() (mod frameMod)`, and a common factor with N would blind a residue class permanently. SmokeCheck pins these load-bearing preconditions (build fails). Since 2026-12-26 W138 ([2eu](#2eu)) puts far animals that are doing nothing into a bucket that runs every 4 frames, so the helper now counts how many of the frames covered by this update were the animal's turn: 0 skips the scan, h scans once with `perObjectMultiplier` temporarily set to h. The scan rate is the same as with an update every frame (counted in `lodSpan`; before, such animals were simply forwarded and counted in `lodPassthrough`).
 
 Behavioural cost (rate, not a one-off delay): `spotted()` is a rate-type side effect, so skipping scales its rate by 1/N. Affected: stress build-up from nearby players/zombies, taming `playerAcceptanceList` accumulation (dist < 10 branch), wild alertness and sneak-XP opportunities, `attackIfStressed` trigger chance, `lastAlerted` decay; plus the global `Rand` sequence shift already accepted for W3-3 (re-evaluate if N is raised). First-detection delay ≤ N−1 ticks. **Hence the conservative default N = 2** (half rate, ≤ 1 tick delay), to be raised after in-game validation. `spottedChr` (used by `fleeFromChr`) keeps its previous value during skips, so fleeing is if anything stickier. On skip `spottedList` stays `{this}` (the constant animal value; no server consumers; Lua readers see what vanilla would rebuild). Hearing (`respondToSound`) does not go through LOS and is unaffected.
 
@@ -2052,16 +2052,16 @@ Kill switches: `-Dmdc.animalLosGate=2|observe` (default; records the `objectList
 
 - Vanilla preconditions: exactly one hook in `updateInternal`; exactly one `getObjectList():Set` in `updateLOS` and zero `lastSpotted` references (if TIS moves the player tail logic in, skipping is no longer zero-diff — failing build means retire and re-evaluate).
 - Completeness pin: the `isAnimal` short-circuit in `IsoPlayer.updateInternal1` still exists (`isAnimal` ×1, `IsoLivingCharacter.update` ×2, player `updateLOS` ×1). If TIS splits the flow, animals would reach the un-throttled player `updateLOS`.
-- Helper: exactly 2 delegations (off pass-through + main path with timed try/finally), `getFrameCounter` ×1, `getCurrentSimulationLevel`/`getFrameMod` ×1 each (fail-open present), zero `NEW` on the hot path, zero `Rand` in the class, named exception handlers only for `RuntimeException` (`LinkageError` passes through; finally any-handler allowed).
+- Helper: exactly 2 delegations (off pass-through + main path with timed try/finally), `getFrameCounter` ×1, zero `NEW` on the hot path, zero `Rand` in the class, named exception handlers only for `RuntimeException` (`LinkageError` passes through; finally any-handler allowed).
 - **Load-bearing precondition pins (5)**: server ⇒ FULL short-circuit (`GameServer.server` `GETSTATIC` ×1 + FULL ≥ 2); `getFrameMod` exactly 5 real instructions (`1 << idx` shape); `startFrame` `LCONST_1`/`LADD` ×1 each; `bucket.add` has `getID()` ×1 + `IREM` ×1; `MovingObjectUpdateScheduler.update()` scans all buckets every frame (`bucket.update` ×1, `simulationLevels`/`frameCounter` `GETFIELD` ×1 each — closes the blind spot "buckets called on alternate frames while `frameMod` stays 1"). Any failure means TIS changed scheduling; re-check the gcd argument.
 - **Client dominance pin**: exactly one `GameClient.client` `GETSTATIC` in `updateInternal`, located before the call site (server-only enforce must not desync clients).
-- `AnimalLosGateTest`, seven configurations in separate JVMs (off alias / observe / enforce N=4 / shipped N=2 / clamp 0→1 and 999→16 / unknown `bogus`→observe; each self-checks MODE and N): off freezes counters; observe reconciles counts and both size-sampling branches (reflectively injected `objectList` and null-cell skip); error contract (bookkeeping `RuntimeException` fails open with exactly one delegation; vanilla `RuntimeException`/`Error` sentinels propagate without counting anomalies); enforce asserts a per-(animal, frame) formula oracle, same-frame consistency, exactly 1/N forwarded frames per animal within 4N frames (no blindness), phase dispersion (a constant mix would put every animal on the same frame → fail), and LOD fail-open (`frameMod > 1` always forwards and counts `lodPassthrough`; `frameMod == 1` rotates).
-- Mutation 6/6 killed: always-forward, inverted test, `+`→`^`, wall-clock source, removed mix (killed by the formula oracle), removed `gateApplies` fail-open (killed by the LOD "all forwarded within N frames" check).
+- `AnimalLosGateTest`, seven configurations in separate JVMs (off alias / observe / enforce N=4 / shipped N=2 / clamp 0→1 and 999→16 / unknown `bogus`→observe; each self-checks MODE and N): off freezes counters; observe reconciles counts and both size-sampling branches (reflectively injected `objectList` and null-cell skip); error contract (bookkeeping `RuntimeException` fails open with exactly one delegation; vanilla `RuntimeException`/`Error` sentinels propagate without counting anomalies); enforce asserts a per-(animal, frame) formula oracle, same-frame consistency, exactly 1/N forwarded frames per animal within 4N frames (no blindness), phase dispersion (a constant mix would put every animal on the same frame → fail), and animals that update every 4 frames, whose scans are made up by the number of frames covered (weighted, exactly one every N frames, counted in `lodSpan`; the multiplier is restored even when the scan throws).
+- Mutation 6/6 killed: always-forward, inverted test, `+`→`^`, wall-clock source, removed mix (killed by the formula oracle), removed LOD pass-through of that time (killed by the LOD section, rewritten on 2026-12-26, see [2eu](#2eu)).
 
 ### Deployment and measurements
 
 - Observe first for one night: `sizeAvg/sizeMin/sizeMax` (objectList composition, deciding whether a list-replacement follow-up is needed) and `losAvgUs × forwarded` reconciled against the 41.7% sample share.
-- After switching to enforce (property + restart): compare evening-peak fps (N=2 was estimated to return ~20% of the main thread — an estimate to be replaced by observe data) and spot-check behaviour (zombies attacking chickens / fleeing, taming approach speed, sneak XP, high-stress animal attacks). A drop in `AnimalSpottedPrefilter` counters is expected. **`lodPassthrough` should stay 0** (non-zero = TIS enabled LOD, fail-open active, throttle scope reduced). Before raising N, re-validate the rate cost, `Rand` shift and scheduler structure.
+- After switching to enforce (property + restart): compare evening-peak fps (N=2 was estimated to return ~20% of the main thread — an estimate to be replaced by observe data) and spot-check behaviour (zombies attacking chickens / fleeing, taming approach speed, sneak XP, high-stress animal attacks). A drop in `AnimalSpottedPrefilter` counters is expected. **`lodSpan` should stay 0 while W138 is on observe or off** (non-zero = TIS tiers animal updates on the server itself). Before raising N, re-validate the rate cost, `Rand` shift and scheduler structure.
 
 #### W18-2 `AnimalLosScan` (landed 2026-08-29, default observe)
 
@@ -6190,7 +6190,7 @@ Console (one status line on the first call; one line each time a death takes the
 **Modes and kill switch**: `-Dmdc.idleVehicleThrottle=2|observe` (code default, also for unset and unknown values), `1|on`, `0|off`; restart required.
 - `observe`: lets everything through; for vehicles that would be skipped it samples fingerprints (one turn in 16 per vehicle, a turn being N frames, so records are 1/16 of would-skips) and compares them next frame: `pos` (x, y, z, `jniTransform.origin`, identity of the current square and chunk), `state` (the fields of the idle test, whether a device is on, and whether it is still in `cell.vehicles`) and `parts` (the battery charge, sampled once in 64). Fingerprints are indexed by `vehicleId` and also store `System.identityHashCode`, so a reused id is not compared. A changed state counts as `stateDiff` (the next frame's test fails, at most one frame of delay; except the `device` bit: devices are rescanned from a cache every N frames, so up to N−1 frames, see "Not handled"); only an unchanged state with a changed position counts as `posDiff` (on would delay it until the next turn).
 - `on`: skips; one in 4096 skips is let through as vanilla and compared next frame, and a `posDiff` reverts to vanilla for the rest of the run with one log line.
-- `off`: calls vanilla `add` directly, no counting, no log. Animals still pass through the W95 sim probe first ([2dd](#2dd), counting only); for fully vanilla also set `-Dmdc.animalProbes=off`.
+- `off`: vehicles call vanilla `add` directly, no counting, no log. Animals ignore this switch: they pass through the W95 sim probe first ([2dd](#2dd), counting only), then W138 ([2eu](#2eu)) picks their bucket; for fully vanilla also set `-Dmdc.animalProbes=off -Dmdc.farAnimalThrottle=off`.
 
 Console (one first-activation line, one beat every 5 minutes that keeps printing after disabling, one line when disabling):
 
@@ -6387,7 +6387,7 @@ The W94 SmokeCheck now checks: the `postupdateInternal` context, the reader / wr
 **Approach and surgery** (one helper `zombie/characters/animals/MdcAnimalProbes`, one switch and one beat line for all three probes; the helper lives in `zombie.characters.animals` to read the package-private `loadedCells`/`chunks`/`animals`):
 - **a0 virtual animals**: merged into W56's existing `IsoWorld` ClassPatch. The only `invokestatic AnimalZones.updateVirtualAnimals()V` in `updateThread()V`, at offset 255 (after the `"Update VA"` profile→`astore_2`, before `aload_2`; the only call site in the jar), is redirected with the same shape to `MdcAnimalProbes.updateVirtualAnimals()V`, `expectedHits` 1. Every call runs vanilla and is timed; at each beat the main thread walks `AnimalManagerWorker.loadedCells` once: cells, chunks with virtual animals or tracks, virtual animals, how many have no migration definition (idle: vanilla `VirtualAnimal.update` returns on its first line) and how many do (moving), and tracks, with the JVM uptime, to see whether the size grows with uptime.
 - **F1 fluid containers**: new ClassPatch `FluidContainerUpdateSystem`. The only `invokevirtual EntityBucket.getEntities()` in `updateSimulation()V`, at offset 19 (after `aload_0`→`getfield fluidContainerEntities`, before `astore_2`), is redirected with the same shape to `MdcAnimalProbes.fluidEntities(EntityBucket)ImmutableArray`, `expectedHits` 1. It returns the same vanilla array and records the bucket size; every call reads `ClimateManager.getPrecipitationIntensity() > 0` once and counts frames with precipitation in `precipFrames`; once in 64 calls it walks the array counting entities with rainCatcher > 0, and among them the ones that meet vanilla `updateEntity`'s petrol evaporation condition (`canPlayerEmpty()`, not empty, primary fluid `Petrol`), and times this read-only walk (the loop does nothing for rainCatcher ≤ 0, so that share is what an index would save). "Not empty" and the primary fluid do not call `FluidContainer.isEmpty()`/`getPrimaryFluid()`: through `getAmount()` they run `recalculateCaches()` when the cache is invalid, which writes the caches and each `FluidInstance`'s share back and calls the entity's `onFluidContainerUpdate()`. The probe reads `FluidContainer.fluids` through a VarHandle and computes them itself, calling only `FluidInstance.getAmount()`/`getFluid()` and `FluidContainer.getCapacity()` (bodies are a getfield), following vanilla `recalculateCaches`: the amounts are summed from last to first (bit-identical float result), the total is clamped to the capacity when `capacity − total < 0.001` (so a zero-capacity container holding fluid counts as empty), and a total of 0 means empty; the primary fluid is the first one, replaced only by a strictly larger amount. If the handle cannot be found, petrol containers are not counted and the beat prints `n/a` for `petrolRcAvg`/`petrolRcMax`. `updateEntity` has only two branches, evaporation and rain collection, and collection needs precipitation, so `precipFrames` and the petrol count decide whether "only process petrol rain catchers while it is not raining" is worth building.
-- **sim animal throttling candidate**: no surgery. W89's `IdleVehicleThrottle.add` ([2cx](#2cx)) calls `MdcAnimalProbes.sim` at its entry for every `IsoAnimal`, then puts it into the bucket along W89's original path (nothing W89 does for vehicles changes). Main thread only, one frame in 16: "nobody receives it" means `!RelevantTo(x, y, (getRelevantRange()−2)×10 + 16)` for every connection (vanilla's send radius plus 16 tiles); "not moving" means the state is `AnimalIdleState`, no path, no behavior in progress, not alerted, no sound being responded to, not in a vehicle, not held or leashed, not lured, not fighting, not on fire, alive, not on a hook and not just converted back from meta. It records the share where both hold, `wouldPct`, and the average number of those that are pregnant with stress > 80, `pregStress`.
+- **sim animal throttling candidate**: no surgery. W89's `IdleVehicleThrottle.add` ([2cx](#2cx)) calls `MdcAnimalProbes.sim` at its entry for every `IsoAnimal`, then puts it into the bucket along W89's original path (nothing W89 does for vehicles changes; since 2026-12-26 W138 ([2eu](#2eu)) puts the animals into the bucket and the probe still runs first, so `animals` is the number of animals present, which with W138 on is not the number of updates). Main thread only, one frame in 16: "nobody receives it" means `!RelevantTo(x, y, (getRelevantRange()−2)×10 + 16)` for every connection (vanilla's send radius plus 16 tiles); "not moving" means the state is `AnimalIdleState`, no path, no behavior in progress, not alerted, no sound being responded to, not in a vehicle, not held or leashed, not lured, not fighting, not on fire, alive, not on a hook and not just converted back from meta. It records the share where both hold, `wouldPct`, and the average number of those that are pregnant with stress > 80, `pregStress`.
 - From W111 ([2ds](#2ds)) on, F1's redirect target is `MdcFluidDrySkip.entities`, which calls `MdcAnimalProbes.fluidEntities` outside any try; the probe's behavior and counters are unchanged.
 
 **Modes and kill switch**: `-Dmdc.animalProbes=2|observe` (code default; `on` and unknown values also mean observe), `0|off`; restart required. Server only. No vanilla call is inside a try (exceptions propagate as in vanilla); exceptions in the probes themselves (including the first-use line, the beat, formatting and the logging chain) only count anomalies, the first 5 each logging the exception class and message (`anomaly #<n> <F1|sim|scan|beat> <class>: <message>`), and never propagate (RuntimeException/LinkageError; Errors such as OOM/SOE still propagate and are never swallowed). sim counts an animal into `animals` only after both checks finish, so an exception does not bias `wouldPct` low. Off forwards unchanged, no counting, no log.
@@ -6408,7 +6408,7 @@ console (one line on first use, a beat every 5 minutes driven by a0, which runs 
 
 **Deployment**: the manifest adds `zombie/characters/animals/MdcAnimalProbes.class` and `FluidContainerUpdateSystem.class` and replaces `IsoWorld.class` and `IdleVehicleThrottle.class`. The W92–W95 batch took the manifest from 180 to 185 classes (83 patched classes, 262 patch sites, 102 helpers; historical batch numbers). The later F1 petrol and precipitation fields add 1 helper (`zombie/characters/animals/MdcAnimalProbes$Fluids.class`) and update the content of `MdcAnimalProbes.class`, with no new patch site.
 
-**Retirement**: once the numbers are in and the owner has decided, fold a0/sim into the patch that gets built or remove them, and decide on the F1 index from the ratio; if SmokeCheck turns red, recheck first instead of changing the assertion or SHA to make it green.
+**Retirement**: once the numbers are in and the owner has decided, fold a0/sim into the patch that gets built or remove them, and decide on the F1 index from the ratio (on 2026-12-26 the owner approved slowing down animals that are more than 20 tiles from every player and doing nothing, built separately as W138; sim's condition, "no connection receives it", is stricter and stays as a reference); if SmokeCheck turns red, recheck first instead of changing the assertion or SHA to make it green.
 
 <a id="2de"></a>
 ## 2de. Walking teleport watch and kick (W96, server, default observe)
@@ -8032,6 +8032,160 @@ Console (one line when the first command arrives):
 **Deployment**: client package 0.3.19 and later, all three variants. +1 patched class (`VirtualVehicle`), +1 hit, +1 helper (`zombie/mdc/VehicleLightRebind.class`).
 
 **Retirement**: remove the patch when TIS rebuilds `lights` on adoption and the reason-to-exist checks in SmokeCheck turn red: delete `VehicleLightRebind.java`, `VehicleLightRebindBehaviorTest.java`, the `VirtualVehicle` ClassPatch in `PatchConfig` and its entry in `clientCompat()`, the helper entry and both behaviour test blocks in `build-client.ps1`, and the W135 block in SmokeCheck.
+
+---
+
+<a id="2es"></a>
+## 2es. Animals do not poll the keyboard (W136, server, on by default)
+
+**Cost**: in code an animal inherits from the player and carries the player's `CharacterInputComponent`. `frameStep()` updates 11 key timers every frame; each one reads the system clock and queries a few keys. A server has no keyboard, so the answer is always "not pressed".
+
+**Surgery** (1 patch site, new ClassPatch `CharacterInputComponent`): the only `updateToggleButtons()` in `frameStep()` (javap offset 5) is redirected with the same shape to `AnimalUpdateCuts.updateToggleButtons`. Animals on the server do not call it. Players, clients, the other call in `frameStep()` (controllers) and the `frameStep()` of an animal's other components are unchanged.
+
+**Why the result is the same**: with no key pressed, `updateToggleButtons()` only keeps the timers at "not pressed" and clears `forceAim`, `forceRun` and `forceSprint`. Vanilla never sets those three flags on an animal; if a mod does, that frame runs the vanilla update and vanilla clears them.
+
+**Kill switch**: `-Dmdc.animalInputSkip`, on by default (also for unknown values); `0` or `off` gives vanilla, restart required. The first time it takes effect the console prints one line:
+
+```text
+[MinidoracatJavaPatch][AnimalUpdateCuts] W136 首次生效：動物不更新按鍵狀態（-Dmdc.animalInputSkip=0|off 原版）
+```
+
+**Gates and verification**:
+- SmokeCheck: body SHA locks on `updateToggleButtons`, the three `updateToggleTo…` methods it calls and `TimedInputHandler.updateState`; in the whole jar the three force flags are only written by their own setters; after surgery only the redirect differs; in the helper only the logging catches exceptions, with negative controls that widen and narrow the catch.
+- `AnimalUpdateCutsTest` (`build.ps1` [9zzzj/10], four JVMs: on, logthrow, off, vanilla jar): the real `frameStep()` with its 11 timers. Over 100 frames an animal is updated 0 times with the patch on and 100 times in every other configuration; players always 100 times; a component that was updated and one that was not give the same answer to every key query without parameters; the three flags set by a mod are cleared on the next frame; vanilla when not a server.
+
+**Measurements**: see "Measurements" in [2eu](#2eu).
+
+**Deployment**: the manifest adds `zombie/mdc/AnimalUpdateCuts.class` and `zombie/characters/component/CharacterInputComponent.class`. Server package only.
+
+**Retirement**: re-evaluate when TIS stops updating keys on the server or for animals, or when a SHA lock turns red. To remove: delete the `CharacterInputComponent` ClassPatch in `PatchConfig`, `updateToggleButtons` in `AnimalUpdateCuts`, and the W136 parts of SmokeCheck and the test.
+
+---
+
+<a id="2et"></a>
+## 2et. Small animals that cannot be pushed do not look for neighbours (W137, server, on by default)
+
+**Cost**: every animal runs `separate()` every frame. It scans its own square and the 8 around it for overlapping characters and pushes itself away a little. Vanilla marks chickens, rabbits, mice, rats, raccoons, turkeys, piglets and lambs as `collidable=false`: these animals are never pushed, so they do not move whatever they find, yet they cost the most when they crowd together.
+
+**Surgery** (2 patch sites, in W18's `IsoAnimal` ClassPatch): both `separate()` calls in `updateInternal()` (javap offset 46 in the client branch, 125 in the server branch) are redirected to `AnimalUpdateCuts.separate`. On the server an animal whose `adef.collidable` is false does not scan; large animals still scan and are still pushed.
+
+**Why the result is the same**: all three layers of `isPushedByForSeparate` return false for a `collidable=false` animal, so the scan never changes its position. Only two effects are left, and when someone uses them the vanilla scan runs:
+- a mod listens to the Lua event `OnCharacterCollide` (the listener list is read every time, so adding or removing one mid-game counts);
+- there is a pushable object (`IsoPushableObject`) in the world. Vanilla only clears that list when the world closes, so once a mod has placed one, every scan is vanilla until the restart.
+
+Nothing changes for others scanning a small animal: a player trips when sprinting into one and runs through it when jogging, and both are decided by the player's own `separate()`; the same goes for zombies and large animals. The species setting it reads is `collidable`, so small animals added by other mods are covered.
+
+**Kill switch**: `-Dmdc.smallAnimalSeparateSkip`, on by default (also for unknown values); `0` or `off` gives vanilla, restart required. The console prints each line once:
+
+```text
+[MinidoracatJavaPatch][AnimalUpdateCuts] W137 首次生效：推不動的小動物不找鄰居（-Dmdc.smallAnimalSeparateSkip=0|off 原版）
+[MinidoracatJavaPatch][AnimalUpdateCuts] W137 照原版找鄰居：有模組監聽 OnCharacterCollide，或世界裡有可推動物件
+```
+
+**Gates and verification**:
+- SmokeCheck: body SHA locks on `separate`, `collideWith`, the three layers of `isPushedByForSeparate` and `IsoPlayer.updateInternal1`; `IsoAnimal` and its subclasses do not override `separate`, `isPushedByForSeparate` or `collideWith`; `runningTime`, used when a runner bumps someone, is only written in `IsoPlayer.updateInternal2`, which animals never reach; after surgery `updateInternal` differs only in the two `separate` calls and W18's `updateLOS`.
+- `AnimalUpdateCutsTest` (same as W136): a hen, a chick, a cow and a player on one square, scanned 100 times. Vanilla reports 300 collisions and the hen does not move; with the patch on it scans 0 times and ends at the same position. The cow still scans and is still pushed; the player's scan is unchanged. One section each for a listener, the listener removed, a pushable object, and not being a server.
+
+**Measurements**: see "Measurements" in [2eu](#2eu).
+
+**Deployment**: same helper as W136; `zombie/characters/animals/IsoAnimal.class` is replaced. Server package only.
+
+**Retirement**: re-evaluate when TIS stops scanning for animals that cannot be pushed, or when a SHA lock turns red. To remove: delete the `separate` redirect in `PatchConfig` (`expectedHits` 3 → 1), `separate` and `scanHasEffect` in `AnimalUpdateCuts`, and the W137 parts of SmokeCheck and the test.
+
+---
+
+<a id="2eu"></a>
+## 2eu. Far animals that are doing nothing update once every 4 frames (W138, server, observe by default)
+
+**Cost**: the server treats every loaded animal as if it stood next to a player and updates it every frame. Around a big farm with nobody near, hundreds of cows and chickens standing still each take a full turn every frame.
+
+**Approach**: vanilla single player already puts distant objects into a QUARTER bucket that updates every 4 frames with `perObjectMultiplier` set to 4, so timers that count time catch up by themselves; the dedicated server puts everything into FULL. W89's `IdleVehicleThrottle.add` hands animals to `FarAnimalThrottle.add`, which picks the bucket.
+
+**Which animals are slowed down**: those more than 20 tiles from every player (for wild animals whose alert range is longer than 20 tiles, that range; floors are ignored) that are not doing anything. Any of the following keeps the vanilla update every frame; the beat line reports the reason in brackets:
+- within 20 tiles of a player (`near`);
+- walking, pathfinding, moved in the last update, or falling (`moving`);
+- about to eat, drink, mate, be milked or enter a hutch; leashed, held or lured; in a vehicle, a hutch or on a hook; playing an idle animation (`acting`);
+- alerted, has spotted something, heard a sound, fighting, ramming a fence, or targeted by a zombie (`alert`);
+- on fire, standing on fire, about to be hit by a vehicle, attacked before, in a hit reaction, wounded while wild, or dead (`hurt`);
+- pregnant with stress above 75 (`pregnant`): miscarriage starts at 80 and vanilla rolls once per update;
+- the hour may change within this group, or this hour is not settled yet (`hour`);
+- the timer for looking for food, wandering, the animal zone check or sitting down and getting up is about to run out (`timer`).
+
+**One group is 4 frames**: the full check only runs on the first frame of a group. An animal that qualifies skips 3 frames and runs once ×4 on the fourth. Distance, actions, alertness, injuries and pregnancy are still checked on every frame in between; as soon as one applies, that frame runs the vanilla update, and the 1–3 frames already skipped are not made up. An animal that has just been loaded, left a vehicle or left a hutch runs vanilla until the next group, so ×4 covers exactly the 4 frames since its last update.
+
+**What each animal state depends on** (42.23.0, read section by section; SmokeCheck locks these methods, and a game update means redoing this table):
+
+|State|How vanilla computes it|When slowed down|
+|---|---|---|
+|Hunger, thirst, health, death by hunger, thirst or age|Once when the hour changes|That update runs every frame as in vanilla, same result|
+|Growth, age, days of pregnancy, birth|Once when the hour changes|Same|
+|Milk, wool, feathers, eggs, dung|Once when the hour changes|Same|
+|Stress|Accumulates with time|×4 makes up for it|
+|Looking for food, wandering, animal zone check, looking for the mother, sitting down and getting up|Countdown in time|The countdown is ×4; around the moment it runs out, vanilla every frame|
+|Miscarriage|A pregnant animal with stress above 80 rolls once per update|Not slowed down above 75|
+|Idle animations|One roll per update (about 1/1000)|The chance is ×4, so the number is the same|
+|Watching zombies and players ([W18](#2af))|One scan per update|Made up by the number of frames covered|
+|Tracks|Only virtual animals leave them|Not affected|
+
+**Surgery** (2 patch sites, new ClassPatch `BaseAnimalBehavior`): the two reads of `idleEmoteChance` in `wanderIdle()` (javap offsets 330 and 646) are redirected to `FarAnimalThrottle.idleEmoteChance`. The choice of bucket uses W89's patch site in `startFrame()`.
+
+**W18 changes with it**: `AnimalLosGate` used to stop throttling any animal that does not update every frame. It now counts how many of the frames covered by this update were that animal's turn: 0 skips the scan, h scans once with `perObjectMultiplier` temporarily set to h. The beat field `lodPassthrough` is renamed `lodSpan` and counts the updates that take this path; with W138 on observe or off it is always 0.
+
+**Reading W89 and W95**: W89's `off` no longer leaves animals out; W138's own switch decides for animals. W95's sim probe still runs first and counts the animals present in the frame, which with W138 on is not the number of updates.
+
+**Modes** (`-Dmdc.farAnimalThrottle`, restart required):
+- `2|observe` (default, also when unset or unknown): everything updates every frame as in vanilla; it only records how many animals qualify, how many updates that would save, and why the others do not.
+- `1|on`: slow down.
+- `0|off`: vanilla, no checks, no log.
+
+If a check throws, that animal gets the vanilla update and the whole feature stays off until the restart, with one log line. During `GameServer.fastForward` (everyone asleep), or when the multipliers of 4 frames would add up to more than 40 (below about 4.8 FPS), everything is vanilla: vanilla switches formulas at 40.
+
+```text
+[MinidoracatJavaPatch][FarAnimalThrottle] 首次生效 mode=<observe|on> raw=<value>（…）
+[MinidoracatJavaPatch][FarAnimalThrottle] beat mode=<observe|on> frames=<n> fullFrames=<n> animals=<n> eligible=<%> saved=<%> woken=<n> | near=<%> moving=<%> acting=<%> alert=<%> hurt=<%> pregnant=<%> hour=<%> timer=<%> | anomalies=<n>
+```
+
+**Reading it** (one line every 5 minutes): `animals` is the average number of animals per frame; `eligible` the share that qualifies at the start of a group; `saved` the share of updates removed, on observe the upper bound if it were on; `fullFrames` the frames where everything ran as vanilla; `woken` how often an animal went back to every frame in the middle of a group; after the bar come the reasons for not qualifying, which add up to 100% together with `eligible`. `anomalies` must be 0.
+
+**Not handled**:
+- ×4 uses the FPS of that frame. When the frame rate jumps around, the combined time differs slightly from adding up the frames; over time the average is the same.
+- A group that goes back to every frame loses 1–3 frames of time (about 0.1–0.3 seconds at 10 FPS).
+- A zombie approaching in the distance, another animal bumping into it, toxic gas and a young animal looking for its mother again are noticed up to 3 frames later; with several sounds nearby only the loudest one in the updated frame counts.
+- Distant clients get the periodic sync aligned to every 4th frame instead of every second (about every 1–1.3 seconds at 12 FPS); it is back to normal as soon as a player comes within 20 tiles.
+- `OnCharacterCollide` fires a quarter as often for distant animals that overlap and do not move.
+- When an update in vanilla's QUARTER bucket throws, `perObjectMultiplier` stays at 4 until the FULL bucket of the next frame. Vanilla's FULL bucket has no protection either; its value just happens to be 1.
+
+**Gates and verification**:
+- SmokeCheck: body SHA locks on the vanilla methods behind the table (`FAR_ANIMAL_LOCKED`, including the hourly settlement in `AnimalData`, `BaseAnimalBehavior.update`/`wanderIdle`, `IsoAnimal.updateInternal`/`updateStress` and `GameTime`), each with a negative control; in the whole jar `idleEmoteChance` is only read twice, in `wanderIdle`, and goes straight into `Rand.NextBool`; only the buckets write `perObjectMultiplier`; the first thing `IsoWorld.updateInternal` does is add one to the frame number (adding two turns red); the helper puts each animal into exactly one bucket, writes no object field and catches only what it should, with negative controls.
+- `FarAnimalThrottleTest` (`build.ps1` [9zzzk/10], six JVMs: observe, on, on with throwing log, on with throwing check, off, vanilla jar): the real scheduler and buckets. Over 400 frames about 100 updates per animal, and the multipliers add up to exactly the frames that passed; over 4,000 frames every timer runs out on the same frame as with a countdown every frame; the 20-tile edge, the wild alert range, 71 players; 45 states that keep the vanilla update are each counted under the right reason and slow down once removed; walking up to an animal or attacking it in the middle of a group updates it on that very frame; 36 combinations of leaving the world for 1–9 frames and coming back, each updated on the frame it returns.
+- `AnimalLosGateTest` ([9o/10]): an animal that updates every 4 frames gets the same number of scans as one that updates every frame, and the temporary multiplier is restored even when the scan throws.
+
+**Measurements** (2026-12-26 to 12-27, dedicated server on a 9950X3D at 10 FPS with the production server's `-Dmdc.*` flags; W136–W138 measured together, toggling them on the same server and the same animals).
+
+Main thread CPU milliseconds per frame, 1,000 animals each, 40-second segments, mean [min–max]:
+
+|Scene|All off|W136 only|W137 only|W138 on only|All on|
+|---|---|---|---|---|---|
+|Mixed pens (22–27% of the animals within 20 tiles of a player)|19.44 [18.31–20.51], 6 segments|18.34 [18.03–18.79], 4|18.45 [17.87–18.83], 4|13.76 [13.50–14.02], 4|12.65 [12.14–13.06], 4|
+|Rats packed into 24×24 tiles|17.81 [16.71–20.55], 6|not measured|14.54 [14.34–14.74], 4|9.03, 2|7.38 [6.73–8.01], 4|
+|Pens 24–62 tiles away|20.40 [18.71–22.96], 4|not measured|not measured|not measured|13.21 [12.30–14.34], 4|
+|Livestock without fences|19.97 [18.55–22.08], 4|not measured|not measured|not measured|12.24 [11.06–13.66], 4|
+|Wild animals|17.11 [15.58–18.15], 4|not measured|not measured|not measured|9.66 [8.89–10.34], 4|
+
+W138 on observe costs 19.65 (2 segments), within rerun noise of all off. When on, it removes 38–62% of the updates.
+
+W138 on against an update every frame, with the animals of each pen split into two groups by ID:
+- **Four game days** (2 runs, 312 animals at the start of each, 8 pens, half of them with feed, 17–40% fewer updates): change from each animal's own start to hour 95, difference between the groups: hunger −0.009, thirst −0.015, stress −0.57, health +0.001, size −0.00006, weight −0.004; regrouping the same animals at random already gives ±0.011, ±0.013, ±0.44, ±0.003, ±0.00004, ±0.024. Time spent walking: 45.7% against 45.6% with feed, 56.6% against 56.5% without. How fast wool grows depends on genes; corrected for genes and stress, both groups reach 0.995 of the expected amount. All 108 births and the 32 miscarriages of ewes with raised stress fall in the same hour in both groups.
+- **Growing up and dying** (4 runs of 26 game hours; the animals were mostly looking for food, 3–18% fewer updates): all 416 young animals grew up at the same midnight. Of 448 deaths by hunger, thirst or age, the 425 with a constant hourly loss all died in the hour computed from their own loss rate; the other 23 found feed on the way and lost health more slowly, in both groups.
+- **Two players** (20 rounds; in 12 of them one player walked up to 2.1–4.8 tiles and away again; 4 reconnects, 2 of them with W138 on): how far the position a client sees is from the server's, corrected for the share of walking animals, differs by 0.0003 tiles between on and off (95% range −0.036 to +0.038).
+
+W137 on against vanilla: walking and running through hens and rabbits, tripping when sprinting into them, cows blocking the way (2 rounds each); who is pushed how far when hens, pig and sheep, two cows, zombie and hen, or zombie and cow stand on the same spot (3 rounds each); picking up and dropping, hitting, and wild rabbits fleeing are all the same.
+
+Not measured: frame rates other than 10 FPS, human players, more than four game days.
+
+**Deployment**: the manifest adds `zombie/mdc/FarAnimalThrottle.class` and `zombie/characters/animals/behavior/BaseAnimalBehavior.class` and replaces `zombie/mdc/IdleVehicleThrottle.class` and `zombie/mdc/AnimalLosGate.class`. With W136–W138 the totals are 102 patched classes, 351 patch sites and 141 helpers. Server package only. Ship on observe first, read `eligible` and `saved` for one busy evening, then decide whether to switch it on.
+
+**Retirement**: re-evaluate when TIS tiers animal updates on the server itself, or when a SHA lock turns red. To remove: turn the animal branch in `IdleVehicleThrottle.add` back into `bucket.add`; delete `FarAnimalThrottle.java`, the `BaseAnimalBehavior` ClassPatch in `PatchConfig`, one helper entry and [9zzzk/10] in `build.ps1`, `patcher/tests/far-animal-throttle`, and `checkFarAnimalThrottle` and `FAR_ANIMAL_LOCKED` in SmokeCheck. W18's `span()`/`turns()` can stay (in vanilla they are always 1).
 
 ---
 
