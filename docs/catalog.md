@@ -105,6 +105,7 @@
 | W123 流血沾到衣物的血沒有送給本人（[2ef](patches.md#2ef)） | 多人遊戲裡 `BodyDamage.Update` 對活著的玩家只在伺服器跑，`BodyPart.DamageUpdate` 在未包紮流血時呼叫 `addBlood` 把血加到伺服器那份衣物與皮膚上，但沒有送外觀封包。玩家自己看不到；之後客戶端一送自己的外觀，伺服器那份又被蓋回 0（帶 W115 時伺服器留著並一直記 `kept … blood-=`）。 | 加血點記下這位玩家，同一次 `BodyDamage.Update` 算完 `calculateOverallHealth` 後把外觀送給本人與附近玩家（同一次多部位加血只送 1 次；全服每秒最多 10 次，與 W122 共用）。`-Dmdc.bleedBloodSync=off` 回原版。 | [#104259](https://theindiestone.com/forums/topic/104259-42230-mp-blood-from-a-bleeding-body-part-is-added-to-clothing-only-on-the-server-and-is-overwritten-by-the-players-next-visual-sync/) |
 | LootRespawn 固定容器（[2e](patches.md#2e)） | 沒有原版 TownZone 的自訂地圖上，原生固定容器永遠不刷新。 | 只對未搬動的原生固定容器放行的窄範圍 fallback。 | 設計問題 |
 | 動物壓力調整（[2b](patches.md#2b)） | 玩法調整，不是 bug。 | 閒置壓力衰減 ×2、聲音壓力 ÷3、屠宰連鎖上限減半。 | — |
+| W139 骰子指令的點數（[2ev](patches.md#2ev)） | 聊天的 `/roll N` 骰出 0～N-1：`/roll 6` 會出現 0、永遠沒有 6，`/roll 1` 永遠是 0。拿骰子用右鍵選單擲是 1～N。 | `/roll N` 骰出 1～N，每一面機率相同；面數 0 或負數照原版回 0。`-Dmdc.diceRange=off` 回原版。 | 草稿 |
 
 ## 帳號與濫用
 
@@ -130,7 +131,7 @@
 | W130 紀錄檔寫滿時留舊檔（[2em](patches.md#2em)） | `Logs` 底下的紀錄檔（指令、聊天、伺服器主紀錄、MOD 的 `writeLog`…）寫滿約 10 MB 時，原版用同一個檔名清空重寫，不留備份，那一場前半段的紀錄都不見（本服 14 天 84 場裡 5 場）。 | 清空前先複製成 `檔名.1`、`.2`…，目前的檔名不變；留不成時接著寫同一個檔、30 秒後再試，長到約 20 MB 還留不成才只清空。每次開服最多留 20 段（平常共約 200 MB），用完照原版清空，磁碟剩不到 2 GB 不留。`-Dmdc.logRotate=off` 回原版。 | 不回報：別的使用者已回報（[#103657](https://theindiestone.com/forums/topic/103657-42222-zlogger-silently-wipestruncates-log-files-at-10-mb-instead-of-rotating-regression-from-build-41/)） |
 | W131 引擎紀錄檔一筆固定一行（[2en](patches.md#2en)） | 聊天、使用者、管理員等紀錄檔原樣寫進客戶端送來的文字，不檢查換行與長度，一筆紀錄可能寫成好幾行。 | 聊天、使用者、管理員、`connections`、`item`、`map`、`pvp` 七個檔一筆固定寫成一行，換行寫成 `␊`，超過 4,096 字的截短並標明截掉幾個字。只改寫進檔案的字，玩家看到的聊天、登入與資料庫照原版；平常的紀錄與原版逐字元相同。`-Dmdc.logLineGuard=off` 回原版。 | [#104335](https://theindiestone.com/forums/topic/104335-42230-mp-dedicated-line-breaks-in-text-sent-by-a-client-start-new-lines-in-the-servers-log-files/) |
 | W132 登入與分割畫面名稱驗證（[2eo](patches.md#2eo)） | 登入時不擋帶換行的帳號名，紀錄檔會因此斷行。 | 名稱格式不正常就不接受。登入時顯示原版的「使用者名稱無效」；分割畫面那個角色不加入，並用伺服器聊天告訴本人（還沒進聊天的收不到）。各國文字、空格、全形字與表情符號照原版。檢查自己出錯時照原版放行。`-Dmdc.nameGuard=enforce\|observe\|off`，預設 enforce。 | [#104335](https://theindiestone.com/forums/topic/104335-42230-mp-dedicated-line-breaks-in-text-sent-by-a-client-start-new-lines-in-the-servers-log-files/) |
-| W134 骰子與抽牌指令的回覆範圍（[2eq](patches.md#2eq)） | 42.20.0 起，指令開頭是 roll 或 card 時，回覆一律送給每一位玩家，打錯時的用法說明與「Unknown command」也一樣（後者帶著玩家打的字，看起來像伺服器訊息）。 | 不是骰子或抽牌結果的回覆，只回給打指令的人；真正的結果，看得到的人和原版一樣。管理員指令、主控台、RCON 與內建 Discord 照原版。`-Dmdc.diceCardReply=off` 回原版。 | [#104395](https://theindiestone.com/forums/topic/104395-42230-mp-dedicated-error-replies-to-mistyped-roll-and-card-commands-are-sent-to-every-player/) |
+| W134 骰子與抽牌指令的回覆範圍（[2eq](patches.md#2eq)） | 42.20.0 起，指令開頭是 roll 或 card 時，回覆一律送給每一位玩家，打錯時的用法說明與「Unknown command」也一樣（後者帶著玩家打的字，看起來像伺服器訊息）。 | 不是骰子或抽牌結果的回覆，只回給打指令的人；真正的結果，看得到的人和原版一樣。管理員指令、主控台、RCON 與內建 Discord 照原版。`-Dmdc.diceCardReply=off` 恢復原版的回覆範圍。 | [#104395](https://theindiestone.com/forums/topic/104395-42230-mp-dedicated-error-replies-to-mistyped-roll-and-card-commands-are-sent-to-every-player/) |
 | W29 動物同步驗證（[2aq](patches.md#2aq)） | client 送往伺服器的動物同步封包有驗證缺口；細節不在此公開。 | 在任何遊戲狀態改變前驗證並丟棄不合法封包。 | 未回報 |
 | W19 車輛永久移除帳本（[2ag](patches.md#2ag)） | 好幾條 Lua 路徑都能永久刪除車輛，卻沒有任何稽核紀錄。 | 每次永久移除都記錄呼叫來源與認領狀態（純觀測）。 | 未回報 |
 

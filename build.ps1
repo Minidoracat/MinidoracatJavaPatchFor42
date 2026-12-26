@@ -1333,12 +1333,16 @@ Assert-Ok "HutchUnloadGuardTest（off，kill switch）"
 java -Xverify:all -cp "$R\work\out;$TJ" zombie.characters.animals.HutchUnloadGuardTest vanilla
 Assert-Ok "HutchUnloadGuardTest（vanilla，jar 原版負對照）"
 
-Write-Host "[9zzzi/10] 骰子與抽牌指令的回覆範圍（W134）：封包表的真回呼收位元組流、真 ChatServer 寫封包，兩條連線各自收；平常的骰子、抽牌與其他指令三種組態都一樣；隨機 20,000 個指令逐個核對回覆的字與收到的人，不是結果的回覆只給打指令的人，off 與 jar 原版必須不成立（負對照）；沒有角色、還沒加入聊天的連線；記 log 拋例外..."
+Write-Host "[9zzzi/10] 骰子與抽牌指令的回覆範圍（W134）與骰子的點數（W139）：封包表的真回呼收位元組流、真 ChatServer 寫封包，兩條連線各自收；平常的骰子、抽牌與其他指令各組態都送給一樣的人；1、2、6、20、100 面逐面核對：on、off 是 1～N，rangeoff、bothoff 與 jar 原版是 0～N-1（負對照），面數 0、負數與最大整數；隨機 20,000 個指令逐個核對回覆的字與收到的人，不是結果的回覆只給打指令的人，off、bothoff 與 jar 原版必須不成立（負對照）；沒有角色、還沒加入聊天的連線；記 log 拋例外..."
 $dcrCp = "$R\work\out;$R\dist\java;$TJ"
 java -Xverify:all -cp $dcrCp zombie.mdc.DiceCardReplyTest on
 Assert-Ok "DiceCardReplyTest（on，出貨組態）"
 java -Xverify:all "-Dmdc.diceCardReply=off" -cp $dcrCp zombie.mdc.DiceCardReplyTest off
-Assert-Ok "DiceCardReplyTest（off，kill switch）"
+Assert-Ok "DiceCardReplyTest（off，只關 W134）"
+java -Xverify:all "-Dmdc.diceRange=off" -cp $dcrCp zombie.mdc.DiceCardReplyTest rangeoff
+Assert-Ok "DiceCardReplyTest（rangeoff，只關 W139）"
+java -Xverify:all "-Dmdc.diceCardReply=off" "-Dmdc.diceRange=off" -cp $dcrCp zombie.mdc.DiceCardReplyTest bothoff
+Assert-Ok "DiceCardReplyTest（bothoff，兩個都關）"
 java -Xverify:all -cp $dcrCp zombie.mdc.DiceCardReplyTest logthrow
 Assert-Ok "DiceCardReplyTest（logthrow，日誌一寫就拋例外）"
 java -Xverify:all -cp "$R\work\out;$TJ" zombie.mdc.DiceCardReplyTest vanilla
