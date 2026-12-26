@@ -8016,10 +8016,14 @@ Console (one line when the first command arrives):
 |Away with the engine off, alarm on|1 trip, broken|1 trip, fine|
 |Away with everything off|7 trips, all fine|2 trips, all fine, no rebuild|
 |Engine on, only 12 tiles from the car|7 trips, all fine|1 trip, fine, no rebuild|
+|Save loaded with the character 400 tiles away, back at the cars after 15 seconds (sedan and police car with the engine on, small car with it off)|3 cars: both with the engine on broken, the third fine|3 cars, all fine, one rebuild for each of the two with the engine on|
+|Save loaded with the character next to the same 3 cars|3 cars, all fine|3 cars, all fine, no rebuild|
 
 - With the patch, every return from the background adds exactly one `rebuilt` line to the console: 6 in `jpi14-f1`, 5 in `jpi14-f2`, 4 in `jpi14-f3`, the same as the number of returns from the background.
 - A repaired vehicle stays fine when you keep using it (`jpi14-f2`): engine off and on, getting out and in, both front bulbs taken out (the ground stays dark with the switch on) and put back, another trip with the engine on, another trip with the engine off.
 - The police light bar behaves the same before and after a trip, vanilla and patched: the brightest square around the car reads 1.067 or 1.118 when on (depending on which police car spawned) and 0.553 when off.
+- A mod van with 12 lights (`ATA_VanDeRumbaGardenia`, standard variant with [W126](#2ej) active; still there at 70.0 tiles, gone at 78.0), away with the engine on: vanilla broke on all 6 trips with all 12 lights pointing at replaced parts; with the patch all 4 trips were fine (left with the lights off 3 times, on once), lit and dark as above. Its roof lamps follow the headlight switch, but a part only updates once per in-game minute, so the script waits 2.5 in-game minutes after each switch before reading (`jpi14-fm3`, `jpi14-vm3`). Two more trips left with the lights on read right after the switch, caught the roof lamps before they updated (2.106 and 2.086) and are not counted.
+- Tesla Cybertruck (mod vehicle), away with the engine on: the headlights and the roof light bar, which has its own switch, were broken on both trips in vanilla and fine on both trips with the patch. The roof light bar reads 3.000 when on and 0.553 when off.
 - `-Dmdc.vehicleLightRebind=off`: 4 trips with the engine on, all broken, the same as vanilla (`jpi14-off`).
 - Compatible variant together with PZ Optimization (`2f1dd6da`, both agents active): 4 trips with the engine on, all fine (`jpi14-cmp`).
 - No mods loaded: the four snippets from our forum draft pasted into the in-game console in two new saves. After coming back, switching on the headlights that were off and switching off the ones that were on reads 0.553 and 2.678 in vanilla (the wrong way round, `jpi14-con-v`), and 2.678 and 0.553 with the patch (`jpi14-con-f`).
