@@ -7174,11 +7174,11 @@ console（第一次有人打指令時印一行）：
 **守門與驗證**：
 - SmokeCheck：`Rand.Next(int)`、`RandAbstract.Next(int)` 與 `RandAbstract.Next(int, Random)` 的本體 SHA 鎖（「0 到 N-1、面數不是正數就回 0」是這一刀的前提），`Rand` 用的 `RandStandard` 沒有另外覆寫這兩個 `Next`，各配負對照；`roll` 的指令與跳轉落點逐條比對，拿掉加一、面數 0 也加一、改讀 W134 的開關、跳轉落在加一之前都會紅。呼叫點的鎖在 W134。
 - `DiceCardReplyTest`（`build.ps1` [9zzzi/10]，兩個開關的四種組合、logthrow 與 jar 原版共六個 JVM）：亂數源換成照順序交出每一面，從封包一路跑到兩條連線收到的字。1、2、6、20、100 面逐面核對，開啟時恰好是 1～N，關閉與 jar 原版恰好是 0～N-1（負對照）；每次恰抽一次亂數。面數 0 與 -3 不抽、回 0；最大整數的最後一面不溢位；抽亂數拋例外時照原版回用法說明，不算結果。
-- 實機 E2E：還沒跑。
+- 實機 E2E（專用伺服器 42.23.0、2 個客戶端，一般帳號擲、管理員旁觀，2026-12-27）：原版與開啟各 1 輪，兩輪 PASS，兩邊收到的點數與順序逐則相同。`/roll 6` 60 次：原版 0～5 都有、沒有 6，開啟 1～6 都有、沒有 0；`/roll 2` 20 次：原版 0 與 1，開啟 1 與 2；`/roll 1` 3 次：原版都是 0，開啟都是 1；`/roll 0` 1 次兩輪都是 0。對照：同一輪拿同一顆骰子用右鍵選單擲 40 次，兩輪都是 1～6。60、20、40 次是單輪抽樣，每一面機率相同是由上面的逐面測試證明，不是由這兩輪。關閉（`-Dmdc.diceRange=off`）沒有實機測，只在上面的測試裡。開啟那輪用的是審查修正前的建置，和 `576bd26` 的建置除了版本資訊，每個 class 逐位元相同。
 
 **部署**：`zombie/mdc/DiceCardReply.class` 換新；100 個 patched class、346 個命中點、139 個 helper 都不變。只進伺服器包。
 
-**退場**：官方把點數改成從 1 起算，或 SmokeCheck 的 SHA 鎖轉紅時重估。只撤這一刀：刪 `DiceCardReply.roll` 的加一與 `FROM_ONE`、首次生效那一行的 `diceRange`；測試的 `faces`、`fromOne`（`/roll 1` 的期望改回 0）與 `rangeoff`／`bothoff`，`build.ps1` 那兩個 JVM；SmokeCheck 的 `DICE_RANGE_LOCKED`、`inheritsNext`、加一那幾條指令與它們的負對照；W134 還要靠 `roll` 記下有結果，改道留著（官方換了亂數方法時改道要跟著換）。
+**退場**：官方把點數改成從 1 起算，或 SmokeCheck 的 SHA 鎖轉紅時重估。只撤這一刀：刪 `DiceCardReply.roll` 的加一與 `FROM_ONE`、首次生效那一行的 `diceRange`；測試的 `faces`、`fromOne` 與 `rangeoff`／`bothoff`（`/roll 1` 的期望改成當版原版的點數：官方修好是 1，還沒修就退回是 0），`build.ps1` 那兩個 JVM；SmokeCheck 的 `DICE_RANGE_LOCKED`、`inheritsNext`、加一那幾條指令與它們的負對照；W134 還要靠 `roll` 記下有結果，改道留著（官方換了亂數方法時改道要跟著換）。
 
 ---
 
