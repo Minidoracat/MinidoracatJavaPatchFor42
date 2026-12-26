@@ -7161,7 +7161,7 @@ console（第一次有人打指令時印一行）：
 <a id="2ev"></a>
 ## 2ev. 骰子指令從 1 起算（W139，server，預設 on）
 
-**症狀**：遊戲內的 `/roll 6` 只會骰出 0～5，永遠沒有 6；`/roll 20` 是 0～19，`/roll 1` 永遠是 0。同一款遊戲裡，拿骰子用右鍵選單擲（例如「Roll One Dice」）是 1～6。適用專用伺服器。42.17.0、42.20.0 與 42.23.0 都是這樣。
+**症狀**：遊戲內的 `/roll 6` 只會骰出 0～5，永遠沒有 6；`/roll 20` 是 0～19，`/roll 1` 永遠是 0。同一款遊戲裡，拿骰子用右鍵選單擲（例如「Roll One Dice」）是 1～6。適用專用伺服器。42.17.0、42.20.0 與 42.23.0 都是這樣。已回報官方：[#104399](https://theindiestone.com/forums/topic/104399-42230-mp-dedicated-the-roll-chat-command-never-rolls-the-highest-number-and-can-roll-0/)。
 
 **根因**（javap 對 42.23.0 jar）：`GameServer.handleClientCommand` 的 roll 分支用 `Rand.Next(int)`（offset 203，全方法唯一一處），它傳回 0 到 N-1，回覆又直接把這個數字接在「obtains」後面。右鍵選單走的 `RecipeCodeOnCreate.rollDice` 用 `Rand.NextInclusive(1, N)`。
 

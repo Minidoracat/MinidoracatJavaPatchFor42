@@ -105,7 +105,7 @@
 | W123 流血沾到衣物的血沒有送給本人（[2ef](patches.md#2ef)） | 多人遊戲裡 `BodyDamage.Update` 對活著的玩家只在伺服器跑，`BodyPart.DamageUpdate` 在未包紮流血時呼叫 `addBlood` 把血加到伺服器那份衣物與皮膚上，但沒有送外觀封包。玩家自己看不到；之後客戶端一送自己的外觀，伺服器那份又被蓋回 0（帶 W115 時伺服器留著並一直記 `kept … blood-=`）。 | 加血點記下這位玩家，同一次 `BodyDamage.Update` 算完 `calculateOverallHealth` 後把外觀送給本人與附近玩家（同一次多部位加血只送 1 次；全服每秒最多 10 次，與 W122 共用）。`-Dmdc.bleedBloodSync=off` 回原版。 | [#104259](https://theindiestone.com/forums/topic/104259-42230-mp-blood-from-a-bleeding-body-part-is-added-to-clothing-only-on-the-server-and-is-overwritten-by-the-players-next-visual-sync/) |
 | LootRespawn 固定容器（[2e](patches.md#2e)） | 沒有原版 TownZone 的自訂地圖上，原生固定容器永遠不刷新。 | 只對未搬動的原生固定容器放行的窄範圍 fallback。 | 設計問題 |
 | 動物壓力調整（[2b](patches.md#2b)） | 玩法調整，不是 bug。 | 閒置壓力衰減 ×2、聲音壓力 ÷3、屠宰連鎖上限減半。 | — |
-| W139 骰子指令的點數（[2ev](patches.md#2ev)） | 聊天的 `/roll N` 骰出 0～N-1：`/roll 6` 會出現 0、永遠沒有 6，`/roll 1` 永遠是 0。拿骰子用右鍵選單擲是 1～N。 | `/roll N` 骰出 1～N，每一面機率相同；面數 0 或負數照原版回 0。`-Dmdc.diceRange=off` 回原版。 | 草稿 |
+| W139 骰子指令的點數（[2ev](patches.md#2ev)） | 聊天的 `/roll N` 骰出 0～N-1：`/roll 6` 會出現 0、永遠沒有 6，`/roll 1` 永遠是 0。拿骰子用右鍵選單擲是 1～N。 | `/roll N` 骰出 1～N，每一面機率相同；面數 0 或負數照原版回 0。`-Dmdc.diceRange=off` 回原版。 | [#104399](https://theindiestone.com/forums/topic/104399-42230-mp-dedicated-the-roll-chat-command-never-rolls-the-highest-number-and-can-roll-0/) |
 
 ## 帳號與濫用
 

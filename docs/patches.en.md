@@ -8040,7 +8040,7 @@ Console (one line when the first command arrives):
 <a id="2ev"></a>
 ## 2ev. The dice command counts from 1 (W139, server, default on)
 
-**Symptom**: in the game, `/roll 6` only gives 0 to 5 and never a 6; `/roll 20` gives 0 to 19, and `/roll 1` is always 0. Rolling the dice item from the right-click menu in the same game (for example "Roll One Dice") gives 1 to 6. For dedicated servers. 42.17.0, 42.20.0 and 42.23.0 all behave this way.
+**Symptom**: in the game, `/roll 6` only gives 0 to 5 and never a 6; `/roll 20` gives 0 to 19, and `/roll 1` is always 0. Rolling the dice item from the right-click menu in the same game (for example "Roll One Dice") gives 1 to 6. For dedicated servers. 42.17.0, 42.20.0 and 42.23.0 all behave this way. Reported: [#104399](https://theindiestone.com/forums/topic/104399-42230-mp-dedicated-the-roll-chat-command-never-rolls-the-highest-number-and-can-roll-0/).
 
 **Root cause** (javap on the 42.23.0 jar): the roll branch of `GameServer.handleClientCommand` uses `Rand.Next(int)` (offset 203, the only one in the method), which returns 0 to N-1, and puts that number directly after "obtains" in the reply. The right-click menu goes through `RecipeCodeOnCreate.rollDice`, which uses `Rand.NextInclusive(1, N)`.
 
