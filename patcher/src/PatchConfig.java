@@ -1151,7 +1151,8 @@ public final class PatchConfig {
 
         // W134：骰子與抽牌指令的回覆範圍（docs/patches.md 2eq）。handleClientCommand 裡產生結果的 getRandomCard()（javap offset 127）與
         // Rand.Next(int)（offset 203）改道 DiceCardReply 記下有結果；receiveReceiveCommand 的兩個 startsWith（offset 53、67）
-        // 改道同名 helper，沒有結果就只回給打指令的人。解析、結果與文字都是原版的。kill switch -Dmdc.diceCardReply=on|off，預設 on。
+        // 改道同名 helper，沒有結果就只回給打指令的人。解析、牌面與文字都是原版的。kill switch -Dmdc.diceCardReply=on|off，預設 on。
+        // W139：同一個 roll 把點數從 0～N-1 改成 1～N（docs/patches.md 2ev），沒有另外的命中點。kill switch -Dmdc.diceRange=on|off，預設 on。
         String diceCard = "zombie/mdc/DiceCardReply";
         Patcher.MethodOps clientCommand = gameServer.method("handleClientCommand",
                 "(Ljava/lang/String;Lzombie/core/raknet/UdpConnection;)Ljava/lang/String;");

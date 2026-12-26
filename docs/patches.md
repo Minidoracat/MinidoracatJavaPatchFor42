@@ -7074,34 +7074,36 @@ console（第一次卸載到動物時印一行，之後取消才印；前 20 行
 <a id="2eq"></a>
 ## 2eq. 骰子與抽牌指令的回覆範圍（W134，server，預設 on）
 
-強化伺服器端驗證：不是骰子或抽牌結果的回覆，只回給打指令的人；真正的結果，看得到的人和原版一樣。適用專用伺服器。原版在這裡的伺服器端驗證有缺口，細節不在公開文件描述。
+強化伺服器端驗證：不是骰子或抽牌結果的回覆，只回給打指令的人；真正的結果，看得到的人和原版一樣。適用專用伺服器。原版的 `receiveReceiveCommand` 只看指令開頭是不是 roll 或 card，就把回覆送給每一位玩家，沒看有沒有真的骰出點數或抽到牌，所以打錯時的用法說明與「Unknown command」（帶著玩家打的字）也會送給所有人。42.17.0 到 42.19.0 只回本人，42.20.0 起才這樣。已回報官方：[#104395](https://theindiestone.com/forums/topic/104395-42230-mp-dedicated-error-replies-to-mistyped-roll-and-card-commands-are-sent-to-every-player/)。
 
-**玩家看到什麼**：骰子與抽牌的結果和以前一樣，原版會給所有人看的照樣所有人看得到；其他回覆只有打指令的人看得到，文字和原版相同。遊戲裡打的管理員指令也走這裡，回覆照原版只給打的人；伺服器主控台、RCON 與內建 Discord 不經過這裡。
+**玩家看到什麼**：骰子與抽牌的結果，原版會給所有人看的照樣所有人看得到（點數從 1 起算是 [W139](#2ev)）；其他回覆只有打指令的人看得到，文字和原版相同。遊戲裡打的管理員指令也走這裡，回覆照原版只給打的人；伺服器主控台、RCON 與內建 Discord 不經過這裡。
 
 **手術**（4 個命中點，沿用 `GameServer` ClassPatch，都是同形改道）：
 - `handleClientCommand` 產生結果的 `ServerOptions.getRandomCard()`（javap offset 127）與 `Rand.Next(int)`（offset 203）改道 `DiceCardReply.card`、`roll`：先呼叫原版，再記下這一次有結果。
 - `receiveReceiveCommand` 的兩個 `String.startsWith(String)`（offset 53、67）改道 `DiceCardReply.startsWith`：這一次有結果才照原版比對，沒有就回 false，由原版只回給打指令的人。記號清掉之後才比對與印 log，比對不符或 log 拋例外時不會留到下一個指令。
 
-指令怎麼解析、骰出幾點、抽到哪張、回覆的文字都是原版的；修補不另外解析指令文字，只看原版這一次有沒有真的產生結果。伺服器只在主執行緒收這種封包，從產生結果到決定回給誰是同一個呼叫，記號用普通的 static 欄位。
+指令怎麼解析、抽到哪張、回覆的文字都是原版的（骰子的點數另由 [W139](#2ev) 從 1 起算）；修補不另外解析指令文字，只看原版這一次有沒有真的產生結果。伺服器只在主執行緒收這種封包，從產生結果到決定回給誰是同一個呼叫，記號用普通的 static 欄位。
 
 console（第一次有人打指令時印一行）：
 
 ```text
-[MinidoracatJavaPatch][DiceCardReply] 首次生效 mode=<on|off>（-Dmdc.diceCardReply=on|off）
+[MinidoracatJavaPatch][DiceCardReply] 首次生效 mode=<on|off>（-Dmdc.diceCardReply=on|off） diceRange=<on|off>（-Dmdc.diceRange=on|off）
 ```
 
-**開關**：`-Dmdc.diceCardReply=on|off`，預設 on（未知值也是），需重啟。`off`（或 `0`）照原版。
+`mode` 是這一刀，`diceRange` 是 W139。
+
+**開關**：`-Dmdc.diceCardReply=on|off`，預設 on（未知值也是），需重啟。`off`（或 `0`）時回給誰照原版；點數由 W139 自己的開關決定。
 
 **守門與驗證**：
-- SmokeCheck：`handleClientCommand`、`receiveReceiveCommand` 與 `ChatServer.sendMessageToServerChat` 兩個多載的本體 SHA 鎖，各配負對照；手術後只差改道點；全 jar 只有 `receiveReceiveCommand` 呼叫 `handleClientCommand`，它只由封包表引用，收包的 `mainLoopDealWithNetData` 只有主迴圈呼叫；helper 契約（`roll`、`card` 的指令逐條比對：參數原樣交給原版、記號、原樣傳回；記 log 的 catch 範圍），含負對照。
-- `DiceCardReplyTest`（`build.ps1` [9zzzi/10]，on、off、logthrow、jar 原版四個 JVM，自驗 argv）：封包表裡的真回呼從位元組解析指令，真的 `ChatServer` 寫封包，兩條連線各自收。平常的骰子、抽牌與其他指令三種組態都一樣；種子固定的隨機指令 20,000 個，1,056 個有結果，其餘 18,944 個的回覆在 on 沒有一則送到別人那裡，off 與 jar 原版不成立（負對照），而且兩者逐則送給誰都相同；結果以外的回覆文字、結果有沒有送給別人，三種組態的 SHA-256 相同。沒有角色的連線與還沒加入聊天的連線也各測一段。logthrow（骰子、抽牌各當一次開服後的第一個指令）：記 log 拋例外時結果照樣送出，拋 `OutOfMemoryError` 時照常外拋，下一個指令都不受影響。
+- SmokeCheck：`handleClientCommand`、`receiveReceiveCommand` 與 `ChatServer.sendMessageToServerChat` 兩個多載的本體 SHA 鎖，各配負對照；手術後只差改道點；全 jar 只有 `receiveReceiveCommand` 呼叫 `handleClientCommand`，它只由封包表引用，收包的 `mainLoopDealWithNetData` 只有主迴圈呼叫；helper 契約（`roll`、`card` 的指令逐條比對：參數原樣交給原版、記號、傳回，`roll` 只多 W139 的加一；記 log 的 catch 範圍），含負對照。
+- `DiceCardReplyTest`（`build.ps1` [9zzzi/10]，on、off、rangeoff、bothoff、logthrow、jar 原版六個 JVM，自驗 argv；rangeoff、bothoff 是 W139 的開關組合）：封包表裡的真回呼從位元組解析指令，真的 `ChatServer` 寫封包，兩條連線各自收。平常的骰子、抽牌與其他指令各組態都送給一樣的人；種子固定的隨機指令 20,000 個，1,056 個有結果，其餘 18,944 個的回覆在 on 沒有一則送到別人那裡，off 與 jar 原版不成立（負對照），而且兩者逐則送給誰都相同；結果以外的回覆文字、結果有沒有送給別人，各組態的 SHA-256 相同。沒有角色的連線與還沒加入聊天的連線也各測一段。logthrow（骰子、抽牌各當一次開服後的第一個指令）：記 log 拋例外時結果照樣送出，拋 `OutOfMemoryError` 時照常外拋，下一個指令都不受影響。
 - 實機 E2E（專用伺服器 42.23.0、2 個客戶端）：原版、關閉、開啟各 1 輪，情境不公開。原版與關閉兩輪 PASS。開啟那輪 34 項檢查過 33 項，沒過的是一個客戶端的總則數（收到 14 則，情境寫 13 則）：情境少算了管理員公告給本人的 1 則回條；事後拿兩邊的紀錄逐則比對，作者、內容與順序都相符，沒有重跑。開啟那輪用的是併入 W133 之前的建置，這一刀改到的 `GameServer` 與 `DiceCardReply` 逐位元相同。骰子與抽牌的結果每輪 8 則，三輪都是兩邊逐字相同。不是結果的回覆每輪 4 則（一人 2 則）：開啟時沒有一則送到另一個人那裡，原版與關閉時 4 則都送到（負對照）。認不得的指令、管理員指令、管理員公告與 RCON 三輪相同。
 
 **部署**：manifest 新增 `zombie/mdc/DiceCardReply.class`，`zombie/network/GameServer.class` 換新（100 個 patched class、346 個命中點、139 個 helper）。只進伺服器包。
 
 **已知限制**：還沒加入伺服器聊天的連線收不到只回本人的回覆，原版對每一個指令都是這樣，這一刀不改。
 
-**退場**：官方自己限制回覆的範圍，或 SmokeCheck 的 SHA 鎖轉紅時重估。撤刀步驟：刪 `patcher/game/zombie/mdc/DiceCardReply.java`、`PatchConfig` 的 `handleClientCommand` 與 `receiveReceiveCommand` 兩段、`build.ps1` helper 清單一筆與 [9zzzi/10]、`patcher/tests/dice-card-reply`、SmokeCheck 的 `checkDiceCardReply`（連呼叫點）、`onlyInsns`、`DICE_CARD_LOCKED`。
+**退場**：官方自己限制回覆的範圍，或 SmokeCheck 的 SHA 鎖轉紅時重估。只撤這一刀（W139 還要留）：刪 `PatchConfig` 的 `getRandomCard()` 與 `receiveReceiveCommand` 改道，`handleClientCommand` 的 `expectedHits` 改成 1；刪 helper 的 `card`、`startsWith`、記號與 `ON`，首次生效那一行移到 `roll`；`build.ps1` 拿掉 off、bothoff；測試與 SmokeCheck 留下點數那幾項，以及 `DICE_CARD_LOCKED` 裡 `handleClientCommand` 的鎖（W139 也靠它）。W139 也要撤時才整個拿掉：`patcher/game/zombie/mdc/DiceCardReply.java`、`PatchConfig` 的 `handleClientCommand` 與 `receiveReceiveCommand` 兩段、`build.ps1` helper 清單一筆與 [9zzzi/10]、`patcher/tests/dice-card-reply`、SmokeCheck 的 `checkDiceCardReply`（連呼叫點）、`onlyInsns`、`DICE_CARD_LOCKED`、`DICE_RANGE_LOCKED`。
 
 ---
 
@@ -7303,6 +7305,30 @@ W137 on 和原版比：走路、跑步穿過母雞和兔子、衝刺撞上去跌
 **部署**：manifest 新增 `zombie/mdc/FarAnimalThrottle.class` 與 `zombie/characters/animals/behavior/BaseAnimalBehavior.class`，`zombie/mdc/IdleVehicleThrottle.class`、`zombie/mdc/AnimalLosGate.class` 換新。W136–W138 合計 102 個 patched class、351 個命中點、141 個 helper。只進伺服器包。先以 observe 上線看一個晚峰的 `eligible`、`saved`，再決定要不要切 on。
 
 **退場**：官方自己在伺服器分級更新動物，或 SHA 鎖轉紅時重估。撤刀：`IdleVehicleThrottle.add` 的動物分支改回 `bucket.add`，刪 `FarAnimalThrottle.java`、`PatchConfig` 的 `BaseAnimalBehavior` ClassPatch、`build.ps1` helper 一筆與 [9zzzk/10]、`patcher/tests/far-animal-throttle`、SmokeCheck 的 `checkFarAnimalThrottle` 與 `FAR_ANIMAL_LOCKED`；W18 的 `span()`／`turns()` 留著也成立（原版恆為 1）。
+
+---
+
+<a id="2ev"></a>
+## 2ev. 骰子指令從 1 起算（W139，server，預設 on）
+
+**症狀**：遊戲內的 `/roll 6` 只會骰出 0～5，永遠沒有 6；`/roll 20` 是 0～19，`/roll 1` 永遠是 0。同一款遊戲裡，拿骰子用右鍵選單擲（例如「Roll One Dice」）是 1～6。適用專用伺服器。42.17.0、42.20.0 與 42.23.0 都是這樣。已回報官方：[#104399](https://theindiestone.com/forums/topic/104399-42230-mp-dedicated-the-roll-chat-command-never-rolls-the-highest-number-and-can-roll-0/)。
+
+**根因**（javap 對 42.23.0 jar）：`GameServer.handleClientCommand` 的 roll 分支用 `Rand.Next(int)`（offset 203，全方法唯一一處），它傳回 0 到 N-1，回覆又直接把這個數字接在「obtains」後面。右鍵選單走的 `RecipeCodeOnCreate.rollDice` 用 `Rand.NextInclusive(1, N)`。
+
+**玩家看到什麼**：`/roll N` 骰出 1～N，每一面的機率相同。文字、音效、誰看得到都不變。面數 0 或負數時原版固定回 0，照原版。抽牌不受影響。
+
+**手術**：沒有新的命中點。[W134](#2eq) 已經把這個 `Rand.Next(int)` 改道 `DiceCardReply.roll`；它先照原版抽，面數是正數才把結果加一。不改用 `NextInclusive(1, N)`：面數 0 會變成 1、負數可能得到負的點數，最大整數會溢位。面數是正數時亂數一樣只抽一次，同一個亂數狀態下就是原版的點數加一；0 與負數照原版不抽。
+
+**開關**：`-Dmdc.diceRange=on|off`，預設 on（未知值也是），需重啟。`off`（或 `0`）點數照原版。和 `-Dmdc.diceCardReply` 互相獨立；首次生效那一行（見 2eq）的 `diceRange` 是這一刀的狀態。
+
+**守門與驗證**：
+- SmokeCheck：`Rand.Next(int)`、`RandAbstract.Next(int)` 與 `RandAbstract.Next(int, Random)` 的本體 SHA 鎖（「0 到 N-1、面數不是正數就回 0」是這一刀的前提），`Rand` 用的 `RandStandard` 沒有另外覆寫這兩個 `Next`，各配負對照；`roll` 的指令與跳轉落點逐條比對，拿掉加一、面數 0 也加一、改讀 W134 的開關、跳轉落在加一之前都會紅。呼叫點的鎖在 W134。
+- `DiceCardReplyTest`（`build.ps1` [9zzzi/10]，兩個開關的四種組合、logthrow 與 jar 原版共六個 JVM）：亂數源換成照順序交出每一面，從封包一路跑到兩條連線收到的字。1、2、6、20、100 面逐面核對，開啟時恰好是 1～N，關閉與 jar 原版恰好是 0～N-1（負對照）；每次恰抽一次亂數。面數 0 與 -3 不抽、回 0；最大整數的最後一面不溢位；抽亂數拋例外時照原版回用法說明，不算結果。
+- 實機 E2E（專用伺服器 42.23.0、2 個客戶端，一般帳號擲、管理員旁觀，2026-12-27）：原版與開啟各 1 輪，兩輪 PASS，兩邊收到的點數與順序逐則相同。`/roll 6` 60 次：原版 0～5 都有、沒有 6，開啟 1～6 都有、沒有 0；`/roll 2` 20 次：原版 0 與 1，開啟 1 與 2；`/roll 1` 3 次：原版都是 0，開啟都是 1；`/roll 0` 1 次兩輪都是 0。對照：同一輪拿同一顆骰子用右鍵選單擲 40 次，兩輪都是 1～6。60、20、40 次是單輪抽樣，每一面機率相同是由上面的逐面測試證明，不是由這兩輪。關閉（`-Dmdc.diceRange=off`）沒有實機測，只在上面的測試裡。開啟那輪用的是審查修正前的建置，和 `576bd26` 的建置除了版本資訊，每個 class 逐位元相同。
+
+**部署**：`zombie/mdc/DiceCardReply.class` 換新；100 個 patched class、346 個命中點、139 個 helper 都不變。只進伺服器包。
+
+**退場**：官方把點數改成從 1 起算，或 SmokeCheck 的 SHA 鎖轉紅時重估。只撤這一刀：刪 `DiceCardReply.roll` 的加一與 `FROM_ONE`、首次生效那一行的 `diceRange`；測試的 `faces`、`fromOne` 與 `rangeoff`／`bothoff`（`/roll 1` 的期望改成當版原版的點數：官方修好是 1，還沒修就退回是 0），`build.ps1` 那兩個 JVM；SmokeCheck 的 `DICE_RANGE_LOCKED`、`inheritsNext`、加一那幾條指令與它們的負對照；W134 還要靠 `roll` 記下有結果，改道留著（官方換了亂數方法時改道要跟著換）。
 
 ---
 

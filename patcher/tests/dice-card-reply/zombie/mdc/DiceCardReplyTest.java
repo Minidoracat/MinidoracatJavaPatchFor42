@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -26,6 +27,8 @@ import zombie.core.logger.LoggerManager;
 import zombie.core.logger.ZLogger;
 import zombie.core.network.ByteBufferReader;
 import zombie.core.network.ByteBufferWriter;
+import zombie.core.random.RandAbstract;
+import zombie.core.random.RandStandard;
 import zombie.core.raknet.UdpConnection;
 import zombie.core.raknet.UdpEngine;
 import zombie.debug.DebugLog;
@@ -39,13 +42,15 @@ import zombie.network.chat.ChatServer;
 /**
  * W134 骰子與抽牌指令的回覆範圍：封包表 {@code ReceiveCommand} 的真回呼收位元組、真的 {@code ChatServer} 寫封包，兩條連線各自收。
  * 連線只替換 RakNet 的送出端。一則回覆是不是結果，看原版這一次真的回了什麼。
- * argv：{@code vanilla}（只有 jar）／{@code off} 是負對照，{@code on} 是出貨組態，{@code logthrow}（出貨組態）的日誌一寫就拋例外。
+ * W139 骰子指令的點數：亂數源換成照順序交出每一面的，逐面核對兩個人收到的點數。
+ * argv：{@code vanilla}（只有 jar）是負對照，{@code on} 是出貨組態，{@code logthrow}（出貨組態）的日誌一寫就拋例外；
+ * {@code off} 只關 W134、{@code rangeoff} 只關 W139、{@code bothoff} 兩個都關。
  */
 public final class DiceCardReplyTest {
     private static final java.io.PrintStream OUT = System.out;
     private static final Pattern RESULT = Pattern.compile("(Alice|Bob|Carol) (rolls a -?\\d+-sided dice and obtains \\d+|drew (a|an|the) \\w+ of \\w+)");
     private static final int RANDOM = 20_000;
-    /** 隨機指令的回覆依序串起來的 SHA-256（隨機的點數與牌面換成固定的字，另記別人有沒有收到結果）；三種組態都要一樣。 */
+    /** 隨機指令的回覆依序串起來的 SHA-256（隨機的點數與牌面換成固定的字，另記別人有沒有收到結果）；每種組態都要一樣。 */
     private static final String REPLIES = "a656db2e6b76084bc67ccbd870c165d803ebe017b394dfb9213db24bdf0e07d2";
     /** 不是結果的回覆逐則有沒有送給別人的 SHA-256；off 要和 jar 原版一樣。 */
     private static final String VANILLA_REACH = "0fbabaff14699b7618cd1d06cd5282b226d08c9c12b66badb35a182927d9b7be";
@@ -53,6 +58,7 @@ public final class DiceCardReplyTest {
 
     private static int failed;
     private static boolean on;
+    private static boolean fromOne;
     private static PacketTypes.CallbackServerProcess receive;
     private static CaptureConnection alice;
     private static CaptureConnection bob;
@@ -61,7 +67,13 @@ public final class DiceCardReplyTest {
     public static void main(String[] args) throws Exception {
         String mode = args[0];
         boolean logThrow = "logthrow".equals(mode);
-        on = "on".equals(mode) || logThrow;
+        switch (mode) {
+            case "on", "logthrow" -> on = fromOne = true;
+            case "off" -> fromOne = true;
+            case "rangeoff" -> on = true;
+            case "bothoff", "vanilla" -> { }
+            default -> throw new IllegalArgumentException(mode);
+        }
         Path cache = Files.createTempDirectory("mdc-dice");
         ZomboidFileSystem.instance.setCacheDir(cache.toString());
         GameServer.server = true;
@@ -73,17 +85,20 @@ public final class DiceCardReplyTest {
                 logThrow();
             } else {
                 normal();
+                faces();
                 random();
                 noCharacter();
                 notInChat();
             }
             if (!"vanilla".equals(mode)) {
-                expect("自驗：argv=" + mode + " 與 -Dmdc.diceCardReply=" + System.getProperty("mdc.diceCardReply") + " 相符", DiceCardReply.ON == on);
+                expect("自驗：argv=" + mode + " 與 -Dmdc.diceCardReply=" + System.getProperty("mdc.diceCardReply") + "、-Dmdc.diceRange=" + System.getProperty("mdc.diceRange")
+                        + " 相符", DiceCardReply.ON == on && DiceCardReply.FROM_ONE == fromOne);
                 expect("parse：null／亂寫→on、0／ OFF →off", DiceCardReply.parse(null) && DiceCardReply.parse("x")
                         && !DiceCardReply.parse("0") && !DiceCardReply.parse(" OFF "));
                 String text = console.toString(StandardCharsets.UTF_8);
-                String line = "[MinidoracatJavaPatch][DiceCardReply] 首次生效 mode=" + mode + "（";
-                expect("console：生效狀態恰一行", logThrow || text.contains(line) && text.indexOf(line) == text.lastIndexOf(line));
+                String first = "[MinidoracatJavaPatch][DiceCardReply] 首次生效 mode=";
+                String line = first + (on ? "on" : "off") + "（-Dmdc.diceCardReply=on|off） diceRange=" + (fromOne ? "on" : "off") + "（";
+                expect("console：生效狀態恰一行", logThrow || text.contains(line) && text.indexOf(first) == text.lastIndexOf(first));
             }
         } finally {
             for (ZLogger log : ((Map<?, ?>) get(LoggerManager.class, null, "s_loggers")).values().toArray(new ZLogger[0])) {
@@ -104,14 +119,14 @@ public final class DiceCardReplyTest {
         System.exit(0);
     }
 
-    /** 平常的用法：三種組態都一樣。 */
+    /** 平常的用法：各組態只有點數從 0 或 1 起算不同。 */
     private static void normal() throws Exception {
         for (CaptureConnection from : List.of(alice, bob)) {
             for (String command : List.of("roll 20", "roll 1", "roll 100", "card")) {
                 send(from, command);
                 expect("/" + command + "：" + from.getUserName() + " 的結果兩個人各收到一則、內容相同（" + from.texts() + "）", from.got.size() == 1
                         && RESULT.matcher(from.got.getFirst().text).matches() && from.got.getFirst().text.startsWith(from.getUserName() + " ")
-                        && alice.got.equals(bob.got) && (!command.equals("roll 1") || from.texts().getFirst().endsWith(" obtains 0")));
+                        && alice.got.equals(bob.got) && (!command.equals("roll 1") || from.texts().getFirst().endsWith(" obtains " + (fromOne ? 1 : 0))));
             }
         }
         for (String command : List.of("dance", "safehouse", "changepwd", "abc def")) {
@@ -120,6 +135,52 @@ public final class DiceCardReplyTest {
         }
         send(bob, "ROLL 20");
         expect("大寫的骰子指令照原版：有結果，只有打的人收到", bob.got.size() == 1 && RESULT.matcher(bob.texts().getFirst()).matches() && alice.got.isEmpty());
+    }
+
+    /** 每一面都照順序骰一次：恰抽一次亂數，兩個人都收到「原版的點數，或再加一」。 */
+    private static void faces() throws Exception {
+        ScriptedRandom script = new ScriptedRandom();
+        Object saved = get(RandAbstract.class, RandStandard.INSTANCE, "rand");
+        set(RandAbstract.class, RandStandard.INSTANCE, "rand", script);
+        try {
+            for (int sides : new int[]{1, 2, 6, 20, 100}) {
+                int wrong = 0;
+                for (int face = 0; face < sides; face++) {
+                    wrong += rolled(script, sides, face, 1, face + (fromOne ? 1 : 0)) ? 0 : 1;
+                }
+                expect("/roll " + sides + " 的 " + sides + " 面恰好是 " + (fromOne ? "1～" + sides : "0～" + (sides - 1) + "（原版，負對照）") + "（不符 " + wrong + "）", wrong == 0);
+            }
+            expect("/roll " + Integer.MAX_VALUE + " 的最後一面不溢位", rolled(script, Integer.MAX_VALUE, Integer.MAX_VALUE - 1, 1, Integer.MAX_VALUE - (fromOne ? 0 : 1)));
+            expect("/roll 0、/roll -3 照原版不抽亂數、回 0", rolled(script, 0, 5, 0, 0) && rolled(script, -3, 5, 0, 0));
+            script.fail = true;
+            Throwable t = send(alice, "roll 6");
+            expect("抽亂數拋例外：照原版回用法說明，不算結果", t == null && alice.texts().equals(List.of("help-roll")) && bob.got.isEmpty() == on);
+        } finally {
+            set(RandAbstract.class, RandStandard.INSTANCE, "rand", saved);
+        }
+    }
+
+    private static boolean rolled(ScriptedRandom script, int sides, int raw, int draws, int want) throws Exception {
+        script.bounds.clear();
+        script.next = raw;
+        Throwable t = send(alice, "roll " + sides);
+        return t == null && script.bounds.equals(Collections.nCopies(draws, sides)) && alice.got.equals(bob.got)
+                && alice.texts().equals(List.of("Alice rolls a " + sides + "-sided dice and obtains " + want));
+    }
+
+    private static final class ScriptedRandom extends Random {
+        final List<Integer> bounds = new ArrayList<>();
+        int next;
+        boolean fail;
+
+        @Override
+        public int nextInt(int bound) {
+            if (fail) {
+                throw new IllegalStateException("<test> random");
+            }
+            bounds.add(bound);
+            return next;
+        }
     }
 
     /** 隨機拼出的指令，兩個人輪流打：逐個核對回覆的字與收到的人。 */

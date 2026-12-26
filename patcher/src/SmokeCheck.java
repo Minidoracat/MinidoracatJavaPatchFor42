@@ -13724,7 +13724,14 @@ public final class SmokeCheck {
                     "83369a175060030ee353454c9437f24c07fb6aee598bce66b2d5d3d739e817d8"},
     };
 
-    /** W134 骰子與抽牌指令的回覆範圍（docs/patches.md 2eq）。 */
+    /** W139：點數加一靠「原版的 Rand.Next(N) 是 0～N-1、面數不是正數就回 0」。 */
+    static final String[][] DICE_RANGE_LOCKED = {
+            {"zombie/core/random/Rand", "Next", "(I)I", "36f4654f4cd7dc79d9cab65ec6be811d3a40b182c971f7ebd1bc611c1f828051"},
+            {"zombie/core/random/RandAbstract", "Next", "(I)I", "0696af34858ffdfc0685579aacf97d3ada410a35d9c449778c20dbccc933bc1a"},
+            {"zombie/core/random/RandAbstract", "Next", "(ILjava/util/Random;)I", "f65589c45ca86a4f815e97f38e8d4bf1bf288aa058c20ee2ae6166fd0cf3ee64"},
+    };
+
+    /** W134 骰子與抽牌指令的回覆範圍（docs/patches.md 2eq）、W139 骰子指令的點數（2ev）。 */
     static int checkDiceCardReply(Path jar, Path distJava) throws Exception {
         String gs = "zombie/network/GameServer";
         String helper = "zombie/mdc/DiceCardReply";
@@ -13733,7 +13740,7 @@ public final class SmokeCheck {
         String str = "Ljava/lang/String;";
         String card = insnLine("INVOKESTATIC zombie/network/ServerOptions.getRandomCard ()" + str);
         String roll = insnLine("INVOKESTATIC zombie/core/random/Rand.Next (I)I");
-        int failed = shaLocks(jar, "W134", DICE_CARD_LOCKED);
+        int failed = shaLocks(jar, "W134", DICE_CARD_LOCKED) + shaLocks(jar, "W139", DICE_RANGE_LOCKED);
         String vanilla = methodText(methodFromJar(jar, gs, "handleClientCommand", make));
         String want = vanilla.replace(card, insnLine("INVOKESTATIC " + helper + ".card ()" + str)).replace(roll, insnLine("INVOKESTATIC " + helper + ".roll (I)I"));
         failed += check("W134 手術後：handleClientCommand 只把 getRandomCard 與 Rand.Next(int) 各恰一處同形改道，其餘指令與 frames 不變",
@@ -13755,17 +13762,18 @@ public final class SmokeCheck {
 
         ClassNode h = classNode(distJava, helper);
         String mark = "PUTSTATIC " + helper + ".result : " + str;
-        String[] rolls = {"ILOAD 0", roll.strip(), "ISTORE 1", "LDC \"roll\"", mark, "ILOAD 1", "IRETURN"};
-        failed += check("W134 helper 契約：roll、card 只有「參數原樣交給原版、記號、原樣傳回」這幾條指令，沒有 try；記 log 只接 RuntimeException＋LinkageError" + logHandlerViolations(h),
-                onlyInsns(declaredMethod(h, "roll", "(I)I"), rolls)
-                        && onlyInsns(declaredMethod(h, "card", "()" + str), card.strip(), "ASTORE 0", "LDC \"card\"", mark, "ALOAD 0", "ARETURN")
+        String[] rolls = {"ILOAD 0", roll.strip(), "ISTORE 1", "LDC \"roll\"", mark, "GETSTATIC " + helper + ".FROM_ONE : Z", "IFEQ L0", "ILOAD 0", "IFLE L0",
+                "IINC 1 1", "L0", "ILOAD 1", "IRETURN"};
+        failed += check("W134／W139 helper 契約：roll 只有「參數原樣交給原版、記號、W139 開著且面數是正數才加一、傳回」，card 只有「原版、記號、原樣傳回」，沒有 try；記 log 只接 RuntimeException＋LinkageError" + logHandlerViolations(h),
+                onlyInsns(diceHelper(distJava, "roll", "(I)I"), rolls)
+                        && onlyInsns(diceHelper(distJava, "card", "()" + str), card.strip(), "ASTORE 0", "LDC \"card\"", mark, "ALOAD 0", "ARETURN")
                         && logHandlerViolations(h).isEmpty());
         ClassNode widened = classNode(distJava, helper), narrowed = classNode(distJava, helper);
         method(widened, "announce").tryCatchBlocks.getFirst().type = "java/lang/Throwable";
         method(narrowed, "announce").tryCatchBlocks.removeIf(t -> "java/lang/LinkageError".equals(t.type));
         boolean red = !logHandlerViolations(widened).isEmpty() && !logHandlerViolations(narrowed).isEmpty();
         for (int slot : new int[]{0, 1}) {   // 交給原版的上限、傳回的點數各換成常數
-            MethodNode fixed = declaredMethod(classNode(distJava, helper), "roll", "(I)I");
+            MethodNode fixed = diceHelper(distJava, "roll", "(I)I");
             for (AbstractInsnNode in : fixed.instructions) {
                 if (in.getOpcode() == Opcodes.ILOAD && ((org.objectweb.asm.tree.VarInsnNode) in).var == slot) {
                     fixed.instructions.set(in, new org.objectweb.asm.tree.InsnNode(Opcodes.ICONST_1));
@@ -13775,12 +13783,55 @@ public final class SmokeCheck {
             red &= !onlyInsns(fixed, rolls);
         }
         failed += check("W134 helper 契約負對照：上限或點數換成常數、catch 放寬成 Throwable、拿掉 LinkageError 都會紅", red);
+        boolean rangeRed = true;
+        for (int op : new int[]{Opcodes.IINC, Opcodes.IFLE, Opcodes.GETSTATIC}) {   // 不加一、面數 0 也加、看錯開關
+            MethodNode bad = diceHelper(distJava, "roll", "(I)I");
+            for (AbstractInsnNode in : bad.instructions) {
+                if (in.getOpcode() != op) {
+                    continue;
+                }
+                switch (in) {
+                    case org.objectweb.asm.tree.IincInsnNode n -> n.incr = 0;
+                    case JumpInsnNode n -> n.setOpcode(Opcodes.IFLT);
+                    case org.objectweb.asm.tree.FieldInsnNode n -> n.name = "ON";
+                    default -> throw new IllegalStateException();
+                }
+            }
+            rangeRed &= !onlyInsns(bad, rolls);
+        }
+        MethodNode always = diceHelper(distJava, "roll", "(I)I");   // 兩個跳轉都落在加一之前：關閉或面數 0 也加
+        org.objectweb.asm.tree.LabelNode early = new org.objectweb.asm.tree.LabelNode();
+        for (AbstractInsnNode in : always.instructions.toArray()) {
+            if (in instanceof JumpInsnNode j) {
+                j.label = early;
+            } else if (in.getOpcode() == Opcodes.IINC) {
+                always.instructions.insertBefore(in, early);
+            }
+        }
+        rangeRed &= !onlyInsns(always, rolls);
+        failed += check("W139 helper 契約負對照：拿掉加一、面數 0 也加一、改讀 W134 的開關、跳轉落在加一之前都會紅", rangeRed);
+        ClassNode source = classNodeFromJar(jar, "zombie/core/random/RandStandard");
+        failed += check("W139 vanilla 前提：Rand 用的 RandStandard 直接繼承 RandAbstract，沒有另外覆寫這兩個 Next", inheritsNext(source));
+        source.methods.add(new MethodNode(Opcodes.ACC_PUBLIC, "Next", "(I)I", null, null));
+        failed += check("W139 負對照：RandStandard 覆寫 Next(int) → 紅", !inheritsNext(source));
         return failed;
     }
 
-    /** 方法恰好是這幾條指令（不看行號與堆疊大小；有 try 也不相同）。 */
+    private static boolean inheritsNext(ClassNode source) {
+        return "zombie/core/random/RandAbstract".equals(source.superName) && declaredMethod(source, "Next", "(I)I") == null
+                && declaredMethod(source, "Next", "(ILjava/util/Random;)I") == null;
+    }
+
+    /** DiceCardReply 的方法，不帶行號：剩下的標籤只有跳轉落點，{@link #onlyInsns} 才比得到。 */
+    private static MethodNode diceHelper(Path distJava, String name, String desc) throws Exception {
+        ClassNode cn = new ClassNode();
+        new ClassReader(Files.readAllBytes(distJava.resolve("zombie/mdc/DiceCardReply.class"))).accept(cn, ClassReader.SKIP_DEBUG);
+        return declaredMethod(cn, name, desc);
+    }
+
+    /** 方法恰好是這幾條指令與跳轉落點（不看堆疊大小；有 try 也不相同）。 */
     private static boolean onlyInsns(MethodNode m, String... want) {
-        return methodText(m).lines().filter(l -> l.startsWith("    ") && !l.matches(" +(LINENUMBER|MAX).*")).map(String::strip).toList().equals(List.of(want));
+        return methodText(m).lines().filter(l -> l.matches("    (?! *MAX).*|   L\\d+")).map(String::strip).toList().equals(List.of(want));
     }
 
     /** W136／W137：動物的按鍵計時器只由 frameStep 推進；collidable=false 的動物掃鄰居不會被推開，效果只剩 collideWith 的兩個分支。 */
