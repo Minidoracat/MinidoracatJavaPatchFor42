@@ -7957,7 +7957,7 @@ Console (one line the first time an animal is unloaded, then only on a cancel; t
 <a id="2eq"></a>
 ## 2eq. Who sees replies to the dice and card commands (W134, server, default on)
 
-Stronger server-side validation: a reply that is not a dice or card result goes only to the player who typed the command. Actual results keep vanilla's audience. For dedicated servers. Vanilla has a gap in server-side validation here; the details are not published.
+Stronger server-side validation: a reply that is not a dice or card result goes only to the player who typed the command. Actual results keep vanilla's audience. For dedicated servers. Vanilla's `receiveReceiveCommand` only checks whether the command starts with "roll" or "card" and then sends the reply to every player. It does not check whether a die was rolled or a card was drawn, so the usage text and the "Unknown command" reply (which contains what the player typed) also go to everyone. 42.17.0 to 42.19.0 replied only to the player; this started in 42.20.0. Reported: [#104395](https://theindiestone.com/forums/topic/104395-42230-mp-dedicated-error-replies-to-mistyped-roll-and-card-commands-are-sent-to-every-player/).
 
 **What the player sees**: dice and card results look the same as before, and the ones vanilla shows to everyone are still shown to everyone; every other reply is seen only by the player who typed the command, with the same text as in vanilla. Admin commands typed in the game also pass through here, and as in vanilla their replies go only to the admin who typed them. The server console, RCON and the built-in Discord link do not pass through here.
 
