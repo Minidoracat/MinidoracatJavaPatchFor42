@@ -1,13 +1,17 @@
-# TIS 回覆稿：車從背景回來後，大燈開關管不到地面的光（兩則，都沒送出）
+# TIS 回覆稿：車從背景回來後，大燈開關管不到地面的光（兩則，都已送出）
 
-- 狀態：只擬稿，還沒送出。送出前照 `pz-family-docs/conventions.md`「向 TIS 回報原版 bug」給作者看過最終稿、核准才發。
+- 狀態：**兩則都已回覆 2026-12-26**（作者核准後照稿送出）。
+  - 稿 A（台北 10:54:01，附下面兩張圖，圖說前加了 Picture 1／2）：
+    https://theindiestone.com/forums/topic/100379-42-stable-bug-with-headlights/?do=findComment&comment=501177
+  - 稿 B（台北 10:54:53）：
+    https://theindiestone.com/forums/topic/99519-42202-vehicle-state-reloading-with-engine-on/?do=findComment&comment=501179
 - 稿 A 回在既有主題「42 Stable Bug with headlights」，那串已有玩家寫出和這裡相同的步驟：
   https://theindiestone.com/forums/topic/100379-42-stable-bug-with-headlights/
 - 稿 B 回「Vehicle state reloading with engine on」裡 12-14 問大燈是不是也一起修了的那位（RockinPodunk，comment 500401）：
   https://theindiestone.com/forums/topic/99519-42202-vehicle-state-reloading-with-engine-on/
-- 2026-12-26 重讀兩串：稿 A 那串最後一則是 08-28，沒有官方說已修；稿 B 那則還沒有人回。
-- 先送稿 A 再送稿 B，稿 B 會請對方看稿 A。
-- 事件：[issue #14](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/14)。JavaPatch 的處理：W135（[docs/patches.md 2er](../patches.md#2er)）。W135 還沒發布，所以稿裡只寫「測過的修法」，不寫玩家已經可以裝。
+- 送出前 2026-12-26 重讀兩串：稿 A 那串最後一則是 08-28，沒有官方說已修；稿 B 那則還沒有人回。
+- 先送稿 A 再送稿 B，稿 B 請對方看稿 A。
+- 事件：[issue #14](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/14)。JavaPatch 的處理：W135（[docs/patches.md 2er](../patches.md#2er)）。送出時 W135 還沒發布，所以稿裡只寫「測過的修法」，沒寫玩家已經可以裝。
 - 資料來源：42.23.0 jar（sha256 `88987df1…`）的 javap、42.23.0 反編譯快照（下文只寫類別與方法名稱，不貼原始碼）、9950X3D 實跑。
 - 貼文指令原樣跑過（2026-12-26，9950X3D，42.23.0 `bda9fe80f6`，單人，`-debug`，主選單的 Basic Debug Scenario，沒有載入任何 MOD）：兩個全新存檔，四段 Lua 逐字貼進遊戲內的 Lua 主控台。`jpi14-con-v` 是沒有裝 JavaPatch 的原版，`jpi14-con-f` 另外裝還沒發布的測試包（`be8afd1` 標準版，版號仍標 0.3.18），其他步驟相同。第二、三段後面各多接一行 `print` 當完成記號；回來後先清掉附近殭屍，再讀數。
 - 「和測試 MOD 一起跑的自動輪」計數（一趟＝讓車留在背景、走到車消失、再回來）：
