@@ -217,6 +217,7 @@ $helperEntries = @(
     'zombie/mdc/DiceCardReply.class',
     'zombie/mdc/AnimalUpdateCuts.class',
     'zombie/mdc/FarAnimalThrottle.class',
+    'zombie/mdc/AnimalCorpseNotify.class',
     'zombie/mdc/PatchInfo.class'
 )
 $manifestLines = foreach ($entry in $helperEntries) {
@@ -1375,6 +1376,17 @@ java -Xverify:all "-Dmdc.farAnimalThrottle=off" -cp $fatCp zombie.mdc.FarAnimalT
 Assert-Ok "FarAnimalThrottleTest（off，kill switch）"
 java -Xverify:all -cp "$R\work\out;$TJ" zombie.mdc.FarAnimalThrottleTest vanilla
 Assert-Ok "FarAnimalThrottleTest（vanilla，jar 原版負對照）"
+
+Write-Host "[9zzzl/10] 動物屍體到期被清掉時通知玩家端（W142）：真 updateBodies、真封包寫出的位元組、真 processClient；到期那一刻附近每條進了遊戲的連線恰收到一次、遠處的不送、編號正確、先送再移除，1.24 小時與之後 100 幀都不送；同一幀兩具、屠宰過的提早到期；區塊卸載與不清屍體的設定不送；人類屍體在 on、off、jar 原版都恰一次；玩家端只清同編號那具，之後死在同一格的接得上序號；off 與 jar 原版沒有通知、玩家端留著那具、序號接不上（負對照）；一條連線或整個送出拋例外照樣移除，OutOfMemoryError 照常外拋；console 前 20 筆逐筆印、之後滿 5 分鐘才印一行；記 log 拋例外..."
+$acnCp = "$R\work\out;$R\dist\java;$TJ"
+java -Xverify:all -cp $acnCp zombie.mdc.AnimalCorpseNotifyTest on
+Assert-Ok "AnimalCorpseNotifyTest（on，出貨組態）"
+java -Xverify:all -cp $acnCp zombie.mdc.AnimalCorpseNotifyTest logthrow
+Assert-Ok "AnimalCorpseNotifyTest（logthrow，日誌一寫就拋例外）"
+java -Xverify:all "-Dmdc.animalCorpseNotify=off" -cp $acnCp zombie.mdc.AnimalCorpseNotifyTest off
+Assert-Ok "AnimalCorpseNotifyTest（off，kill switch）"
+java -Xverify:all -cp "$R\work\out;$TJ" zombie.mdc.AnimalCorpseNotifyTest vanilla
+Assert-Ok "AnimalCorpseNotifyTest（vanilla，jar 原版負對照）"
 
 Write-Host "[10/10] entity removal 尺度 benchmark（時間只報告，不設機器相依閾值）..."
 java -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.FastIdentityArrayRemovalBenchmark

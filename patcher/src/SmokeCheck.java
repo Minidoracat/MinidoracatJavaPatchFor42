@@ -4210,6 +4210,7 @@ public final class SmokeCheck {
         failed += checkDiceCardReply(jar, distJava);
         failed += checkAnimalUpdateCuts(jar, distJava);
         failed += checkFarAnimalThrottle(jar, distJava);
+        failed += checkAnimalCorpseNotify(jar, distJava);
         failed += checkListingQuery(jar, distJava);
         failed += checkVehicleUpdateCuts(jar, distJava);
         failed += checkAnimalCuts(jar, distJava);
@@ -14017,6 +14018,94 @@ public final class SmokeCheck {
         }
         h.methods.remove(lookUp);
         return out.append(handlerViolations(h, Set.of("add", "log"), c -> c.owner.equals("zombie/debug/DebugLog") || c.name.equals("decide"))).toString();
+    }
+
+    /** W142：動物屍體什麼時候清、通知怎麼送、玩家端收到後照編號移除，都靠這些原版本體；任一改版就要重做 docs/patches.md 2ey 的核對。 */
+    static final String[][] ANIMAL_CORPSE_LOCKED = {
+            {"zombie/iso/objects/IsoDeadBody", "updateBodies", "()V",
+                    "cd23c11c7cdb883e1336f9a9f9740ab2048a8f8d022aa0d412cc1cba3fb71292"},
+            {"zombie/iso/objects/IsoDeadBody", "updateAnimalRotting", "(FF)V",
+                    "932339fa6c81329f8b2faa3d9852e0f61823a9a23a8a9a8a76ce98864d23353d"},
+            {"zombie/iso/objects/IsoDeadBody", "removeDeadBody", "(Lzombie/network/id/ObjectID;)V",
+                    "b975870f3567cae1ef3d2c54cc0dde3c2b12554168e48831be5bcb4bb086bf91"},
+            {"zombie/network/packets/character/RemoveCorpseFromMapPacket", "set", "(Lzombie/iso/objects/IsoDeadBody;)V",
+                    "89cbf936ed4e7fc85d27a91aa766b23bf8ffaa25b5d6a3b8ce8db5beeef76fdc"},
+            {"zombie/network/packets/character/RemoveCorpseFromMapPacket", "write", "(Lzombie/core/network/ByteBufferWriter;)V",
+                    "72c4316ad8edc336127db4ed7b7e3767cc14ce6e8a42e843bc73791ad4d738ee"},
+            {"zombie/network/packets/character/RemoveCorpseFromMapPacket", "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                    "c8c3b47a5516635e361a5a0db3e787dcaa746c51abf2dc11463175c906aafdf6"},
+            {"zombie/network/packets/character/RemoveCorpseFromMapPacket", "processClient", "(Lzombie/core/raknet/UdpConnection;)V",
+                    "d6fba4bc0a44f3ed1660b5eebf87d61c0e650d43d8db2a0f9ceb5d44a5e759d9"},
+            {"zombie/network/packets/character/RemoveCorpseFromMapPacket", "setData", "([Ljava/lang/Object;)V",
+                    "8b2d166fe527457d4addfeb6c23534c94d1fd6123f9762fa1705da46349bfce5"},
+            {"zombie/network/packets/character/RemoveCorpseFromMapPacket", "isConsistent", "(Lzombie/network/IConnection;)Z",
+                    "3f13bda40b5bdd673788e9537d1f1311bf0fd08c5d36cecd35f0a5654b04c9fe"},
+            {"zombie/network/packets/character/RemoveCorpseFromMapPacket", "isPostponed", "()Z",
+                    "e14ad7bcb2b6ea597a5e12cd9dccd48f876077d5d244e739a4b3b8514ae748fb"},
+            {"zombie/network/packets/character/RemoveCorpseFromMapPacket", "postpone", "()V",
+                    "ffc49790d3dc41e5ea893c0f1020e08e98dc53a823bb9846d90493c0fc3cd7ab"},
+            {"zombie/network/PacketTypes$PacketType", "onClientPacket", "(Lzombie/core/network/ByteBufferReader;)V",
+                    "c5647a38c90b2b7748f984723c476219c89f84bbf3526ed5c28d3305aa1a5fec"},
+            {"zombie/network/packets/INetworkPacket", "send", "(Lzombie/network/IConnection;Lzombie/network/PacketTypes$PacketType;[Ljava/lang/Object;)V",
+                    "2d80dbe3d6e1905eb6b68f475089d3dc0977067b32ef3f542ee323a13dcd72c0"},
+            {"zombie/core/raknet/UdpConnection", "RelevantTo", "(FFF)Z",
+                    "6ee3d2031937ef6897a9f4513a429039a61a4511403a9cdaffcdca9e9de08273"},
+            {"zombie/iso/IsoChunkMap", "ProcessChunkPos", "(Lzombie/characters/IsoGameCharacter;)V",
+                    "e9d3a7b91348e0bc8abcfe01c15f311c09039854f452aa653f1207522cc60ec7"},
+    };
+
+    /** W142 動物屍體到期被清掉時通知玩家端（docs/patches.md 2ey）。 */
+    static int checkAnimalCorpseNotify(Path jar, Path distJava) throws Exception {
+        String body = "zombie/iso/objects/IsoDeadBody";
+        String helper = "zombie/mdc/AnimalCorpseNotify";
+        String owned = "(L" + body + ";)V";
+        String packets = "zombie/network/packets/INetworkPacket";
+        String type = "Lzombie/network/PacketTypes$PacketType;";
+        String toAll = "(" + type + "[Ljava/lang/Object;)V";
+        int failed = shaLocks(jar, "W142", ANIMAL_CORPSE_LOCKED);
+        failed += check("W142 手術後：updateAnimalRotting 只把 removeFromWorld 恰一處同形改道，其餘指令與 frames 不變；IsoDeadBody 其餘方法不變",
+                onlyRedirected(jar, distJava, body, "updateAnimalRotting", "(FF)V", "INVOKEVIRTUAL " + body + ".removeFromWorld ()V",
+                        "INVOKESTATIC " + helper + ".removeFromWorld " + owned, 1)
+                        && otherMethodsSame(jar, distJava, body, "updateAnimalRotting", "(FF)V"));
+        MethodNode animals = methodFromJar(jar, body, "updateAnimalRotting", "(FF)V");
+        MethodNode humans = methodFromJar(jar, body, "updateBodies", "()V");
+        failed += check("W142 存在理由：原版清人類屍體前送 RemoveCorpseFromMap，清動物屍體時什麼都沒送（官方補上就會送兩次，這裡轉紅＝撤刀）",
+                countExactCalls(humans, Opcodes.INVOKESTATIC, packets, "sendToAll", toAll) == 1
+                        && firstCallIndex(humans, Opcodes.INVOKESTATIC, packets, "sendToAll", toAll)
+                        < firstCallIndex(humans, Opcodes.INVOKEVIRTUAL, body, "removeFromWorld", "()V")
+                        && callOrder(animals).stream().noneMatch(c -> c.startsWith(packets + ".") || c.contains("Packet")));
+        List<String> rotting = new ArrayList<>(), stages = new ArrayList<>();
+        for (ClassNode cn : JarIndex.load(jar).classes().values()) {
+            rotting.addAll(ClientModuleCheck.refs(cn, body, "updateAnimalRotting"));
+            stages.addAll(ClientModuleCheck.refs(cn, body, "changeRotStage"));
+        }
+        failed += check("W142 vanilla 前提：updateAnimalRotting 只有 updateBodies 呼叫（區塊卸載不會走到）；另一個漏送通知的 changeRotStage 沒有 Java 呼叫者；實際="
+                + rotting + stages, rotting.equals(List.of(body + ".updateBodies()V call")) && stages.isEmpty());
+        MethodNode entry = method(distJava, helper, "removeFromWorld", owned);
+        List<String> order = callOrder(entry);
+        MethodNode send = method(distJava, helper, "notifyClients", owned);
+        String conn = "zombie/core/raknet/UdpConnection";
+        failed += check("W142 helper 契約：先通知、最後才照原版 removeFromWorld 恰一次、不包 try；通知是對進了遊戲、載入寬度內的連線各送一個 RemoveCorpseFromMap",
+                order.contains(helper + ".notifyClients") && order.getLast().equals(body + ".removeFromWorld")
+                        && java.util.Collections.frequency(order, body + ".removeFromWorld") == 1 && entry.tryCatchBlocks.isEmpty()
+                        && callOrder(send).equals(List.of("java/util/List.iterator", "java/util/Iterator.hasNext", "java/util/Iterator.next", conn + ".isFullyConnected",
+                        body + ".getX", body + ".getY", conn + ".getChunkGridWidth", conn + ".RelevantTo", packets + ".send"))
+                        && countExactFields(send, Opcodes.GETSTATIC, "zombie/network/PacketTypes$PacketType", "RemoveCorpseFromMap", type) == 1);
+        String bad = animalCorpseViolations(classNode(distJava, helper));
+        failed += check("W142 helper 契約：送通知與寫 log 各自包在 RuntimeException＋LinkageError 裡，其他方法沒有 catch" + bad, bad.isEmpty());
+        for (String m : List.of("notifyClients", "say")) {
+            ClassNode widened = classNode(distJava, helper), narrowed = classNode(distJava, helper), bare = classNode(distJava, helper);
+            method(widened, m).tryCatchBlocks.getFirst().type = "java/lang/Throwable";
+            method(narrowed, m).tryCatchBlocks.removeIf(t -> "java/lang/LinkageError".equals(t.type));
+            method(bare, m).tryCatchBlocks.clear();
+            failed += check("W142 helper 契約負對照：" + m + " 的 catch 放寬成 Throwable、收窄成只有 RuntimeException、整個拿掉都會紅",
+                    !animalCorpseViolations(widened).isEmpty() && !animalCorpseViolations(narrowed).isEmpty() && !animalCorpseViolations(bare).isEmpty());
+        }
+        return failed;
+    }
+
+    private static String animalCorpseViolations(ClassNode h) {
+        return handlerViolations(h, Set.of("notifyClients", "say"), c -> c.owner.equals("zombie/debug/DebugLog") || c.owner.equals("zombie/network/packets/INetworkPacket"));
     }
 
     private SmokeCheck() {}

@@ -7332,6 +7332,41 @@ W137 on 和原版比：走路、跑步穿過母雞和兔子、衝刺撞上去跌
 
 ---
 
+<a id="2ey"></a>
+## 2ey. 動物屍體爛光被清掉時也通知玩家端（W142，server，預設 on）
+
+**症狀**（[issue #16](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/16)）：多人遊戲裡，動物屍體放到腐爛時間到，伺服器把牠清掉，附近玩家的畫面上卻還躺著。之後死在同一格的動物也跟著出問題：玩家看得到牠倒在地上，但是撿不起來、不能屠宰，重新登入或走遠再回來才恢復。適用專用伺服器，42.23.0。
+
+**根因**：`IsoDeadBody.updateBodies` 清人類屍體時先對所有玩家送 `RemoveCorpseFromMap`，再把屍體移出世界。動物屍體改走 `updateAnimalRotting`，到期時直接 `removeFromWorld()`（javap offset 173）＋`removeFromSquare()`，沒有通知。玩家端留著那具屍體，那一格的移動物件比伺服器多一個；之後死在同一格的動物要等「格子裡的數目和伺服器說的序號相同」才會變成屍體，數目永遠多一，就一直停在「死掉的動物」。
+
+**手術**（1 個新命中點，`expectedHits` 1）：`updateAnimalRotting` 內唯一的 `IsoDeadBody.removeFromWorld()` 同形改道 `AnimalCorpseNotify.removeFromWorld`：和人類屍體一樣，先送 `RemoveCorpseFromMap` 再照原版移除。只送給可能載入了那一帶的玩家：伺服器記的玩家位置起算、伺服器記錄的整個載入寬度以內（視畫面大小，東西、南北各 96～152 格）。屍體編號只有 16 位元，存檔裡放很久才又載入的屍體可能和別處的新屍體同號，像人類屍體那樣送給全服會讓遠處玩家的畫面上少一具不相干的。也不用原版撿起屍體的那種「附近」（64～88 格）：坐在車上時玩家端會往行進方向多載一段（時速 100 公里的駕駛約 20 格），開車回農場時，離開期間就到期的屍體正好在那一段被清掉，會漏送。同號的風險因此縮小到這個範圍內，沒有完全排除；玩家端只認編號，正好在這一帶也有同號的屍體才會少一具。封包帶的是屍體編號，玩家端照編號找，不會刪到同一格的另一具；玩家端本來就會處理這個封包（撿起、屠宰完、人類屍體都用它），不必裝任何東西。不改 `removeFromWorld` 本體：區塊卸載、撿起、關服也走它，那些不能通知。什麼時候清、清哪一具都照原版。
+
+**不處理的**：
+- 屍體到期的那一刻還沒登入完的玩家不在收件名單裡；已經登入、但拿到的那一帶資料裡還有這具而通知先到的玩家，通知會找不到屍體。這兩種情況畫面上可能多留一具，到下次重新載入那一帶為止。人類屍體在原版也一樣。
+- 第二隻死在同一格、玩家端還沒把牠變成屍體的那段時間裡，第一具剛好離開那一格（被拿走，或正好這時到期），第二隻仍會停在「死掉的動物」：伺服器給的序號是第一具還在時算的。之後死在那格的也可能跟著卡住，直到兩邊的數目又相同，或重新載入那一帶。被拿走時原版就會這樣；正好這時到期的那一種，原版是第二隻正常、之後死在那格的卡住。
+- 屠宰選單會改腐爛階段（`IsoDeadBody.changeRotStage`），那裡也有同樣的漏送；原版 Lua 傳進去的值到不了清除那一階，所以沒有動。
+
+console（第一具到期時印一行；前 20 具逐筆印，之後每 5 分鐘最多一行，數字都是開服以來的累計）：
+
+```text
+[MinidoracatJavaPatch][AnimalCorpseNotify] 首次生效（-Dmdc.animalCorpseNotify=0|off 照原版）mode=<on|off>
+[MinidoracatJavaPatch][AnimalCorpseNotify] expired DeadBody-<編號> total=N notified=N anomalies=N
+```
+
+`total` 是進到到期處理的次數（一具一次；移除時出現致命錯誤、下一幀重來的會再算），`notified` 是送通知的呼叫正常返回的次數（一具一次；附近沒有玩家也算，不代表每個玩家都收到），`anomalies` 是送通知或寫 console 出錯的次數；出錯時屍體照樣移除。單一玩家的連線送出失敗，原版自己接住並記錄的不算在 `anomalies`，沒接住、傳到本刀的才算。
+
+**開關**：`-Dmdc.animalCorpseNotify=0|off` 照原版，預設 on（未知值也是），需重啟。
+
+**守門與驗證**：
+- SmokeCheck：清屍體、送封包、玩家端照編號移除這條路上 15 個原版方法本體 SHA 鎖（含玩家端收封包的入口與決定收不收的兩個判斷、載具往前多載的算法），各配負對照；存在理由（原版清人類屍體前送一次、清動物屍體時什麼都沒送，官方補上就轉紅）；全 jar 只有 `updateBodies` 呼叫 `updateAnimalRotting`，`changeRotStage` 沒有 Java 呼叫者；手術後只差一個改道點，`IsoDeadBody` 其餘方法不變；helper 契約（先通知、最後才移除恰一次，接得住的例外種類）含負對照。
+- `AnimalCorpseNotifyTest`（`build.ps1` [9zzzl/10]，on、logthrow、off、jar 原版共四個 JVM，自驗 argv）：真 `updateBodies`、真封包寫出的位元組、真 `processClient`。清除時數設 1 小時：1.24 小時三具都在、沒有送出；1.26 小時到期的那一具，兩條連線恰各收到一次、編號正確（其中一條離 90 格，原版的「附近」蓋不到），還在載入的與遠處的連線收不到，之後 100 幀不再送；同一幀兩具各送一次；屠宰過的 1.01 小時就到期，也送一次。區塊卸載、設成不清屍體都不送；人類屍體在 on、off、jar 原版都恰一次。玩家端只清掉同編號那具，同一格另一具還在；拿伺服器那一格的數目當下一隻的序號，交給原版 `isNextServerSquareIndex` 判斷，接得上。off 與 jar 原版沒有通知，玩家端多留一具、序號接不上（負對照）。一條連線或整個送出拋例外，屍體照樣移除；`OutOfMemoryError` 照常外拋；console 前 20 筆逐筆印、之後滿 5 分鐘才印一行，寫 console 拋例外不影響通知與移除。
+**實機**：排隊中，還沒跑完。
+**部署**：manifest 新增 `zombie/mdc/AnimalCorpseNotify.class` 與 `zombie/iso/objects/IsoDeadBody.class`（103 個 patched class、352 個命中點、142 個 helper）。只進伺服器包。
+
+**退場**：官方在清動物屍體時自己通知玩家，SmokeCheck 的存在理由或 SHA 鎖轉紅時重估；兩邊都送時玩家端第二次找不到屍體，不會多刪。撤刀步驟：刪 `patcher/game/zombie/mdc/AnimalCorpseNotify.java`、`PatchConfig` 的 `IsoDeadBody` ClassPatch、`build.ps1` helper 清單一筆與 [9zzzl/10]、`patcher/tests/animal-corpse-notify`、SmokeCheck 的 `checkAnimalCorpseNotify`（連呼叫點）、`animalCorpseViolations` 與 `ANIMAL_CORPSE_LOCKED`，以及 README、`docs/catalog`（條目與開頭的三個數字）和本節。
+
+---
+
 <a id="3"></a>
 ## 3. 部署後驗證清單
 

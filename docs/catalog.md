@@ -2,7 +2,7 @@
 
 [English](catalog.en.md) | **繁體中文** · [回到 README](../README.zh-TW.md)
 
-本 repo 的所有修補，依類別分表：原版哪裡出錯、修補做什麼、有沒有回報給 TIS。第一欄的連結會開啟那項修補在 [patches.md](patches.md) 的技術說明（附 bytecode 證據的根因、安全論證、檢查、實測結果）。42.23.0 的伺服器修補共 102 個 patched class、351 個命中點、141 個 helper class。
+本 repo 的所有修補，依類別分表：原版哪裡出錯、修補做什麼、有沒有回報給 TIS。第一欄的連結會開啟那項修補在 [patches.md](patches.md) 的技術說明（附 bytecode 證據的根因、安全論證、檢查、實測結果）。42.23.0 的伺服器修補共 103 個 patched class、352 個命中點、142 個 helper class。
 
 
 狀態欄以 42.23.0 的預設值為準。每項伺服器修補都有 `-Dmdc.*` 開關可回原版（見各節）。**TIS** 欄：編號連到我們的論壇回報；「草稿」表示回報稿寫好了但還沒發；「未回報」表示還沒寫；「不回報」後面寫原因；「42.xx 已修」表示官方那一版已修好，所以不回報。42.22.2–42.23.0 由官方修掉（或前提失效）而退役的修補移到[官方已修](#官方已修)。
@@ -106,6 +106,7 @@
 | W88 PVE 死亡被公告成擊殺（[2cw](patches.md#2cw)） | 伺服器只要死者最後被玩家「攻擊」過，就把死亡寫進 pvp.txt 並在全服聊天公告 `Kill: "A" killed "B"`，不看 `PVP` 選項。這個攻擊者沒有時效，被車碰到時又是先記下駕駛或推車的人、之後才檢查 PVP：`PVP=false` 的伺服器上，被隊友的車擦過、之後才失溫或餓死的玩家，也會被公告成被隊友殺死。 | `PVP=false` 時玩家的死亡一律走原版的 non pvp 路徑：user.txt 記 `died … (non pvp)`，聊天公告 `<名> is dead.`。`PVP=true` 照原版。 | 未回報 |
 | W122 跌倒弄髒的衣物沒有送給本人（[2ee](patches.md#2ee)） | 玩家跌倒（絆倒、翻欄杆、高處摔下）時，`IsoGameCharacter.fallenOnKnees` 只在伺服器把髒污加到衣物上，只有約 1/(4+靈巧等級) 中了破洞的那次才把外觀送給客戶端。玩家自己看不到；之後客戶端一送自己的外觀，伺服器那份又被蓋回乾淨。 | 破洞判定沒中時（中了原版本來就會送），伺服器把這位玩家的衣物外觀送給本人與附近玩家（原版破洞分支送的同一組），全服每秒最多 10 次（與 W123 共用）。`-Dmdc.fallDirtSync=off` 回原版。 | [#104049](https://theindiestone.com/forums/topic/104049-42222-42230-rc4-mp-clothing-dirt-added-by-falling-isogamecharacterfallenonknees-is-not-synced-to-the-player-and-is-overwritten-on-the-next-visual-sync/) |
 | W123 流血沾到衣物的血沒有送給本人（[2ef](patches.md#2ef)） | 多人遊戲裡 `BodyDamage.Update` 對活著的玩家只在伺服器跑，`BodyPart.DamageUpdate` 在未包紮流血時呼叫 `addBlood` 把血加到伺服器那份衣物與皮膚上，但沒有送外觀封包。玩家自己看不到；之後客戶端一送自己的外觀，伺服器那份又被蓋回 0（帶 W115 時伺服器留著並一直記 `kept … blood-=`）。 | 加血點記下這位玩家，同一次 `BodyDamage.Update` 算完 `calculateOverallHealth` 後把外觀送給本人與附近玩家（同一次多部位加血只送 1 次；全服每秒最多 10 次，與 W122 共用）。`-Dmdc.bleedBloodSync=off` 回原版。 | [#104259](https://theindiestone.com/forums/topic/104259-42230-mp-blood-from-a-bleeding-body-part-is-added-to-clothing-only-on-the-server-and-is-overwritten-by-the-players-next-visual-sync/) |
+| W142 動物屍體爛光被清掉（[2ey](patches.md#2ey)） | 動物屍體腐爛時間到，伺服器把牠清掉卻沒有通知玩家（人類屍體會通知），玩家畫面上還躺著。那一格從此和伺服器差一個，之後死在同一格的動物撿不起來、不能屠宰，要重新登入或重新載入那一帶。 | 先對附近的玩家送出原版的移除通知再清掉；什麼時候清照原版。`-Dmdc.animalCorpseNotify=off` 照原版。 | 未回報 |
 | LootRespawn 固定容器（[2e](patches.md#2e)） | 沒有原版 TownZone 的自訂地圖上，原生固定容器永遠不刷新。 | 只對未搬動的原生固定容器放行的窄範圍 fallback。 | 設計問題 |
 | 動物壓力調整（[2b](patches.md#2b)） | 玩法調整，不是 bug。 | 閒置壓力衰減 ×2、聲音壓力 ÷3、屠宰連鎖上限減半。 | — |
 | W139 骰子指令的點數（[2ev](patches.md#2ev)） | 聊天的 `/roll N` 骰出 0～N-1：`/roll 6` 會出現 0、永遠沒有 6，`/roll 1` 永遠是 0。拿骰子用右鍵選單擲是 1～N。 | `/roll N` 骰出 1～N，每一面機率相同；面數 0 或負數照原版回 0。`-Dmdc.diceRange=off` 回原版。 | [#104399](https://theindiestone.com/forums/topic/104399-42230-mp-dedicated-the-roll-chat-command-never-rolls-the-highest-number-and-can-roll-0/) |

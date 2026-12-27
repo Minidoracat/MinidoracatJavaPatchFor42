@@ -1662,6 +1662,16 @@ public final class PatchConfig {
                 "setDefaultState", "()V", "zombie/mdc/HutchUnloadGuard", "setDefaultState"));
         chunkRemoved.expectedHits = 2;
         patches.add(animalPop);
+        // ---- W142 動物屍體到期被清掉時通知玩家端（docs/patches.md 2ey）----
+        // updateBodies 清人類屍體前先送 RemoveCorpseFromMap，動物走的 updateAnimalRotting 沒有。它唯一的 removeFromWorld
+        // （javap offset 173，前 aload_0，後 aload_0＋removeFromSquare＋return）同形改道：先送同一種封包再照原版移除。
+        // 不改 removeFromWorld 本體（區塊卸載、撿起也走它）。-Dmdc.animalCorpseNotify=0|off 照原版。
+        Patcher.ClassPatch deadBody = new Patcher.ClassPatch("zombie/iso/objects/IsoDeadBody");
+        Patcher.MethodOps animalRotted = deadBody.method("updateAnimalRotting", "(FF)V");
+        animalRotted.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/iso/objects/IsoDeadBody",
+                "removeFromWorld", "()V", "zombie/mdc/AnimalCorpseNotify", "removeFromWorld"));
+        animalRotted.expectedHits = 1;
+        patches.add(deadBody);
         Patcher.ClassPatch trough = new Patcher.ClassPatch("zombie/iso/objects/IsoFeedingTrough");
         Patcher.MethodOps troughAdded = trough.method("addToWorld", "()V");
         troughAdded.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
