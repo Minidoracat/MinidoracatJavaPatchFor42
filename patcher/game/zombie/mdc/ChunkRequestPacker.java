@@ -150,9 +150,10 @@ public final class ChunkRequestPacker {
     /**
      * {@code removeOlderDuplicateRequests()V} 頭部（ready 閘<b>內</b>、vanilla 去重之前）：
      * 觀測佇列形狀；enforce 時把後續 ccr 的 chunk 搬進隊首直到 BATCH。非 fatal 例外一律吞掉
-     * ——最佳化絕不改變 vanilla 的執行結果。
+     * ——最佳化絕不改變 vanilla 的執行結果。開頭先讓 W143 {@link AwayCorpseResend} 看這條連線要了哪些區塊（與 packer 模式無關）。
      */
     public static void packQueue(PlayerDownloadServer pds) {
+        AwayCorpseResend.requested(pds);
         if (MODE == MODE_OFF) {
             return;
         }
@@ -167,12 +168,14 @@ public final class ChunkRequestPacker {
      * {@code update()} 內 {@code IsoChunk.SaveLoadedChunk} 的 1:1 改道（receiver 前置）：
      * 先讓 W43 {@link WorldItemExpirySync} 清掉 client 載入時會丟棄的過期地面物品（與 packer
      * 模式無關），再量主執行緒序列化耗時；例外原樣透傳（vanilla 呼叫端自己 catch 後 sendNotRequired）。
+     * 序列化成功後告訴 W143 {@link AwayCorpseResend} 這一塊的屍體這條連線拿到了（也與 packer 模式無關）。
      */
     public static void saveLoadedChunk(IsoChunk chunk, ClientChunkRequest.Chunk ccrc, CRC32 crc32)
             throws IOException {
         WorldItemExpirySync.beforeSend(chunk);
         if (MODE == MODE_OFF) {
             chunk.SaveLoadedChunk(ccrc, crc32);
+            AwayCorpseResend.served(chunk);
             return;
         }
         long t0 = System.nanoTime();
@@ -187,6 +190,7 @@ public final class ChunkRequestPacker {
                 saveMaxNs = dt;
             }
         }
+        AwayCorpseResend.served(chunk);
     }
 
     /**

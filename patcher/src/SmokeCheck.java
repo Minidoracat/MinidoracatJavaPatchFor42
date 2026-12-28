@@ -4211,6 +4211,7 @@ public final class SmokeCheck {
         failed += checkAnimalUpdateCuts(jar, distJava);
         failed += checkFarAnimalThrottle(jar, distJava);
         failed += checkAnimalCorpseNotify(jar, distJava);
+        failed += checkAwayCorpseResend(jar, distJava);
         failed += checkListingQuery(jar, distJava);
         failed += checkVehicleUpdateCuts(jar, distJava);
         failed += checkAnimalCuts(jar, distJava);
@@ -9665,8 +9666,8 @@ public final class SmokeCheck {
         Map<String, Set<String>> fakeDecl = declarersUnder(withFake, obj, watched);
         failed += check("W83 覆寫普查負對照：多一個 IsoZombie 子類覆寫 setTargetAlpha(IF)V → 宣告者不同、普查變紅",
                 !fakeDecl.equals(wantDeclarers) && fakeDecl.get("setTargetAlpha(IF)V").contains(fake.name));
-        // 手術後：兩個呼叫同形改道，其餘指令與 frames 不變；IsoPlayer 其餘方法不變（updateInternal2 是 W91、postupdateInternal 是 W94 的命中點，
-        // 分別由 checkVehicleUpdateCuts、checkAnimalCuts 鎖）
+        // 手術後：兩個呼叫同形改道，其餘指令與 frames 不變；IsoPlayer 其餘方法不變（updateInternal2 是 W91、postupdateInternal 是 W94、
+        // onDied 是 W143 的命中點，分別由 checkVehicleUpdateCuts、checkAnimalCuts、checkAwayCorpseResend 鎖）
         MethodNode p = method(distJava, player, "updateLOS", "()V");
         String expected = methodText(v)
                 .replace("INVOKEVIRTUAL " + player + ".getCell " + cellDesc,
@@ -9676,7 +9677,8 @@ public final class SmokeCheck {
         boolean othersSame = classNodeFromJar(jar, player).methods.stream()
                 .filter(m -> !(m.name.equals("updateLOS") && m.desc.equals("()V"))
                         && !(m.name.equals("updateInternal2") && m.desc.equals("()Z"))
-                        && !(m.name.equals("postupdateInternal") && m.desc.equals("()V"))).allMatch(m -> {
+                        && !(m.name.equals("postupdateInternal") && m.desc.equals("()V"))
+                        && !(m.name.equals("onDied") && m.desc.equals("(Lzombie/characters/IsoGameCharacter;Lzombie/iso/objects/IsoDeadBody;)V"))).allMatch(m -> {
                     try {
                         return methodText(m).equals(methodText(method(distJava, player, m.name, m.desc)));
                     } catch (Exception e) {
@@ -9684,7 +9686,7 @@ public final class SmokeCheck {
                     }
                 });
         failed += check("W83 手術後：updateLOS 的 getCell／Set.iterator 同形改道 PlayerLosFilter，其餘指令與 frames 不變；IsoPlayer 其餘方法"
-                        + "（W91 的 updateInternal2、W94 的 postupdateInternal 除外）不變",
+                        + "（W91 的 updateInternal2、W94 的 postupdateInternal、W143 的 onDied 除外）不變",
                 !expected.equals(methodText(v)) && methodText(p).equals(expected) && othersSame);
         MethodNode hIt = method(distJava, helper, "iterator", "(Ljava/util/Set;)Ljava/util/Iterator;");
         MethodNode hCell = method(distJava, helper, "getCell", "(L" + player + ";)Lzombie/iso/IsoCell;");
@@ -14106,6 +14108,204 @@ public final class SmokeCheck {
 
     private static String animalCorpseViolations(ClassNode h) {
         return handlerViolations(h, Set.of("notifyClients", "say"), c -> c.owner.equals("zombie/debug/DebugLog") || c.owner.equals("zombie/network/packets/INetworkPacket"));
+    }
+
+    /**
+     * W143：區塊資料與死亡通知怎麼送、玩家端怎麼收，都靠這些原版本體；任一改版就要重做 docs/patches.md 2ez 的核對
+     * （官方補送了屍體也會紅，重估是否撤刀）。照編號移除那一包由 {@link #ANIMAL_CORPSE_LOCKED} 鎖住。
+     */
+    static final String[][] AWAY_CORPSE_LOCKED = {
+            {"zombie/network/PlayerDownloadServer", "update", "()V",
+                    "14e408d260c268390df79e793896b440266e5c3af39a0520fae3ffb86c5a5949"},
+            {"zombie/network/PlayerDownloadServer$WorkerThread", "sendArray", "(Lzombie/network/ClientChunkRequest;)V",
+                    "5e678732265d31d87d36b886cff70f2d1321aa8be890df87165fb496b0a0e137"},
+            {"zombie/network/packets/RequestZipListPacket", "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                    "a407b299871a3c877614042c34a27ae9bcdd4d5ee7d6e57feef95d8d813c1f25"},
+            {"zombie/network/packets/ChunkObjectStateRequestPacket", "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                    "a5511073756ebd26696a1b462ae06afca12161f5bc9a243d127a1574c98b15d5"},
+            {"zombie/iso/IsoChunk", "saveObjectState", "(Ljava/nio/ByteBuffer;)Z",
+                    "bcb41b68fa78ea2fa18ecab648b457011af8688a1034043f3a4093561615c268"},
+            {"zombie/network/GameServer", "sendCharacterDeath", "(Lzombie/iso/objects/IsoDeadBody;)V",
+                    "29878b14cdcd64c8a60175eec37673153fff0865053a262b69cccee5cfb5e239"},
+            {"zombie/characters/IsoGameCharacter", "becomeCorpse", "()Lzombie/iso/objects/IsoDeadBody;",
+                    "1f88824a8e76aa5d0f97bc261fa143babc8e9922ead6d265c722818b88b3d1b9"},
+            {"zombie/characters/IsoGameCharacter", "invokeOnDiedListeners", "(Lzombie/iso/objects/IsoDeadBody;)V",
+                    "c520c0658737bf087729069a7ab656f9ce87d6b723645b44eac45d1fe4394af2"},
+            {"zombie/characters/IsoPlayer", "onDied", "(Lzombie/characters/IsoGameCharacter;Lzombie/iso/objects/IsoDeadBody;)V",
+                    "0f7f90ada1b99370e1dabb576a96037831590d02b821d02a6eb6ebb2174f91f3"},
+            {"zombie/network/packets/character/DeadCharacterPacket", "set", "(Lzombie/iso/objects/IsoDeadBody;)V",
+                    "48d263f88f099fa62bd61619801b954bf001a08c8f9ed6764b2a0c851400dc95"},
+            {"zombie/network/packets/character/DeadCharacterPacket", "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                    "59e989512aef9a703e593592c576f9be8ec6359dc8e643deed73f4c20ccd3daf"},
+            {"zombie/network/packets/character/DeadCharacterPacket", "isConsistent", "(Lzombie/network/IConnection;)Z",
+                    "d1aac4b6d765409249456795e3c55032b619b22c749f439ac11061778229dd1a"},
+            {"zombie/network/packets/character/DeadCharacterPacket", "isPostponed", "()Z",
+                    "4cb1de56cbd15fec7f8d030f80ebbaaf7cce95d33a919dd107245f0dc99c83f9"},
+            {"zombie/network/packets/character/DeadAnimalPacket", "postpone", "()V",
+                    "b72791b0ed8629764ca8e1bf28dcd4e84caca1988e526df0aaff9155c5978b41"},
+            {"zombie/network/packets/character/AnimalUpdatePacket", "write", "(Lzombie/core/network/ByteBufferWriter;)V",
+                    "72749342cf8fa93eec7e4bba78a12d8ad27739850b570eaeadb75f6b4727a7db"},
+            {"zombie/network/packets/character/AnimalUpdatePacket", "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                    "9356dd38f7d43a68484abf7f1bfdefcb3e7781de4fe0ad2eaf14b0e5170aae09"},
+            {"zombie/network/packets/actions/AddCorpseToMapPacket", "set", "(Lzombie/iso/IsoGridSquare;Lzombie/iso/objects/IsoDeadBody;)V",
+                    "53daf78fa15c1c74f5b7975019c87f18d170396317ff19c1e9c6a0fa62b59e2d"},
+            {"zombie/network/packets/actions/AddCorpseToMapPacket", "write", "(Lzombie/core/network/ByteBufferWriter;)V",
+                    "396d5b8ab5303abb18dfb11e35b8bf1a86f2ec2e455d15e96ac3d0b81dce6fa8"},
+            {"zombie/network/packets/actions/AddCorpseToMapPacket", "parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                    "14b16c59007eefc47e5faa059e0f3083a56a9669fc0a22b60204817f464a5b65"},
+            {"zombie/iso/IsoGridSquare", "addCorpse", "(Lzombie/iso/objects/IsoDeadBody;)V",
+                    "b1816aabfebd1afa647fa19dab1d5686630da36ff53284368128d979705a0617"},
+            {"zombie/network/id/ObjectIDManager", "addObject", "(Lzombie/network/id/IIdentifiable;)V",
+                    "df6b3d7a3ce5db9a35ee56c0ab3ad09907d81e26b4c1fa73218138909d7b4543"},
+    };
+
+    /** W143 離線補算死掉的動物：屍體補送給沒拿到的玩家（docs/patches.md 2ez）。 */
+    static int checkAwayCorpseResend(Path jar, Path distJava) throws Exception {
+        String animal = "zombie/characters/animals/IsoAnimal", player = "zombie/characters/IsoPlayer", body = "zombie/iso/objects/IsoDeadBody", chunk = "zombie/iso/IsoChunk";
+        String request = "zombie/network/packets/ChunkObjectStateRequestPacket", conn = "zombie/network/IConnection", map = "zombie/network/ServerMap";
+        String helper = "zombie/mdc/AwayCorpseResend", away = "zombie/mdc/AnimalAwayProbe", packer = "zombie/mdc/ChunkRequestPacker";
+        String diedDesc = "(Lzombie/characters/IsoGameCharacter;L" + body + ";)V", parseDesc = "(Lzombie/core/network/ByteBufferReader;L" + conn + ";)V";
+        String writer = "()Lzombie/core/network/ByteBufferWriter;";
+        int failed = shaLocks(jar, "W143", AWAY_CORPSE_LOCKED);
+
+        MethodNode vDied = methodFromJar(jar, player, "onDied", diedDesc), pDied = method(distJava, player, "onDied", diedDesc);
+        failed += check("W143 手術後：IsoPlayer.onDied 頭部恰一次 died(this, 屍體)，其餘指令與 frames 照原版",
+                headCallSlotsOk(pDied, helper, "died", "(L" + player + ";L" + body + ";)V", 0, 2)
+                        && textWithoutHead(pDied, vDied.maxStack).equals(methodText(vDied)));
+        for (AbstractInsnNode in : pDied.instructions) {
+            if (in instanceof JumpInsnNode j && j.getOpcode() == Opcodes.IFEQ) {
+                j.setOpcode(Opcodes.IFNE);
+                break;
+            }
+        }
+        failed += check("W143 手術後負對照：onDied 原版的判斷被反過來就紅", !textWithoutHead(pDied, vDied.maxStack).equals(methodText(vDied)));
+        String all = "(Lzombie/iso/IsoCell;Lzombie/characters/SurvivorDesc;IIIZ)V";
+        ClassNode vAnimal = JarIndex.load(jar).classes().get(animal);
+        List<String> parents = vAnimal.methods.stream().filter(m -> m.name.equals("<init>")).map(SmokeCheck::constructorCalled).toList();
+        failed += check("W143 掛點前提：每個 IsoAnimal 建構子都走到 IsoPlayer 同一個建構子，那裡登記 IsoPlayer.onDied（IsoAnimal 自己的不是每個都登記，掛在那裡會漏）；實際=" + parents,
+                parents.size() == 5 && parents.stream().allMatch(c -> c.equals(player + all) || c.startsWith(animal + "(")) && parents.contains(player + all)
+                        && registersOnDied(methodFromJar(jar, player, "<init>", all), player)
+                        && vAnimal.methods.stream().filter(m -> m.name.equals("<init>")).anyMatch(m -> !registersOnDied(m, animal)));
+        MethodNode vParseNode = methodFromJar(jar, request, "parse", parseDesc), pParse = method(distJava, request, "parse", parseDesc);
+        String vParse = methodText(vParseNode);
+        String get = insnLine("INVOKEVIRTUAL " + map + ".getChunk (II)L" + chunk + ";"), start = insnLine("INVOKEINTERFACE " + conn + ".startPacket " + writer + " (itf)");
+        failed += check("W143 手術後：ChunkObjectStateRequest.parse 頭部恰一次 confirming(連線)，getChunk、startPacket 各恰一處同形改道，其餘指令與 frames、其他方法都不變",
+                vParse.split(java.util.regex.Pattern.quote(get), -1).length == 2 && vParse.split(java.util.regex.Pattern.quote(start), -1).length == 2
+                        && headCallSlotsOk(pParse, helper, "confirming", "(L" + conn + ";)V", 2)
+                        && textWithoutHead(pParse, vParseNode.maxStack).equals(vParse
+                                .replace(get, insnLine("INVOKESTATIC " + helper + ".loadedChunk (L" + map + ";II)L" + chunk + ";"))
+                                .replace(start, insnLine("INVOKESTATIC " + helper + ".reply (L" + conn + ";)Lzombie/core/network/ByteBufferWriter;")))
+                        && otherMethodsSame(jar, distJava, request, "parse", parseDesc));
+        failed += check("W143 vanilla 前提：玩家端載入完一塊就會送確認（doLoadGridsquare 記下那一塊的兩個座標）",
+                callOrder(methodFromJar(jar, chunk, "doLoadGridsquare", "()V")).stream().filter(c -> c.endsWith(".addChunkObjectState")).count() == 2);
+        List<String> senders = new ArrayList<>();
+        for (ClassNode cn : JarIndex.load(jar).classes().values()) {
+            ClientModuleCheck.refs(cn, "zombie/network/GameServer", "sendCorpse").forEach(r -> senders.add("sendCorpse " + r));
+            ClientModuleCheck.refs(cn, "zombie/network/PacketTypes$PacketType", "AddCorpseToMap").forEach(r -> senders.add("AddCorpseToMap " + r));
+        }
+        senders.sort(null);
+        failed += check("W143 存在理由：原版送整具屍體的只有這幾處（逐筆，含描述子與次數），沒有一處是動物死亡或玩家載入完區塊（官方補上就轉紅，重估是否撤刀）；實際=" + senders,
+                senders.equals(List.of(
+                        "AddCorpseToMap zombie/network/GameServer.sendCorpse(L" + body + ";)V field",
+                        "AddCorpseToMap zombie/network/GameServer.sendCorpse(L" + body + ";)V field",
+                        "AddCorpseToMap zombie/network/PacketTypes$PacketType.$values()[Lzombie/network/PacketTypes$PacketType; field",
+                        "AddCorpseToMap zombie/network/PacketTypes$PacketType.<clinit>()V field",
+                        "sendCorpse zombie/Lua/LuaManager$GlobalObject.sendCorpse(L" + body + ";)V call",
+                        "sendCorpse zombie/iso/IsoButcherHook.removeHook()V call",
+                        "sendCorpse zombie/iso/IsoGridSquare.tryAddCorpseToWorld(Lzombie/inventory/InventoryItem;FFZ)L" + body + "; call",
+                        "sendCorpse zombie/randomizedWorld/RandomizedWorldBase.createRandomDeadBody(FFFFZIILjava/lang/String;)L" + body + "; call",
+                        "sendCorpse zombie/randomizedWorld/RandomizedWorldBase.createRandomDeadBody(Lzombie/iso/IsoGridSquare;Lzombie/iso/IsoDirections;ZIILjava/lang/String;Ljava/lang/Integer;)L" + body + "; call",
+                        "sendCorpse zombie/vehicles/BaseVehicle.removeAnimalFromTrailer(Lzombie/characters/animals/IsoAnimal;)Lzombie/iso/IsoObject; call")));
+
+        MethodNode caughtUp = method(distJava, away, "delegate", "(L" + animal + ";I)V"), entered = method(distJava, away, "fromWorkerAnimDataChanged",
+                "(Lzombie/core/skinnedmodel/advancedanimation/AdvancedAnimator;Z)V");
+        List<String> save = callOrder(method(distJava, packer, "saveLoadedChunk",
+                "(L" + chunk + ";Lzombie/network/ClientChunkRequest$Chunk;Ljava/util/zip/CRC32;)V")).stream()
+                .filter(c -> c.equals(chunk + ".SaveLoadedChunk") || c.equals(helper + ".served")).toList();
+        failed += check("W143 接點：補算完與進世界時各標記一次（都在補算之後）；現場序列化成功後才記成拿到了（量測開關兩條路都有）；同一次 update 處理請求之前先看這條連線要了哪些區塊",
+                callOrder(caughtUp).lastIndexOf(helper + ".mark") > callOrder(caughtUp).lastIndexOf(animal + ".updateStatsAway")
+                        && callOrder(entered).getLast().equals(helper + ".mark")
+                        && save.equals(List.of(chunk + ".SaveLoadedChunk", helper + ".served", chunk + ".SaveLoadedChunk", helper + ".served"))
+                        && callOrder(method(distJava, packer, "packQueue", "(Lzombie/network/PlayerDownloadServer;)V")).getFirst().equals(helper + ".requested"));
+
+        MethodNode reply = method(distJava, helper, "reply", "(L" + conn + ";)Lzombie/core/network/ByteBufferWriter;");
+        MethodNode resend = method(distJava, helper, "resend", "(L" + conn + ";L" + body + ";)Z");
+        List<String> types = new ArrayList<>();
+        for (AbstractInsnNode in : resend.instructions) {
+            if (in instanceof FieldInsnNode f && f.owner.equals("zombie/network/PacketTypes$PacketType")) {
+                types.add(f.name);
+            }
+        }
+        failed += check("W143 helper 契約：先補送、送出了才記成拿到了，最後才照原版 startPacket 恰一次且不在 try 內；補送順序是刪動物 → 照編號移除 → 加屍體；實際=" + types,
+                callOrder(reply).getLast().equals(conn + ".startPacket")
+                        && java.util.Collections.frequency(callOrder(reply), conn + ".startPacket") == 1
+                        && callsInTry(reply, Opcodes.INVOKEINTERFACE, conn, "startPacket", writer) == 0
+                        && types.equals(List.of("AnimalUpdateReliable", "RemoveCorpseFromMap", "AddCorpseToMap"))
+                        && callOrder(reply).stream().filter(c -> c.equals(helper + ".resend") || c.equals("java/util/Set.add")).toList().equals(List.of(helper + ".resend", "java/util/Set.add")));
+        MethodNode reported = method(distJava, helper, "loadedChunk", "(L" + map + ";II)L" + chunk + ";");
+        failed += check("W143 helper 契約：loadedChunk 照原版 getChunk 恰一次且不在 try 內",
+                java.util.Collections.frequency(callOrder(reported), map + ".getChunk") == 1
+                        && callsInTry(reported, Opcodes.INVOKEVIRTUAL, map, "getChunk", "(II)L" + chunk + ";") == 0);
+        String bad = awayCorpseViolations(classNode(distJava, helper));
+        failed += check("W143 helper 契約：每個入口與每一具的補送各自包在 RuntimeException＋LinkageError 裡，寫或送出封包失敗在 finally 取消，其他方法沒有 catch" + bad, bad.isEmpty());
+        for (String m : AWAY_CORPSE_CATCHING) {
+            ClassNode widened = classNode(distJava, helper), narrowed = classNode(distJava, helper);
+            method(widened, m).tryCatchBlocks.stream().filter(t -> t.type != null).findFirst().orElseThrow().type = "java/lang/Throwable";
+            method(narrowed, m).tryCatchBlocks.removeIf(t -> "java/lang/LinkageError".equals(t.type));
+            failed += check("W143 helper 契約負對照：" + m + " 的 catch 放寬成 Throwable、收窄成只有 RuntimeException 都會紅",
+                    !awayCorpseViolations(widened).isEmpty() && !awayCorpseViolations(narrowed).isEmpty());
+        }
+        return failed;
+    }
+
+    private static final Set<String> AWAY_CORPSE_CATCHING = Set.of("mark", "died", "requested", "served", "loadedChunk", "reply", "resend", "log");
+
+    /** 拿掉頭部呼叫（幾個載入加一個 INVOKESTATIC，內容由 {@link #headCallSlotsOk} 驗）之後的方法內容。 */
+    private static String textWithoutHead(MethodNode m, int maxStack) {
+        MethodNode copy = new MethodNode(Opcodes.ASM9, m.access, m.name, m.desc, m.signature, null);
+        m.accept(copy);
+        copy.maxStack = maxStack;
+        for (AbstractInsnNode in : copy.instructions.toArray()) {
+            if (in.getOpcode() >= 0) {
+                copy.instructions.remove(in);
+            }
+            if (in.getOpcode() == Opcodes.INVOKESTATIC) {
+                break;
+            }
+        }
+        return methodText(copy);
+    }
+
+    private static String awayCorpseViolations(ClassNode h) {
+        MethodNode send = method(h, "send"), resend = method(h, "resend");
+        List<String> order = callOrder(send);
+        String conn = "zombie/network/IConnection";
+        boolean ok = !send.tryCatchBlocks.isEmpty() && send.tryCatchBlocks.stream().allMatch(t -> t.type == null)
+                && order.contains(conn + ".cancelPacket") && java.util.Collections.frequency(order, conn + ".endPacket") == 1
+                && callsInTry(send, Opcodes.INVOKEINTERFACE, conn, "endPacket", "(IIB)V") == 1;
+        h.methods.remove(send);
+        // resend 裡還原動物編號的 finally 不算進「接住哪些例外」
+        resend.tryCatchBlocks.removeIf(t -> t.type == null);
+        return (ok ? "" : " send") + handlerViolations(h, AWAY_CORPSE_CATCHING,
+                c -> c.owner.equals("zombie/debug/DebugLog") || c.name.equals("resend") || c.name.equals("bodiesIn") || c.name.equals("send"));
+    }
+
+    /** 建構子一開頭呼叫的父類或自己的建構子（{@code 類別＋描述子}）。 */
+    private static String constructorCalled(MethodNode ctor) {
+        for (AbstractInsnNode in : ctor.instructions) {
+            if (in instanceof MethodInsnNode c && c.name.equals("<init>") && (c.owner.equals("zombie/characters/IsoPlayer") || c.owner.equals("zombie/characters/animals/IsoAnimal"))) {
+                return c.owner + c.desc;
+            }
+        }
+        return "";
+    }
+
+    /** 建構子裡有沒有登記 {@code owner} 自己的 onDied。 */
+    private static boolean registersOnDied(MethodNode ctor, String owner) {
+        ClassNode one = new ClassNode();
+        one.name = owner;
+        one.methods.add(ctor);
+        return ClientModuleCheck.refs(one, owner, "onDied").size() == 1 && callOrder(ctor).stream().filter(c -> c.endsWith(".addOnDiedListener")).count() == 1;
     }
 
     private SmokeCheck() {}

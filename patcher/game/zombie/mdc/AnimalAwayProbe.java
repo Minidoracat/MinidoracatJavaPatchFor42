@@ -166,6 +166,7 @@ public final class AnimalAwayProbe {
         animator.OnAnimDataChanged(b);
         if (animal != null) {
             chunkCatchUp(animal);
+            AwayCorpseResend.mark(animal);   // 上次補算死掉、還沒變成屍體就卸載的，進世界時已經是死的
         }
     }
 
@@ -743,6 +744,7 @@ public final class AnimalAwayProbe {
         } finally {
             ZoneNetMemo.end(memo);
             probeTicket = previous;
+            AwayCorpseResend.mark(animal);
         }
     }
 

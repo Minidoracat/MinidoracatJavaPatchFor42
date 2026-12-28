@@ -1672,6 +1672,24 @@ public final class PatchConfig {
                 "removeFromWorld", "()V", "zombie/mdc/AnimalCorpseNotify", "removeFromWorld"));
         animalRotted.expectedHits = 1;
         patches.add(deadBody);
+        // ---- W143 離線補算死掉的動物：屍體補送給沒拿到的玩家（docs/patches.md 2ez）----
+        // 第一個回來的玩家拿到的是存檔裡的舊區塊，屍體在那之後才產生，AnimalDeath 到他那邊因為沒有那隻動物而被丟掉。
+        // (1) IsoPlayer.onDied 頭部（屍體已在格子上；併在 W83 的 IsoPlayer ClassPatch）：補算死掉的才送。不掛 IsoAnimal.onDied：
+        //     只有兩個 IsoAnimal 建構子登記它，IsoPlayer.onDied 則由所有動物共用的父類建構子登記。
+        // (2) 玩家端載入完一塊後的確認 ChunkObjectStateRequest：parse 頭部記下是哪條連線，唯一的 getChunk（javap offset 33）
+        //     記下他載入了哪一塊，唯一的 startPacket（offset 63）回覆前先補送還沒拿到的。
+        // 「補算死掉」由 AnimalAwayProbe 標記，「再要一次」與「區塊資料裡已經有」由 ChunkRequestPacker 記，兩處都不新增手術。
+        // -Dmdc.awayCorpseResend=0|off 照原版。
+        String corpseResend = "zombie/mdc/AwayCorpseResend";
+        Patcher.ClassPatch chunkLoaded = new Patcher.ClassPatch("zombie/network/packets/ChunkObjectStateRequestPacket");
+        Patcher.MethodOps chunkLoadedParse = chunkLoaded.method("parse", "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V");
+        chunkLoadedParse.headCall = new Patcher.HeadCall(corpseResend, "confirming", "(Lzombie/network/IConnection;)V", new int[]{2});
+        chunkLoadedParse.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/network/ServerMap",
+                "getChunk", "(II)Lzombie/iso/IsoChunk;", corpseResend, "loadedChunk"));
+        chunkLoadedParse.redirects.add(new Patcher.Site(Opcodes.INVOKEINTERFACE, "zombie/network/IConnection",
+                "startPacket", "()Lzombie/core/network/ByteBufferWriter;", corpseResend, "reply"));
+        chunkLoadedParse.expectedHits = 3;
+        patches.add(chunkLoaded);
         Patcher.ClassPatch trough = new Patcher.ClassPatch("zombie/iso/objects/IsoFeedingTrough");
         Patcher.MethodOps troughAdded = trough.method("addToWorld", "()V");
         troughAdded.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,
@@ -2097,6 +2115,11 @@ public final class PatchConfig {
         playerPostupdate.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/characters/BodyDamage/BodyDamage",
                 "setBodyPartsLastState", "()V", "zombie/mdc/BodyLastStateGate", "setBodyPartsLastState"));
         playerPostupdate.expectedHits = 1;
+        // W143 (1)：見上方 ChunkObjectStateRequestPacket 那一段
+        Patcher.MethodOps animalDied = isoPlayer.method("onDied", "(Lzombie/characters/IsoGameCharacter;Lzombie/iso/objects/IsoDeadBody;)V");
+        animalDied.headCall = new Patcher.HeadCall(corpseResend, "died",
+                "(Lzombie/characters/IsoPlayer;Lzombie/iso/objects/IsoDeadBody;)V", new int[]{0, 2});
+        animalDied.expectedHits = 1;
         patches.add(isoPlayer);
 
         // ---- W123 流血沾到衣物的血送回本人與附近玩家（2026-12-13；docs/patches.md 2ef）----

@@ -105,9 +105,13 @@ public final class AnimalFromWorkerTest {
         Fake broken = animal(outside, now - 4 * HOUR);
         broken.toThrow = new IllegalStateException("boom");
         Fake after = animal(outside, now - 6 * HOUR);
+        // W143：補算死掉的（畜牧區外、畜牧區內各一）與進世界時就已經死了的要標記，活的不標。
+        out.dies = true;
+        noClock.dead = true;
         // 畜牧區 A（之後就緒）、B（一直沒載入，逾時才補）。
         VirtualAnimal herdA = herd(102.5f, 102.5f, true);
         Fake pen1 = animal(herdA, now - 3 * HOUR);
+        pen1.dies = true;
         Fake pen2 = animal(herdA, now - 7 * HOUR);
         VirtualAnimal herdB = herd(503.5f, 503.5f, true);
         Fake far = animal(herdB, now - 8 * HOUR);
@@ -142,6 +146,10 @@ public final class AnimalFromWorkerTest {
         expect("格子未載入的一群照原版略過", ghost.addToWorldCalls == 0 && !objects.contains(ghost) && ghost.calls == 0);
         expect("畜牧區外不設 fromMeta、畜牧區內照原版設 fromMeta（手術版延後也設）",
                 !out.fromMetaAtAdd && !after.fromMetaAtAdd && pen1.fromMetaAtAdd && pen2.fromMetaAtAdd && far.fromMetaAtAdd);
+
+        if (patched) {
+            expect("W143：進世界時已經死了的、當場補算死掉的都標記，活的不標；實際=" + Probe.marked(), Probe.marked() == (defer ? 2 : own ? 3 : 1));
+        }
 
         if (!own) {
             int calls = 0;
@@ -184,6 +192,7 @@ public final class AnimalFromWorkerTest {
                 refreshed.equals(List.of(penA)) && pen1.calls == 1 && pen1.lastHours == 3
                         && pen1.startClock == now - 3 * HOUR && pen2.calls == 1 && pen2.lastHours == 7
                         && !pen1.fromMeta && !pen2.fromMeta && far.calls == 0 && far.fromMeta && Probe.pending() == 1);
+        expect("W143：延後補算死掉的也標記", Probe.marked() == 3);
         Probe.drain(t0 + Probe.deferNs(), z -> z == penA, refreshed::add);
         expect("B 逾時：重建 B 後補 8h 恰一次、解凍", refreshed.equals(List.of(penA, penB)) && far.calls == 1
                 && far.lastHours == 8 && !far.fromMeta && Probe.pending() == 0 && Probe.deferTimeouts() == 1);
@@ -210,6 +219,7 @@ public final class AnimalFromWorkerTest {
         static long deferTimeouts() { return AnimalAwayProbe.deferTimeoutsForTest(); }
         static long deferred() { return AnimalAwayProbe.deferredForTest(); }
         static long drained() { return AnimalAwayProbe.deferDrainedForTest(); }
+        static long marked() { return AwayCorpseResend.statsForTest()[4]; }
         static long deferNs() { return AnimalAwayProbe.DEFER_NS; }
         static void zone(IsoAnimal a, int hours) { AnimalAwayProbe.updateStatsAwayZone(a, hours); }
         static void drain(long nowNs, java.util.function.Predicate<DesignationZoneAnimal> loaded,
@@ -282,7 +292,7 @@ public final class AnimalFromWorkerTest {
         float fx, fy, fz;
         int calls, lastHours, order, addToWorldCalls, animSetNameCalls, animSetNameAtCatchUp;
         long startClock;
-        boolean wild, fromMetaAtAdd, inObjectListAtCatchUp;
+        boolean wild, fromMetaAtAdd, inObjectListAtCatchUp, dies, dead;
         RuntimeException toThrow;
         IsoGridSquare square, current, last;
         ActionContext ctx;
@@ -305,6 +315,7 @@ public final class AnimalFromWorkerTest {
                 throw toThrow;
             }
             fromMeta = false;
+            dead |= dies;
             timeSinceLastUpdate += hours * HOUR;
         }
 
@@ -396,7 +407,7 @@ public final class AnimalFromWorkerTest {
 
         @Override
         public boolean isDead() {
-            return false;
+            return dead;
         }
 
         @Override

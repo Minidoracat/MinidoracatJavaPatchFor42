@@ -218,6 +218,7 @@ $helperEntries = @(
     'zombie/mdc/AnimalUpdateCuts.class',
     'zombie/mdc/FarAnimalThrottle.class',
     'zombie/mdc/AnimalCorpseNotify.class',
+    'zombie/mdc/AwayCorpseResend.class',
     'zombie/mdc/PatchInfo.class'
 )
 $manifestLines = foreach ($entry in $helperEntries) {
@@ -1387,6 +1388,17 @@ java -Xverify:all "-Dmdc.animalCorpseNotify=off" -cp $acnCp zombie.mdc.AnimalCor
 Assert-Ok "AnimalCorpseNotifyTest（off，kill switch）"
 java -Xverify:all -cp "$R\work\out;$TJ" zombie.mdc.AnimalCorpseNotifyTest vanilla
 Assert-Ok "AnimalCorpseNotifyTest（vanilla，jar 原版負對照）"
+
+Write-Host "[9zzzm/10] 離線補算死掉的動物，屍體補送給沒拿到的玩家（W143）：真 IsoPlayer.onDied、真 ChunkObjectStateRequest.parse、真封包寫出的位元組；拿到存檔舊資料的人在動物死亡當下、載入途中、載入完之後都恰好一具、之後死在同一格的接得上序號；伺服器現場序列化的一包都不多送、序列化後才死的只補那一隻；本來就看得到那隻動物的人、重連、離開再回來都不多一具；撿走的、編號重號的不送也不刪錯；不是補算死的封包照原版；還在登入的等載入完才補、確認比連線完成先到的也補得到；再要一次的等再載入完才補；路過沒載入的一包都不多收；同號舊屍體不多一具；屍體編號 -1 照原版；三包各拋例外時別人照收、緩衝區解鎖、再確認補得到；記的區塊有上限；off 與 jar 原版少屍體、序號接不上（負對照）；console 限量..."
+$acrCp = "$R\work\out;$R\dist\java;$TJ"
+java -Xverify:all -cp $acrCp zombie.mdc.AwayCorpseResendTest on
+Assert-Ok "AwayCorpseResendTest（on，出貨組態）"
+java -Xverify:all -cp $acrCp zombie.mdc.AwayCorpseResendTest logthrow
+Assert-Ok "AwayCorpseResendTest（logthrow，日誌一寫就拋例外）"
+java -Xverify:all "-Dmdc.awayCorpseResend=off" -cp $acrCp zombie.mdc.AwayCorpseResendTest off
+Assert-Ok "AwayCorpseResendTest（off，kill switch）"
+java -Xverify:all -cp "$R\work\out;$TJ" zombie.mdc.AwayCorpseResendTest vanilla
+Assert-Ok "AwayCorpseResendTest（vanilla，jar 原版負對照）"
 
 Write-Host "[10/10] entity removal 尺度 benchmark（時間只報告，不設機器相依閾值）..."
 java -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.FastIdentityArrayRemovalBenchmark
