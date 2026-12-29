@@ -5,16 +5,17 @@ import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.function.LongSupplier;
+import java.util.function.ToLongFunction;
+import java.util.regex.Pattern;
 
 import se.krka.kahlua.vm.Coroutine;
 import se.krka.kahlua.vm.JavaFunction;
@@ -39,7 +40,7 @@ final class MdcProfilerWatch implements Runnable {
     private static final long MS = 1_000_000L;
     private static final long STALL = 50 * MS, HOLE = 20 * MS, LONG = 5_000 * MS, WAVE = 1_000 * MS, ENGINE_FROM = 35 * MS;
     private static final long SECOND = 1_000 * MS, VIEWING = 1_500 * MS, DOING = 250 * MS;
-    private static final int WARM_FRAMES = 120, KEEP = 50, MAX_SPOTS = 256, MAX_LABELS = 4096, MAX_BAD = 200, MAX_HOPS = 8, SECONDS = 60;
+    private static final int WARM_FRAMES = 120, KEEP = 50, MAX_SPOTS = 256, MAX_LINES = 512, MAX_LABELS = 4096, MAX_BAD = 200, MAX_HOPS = 8, SECONDS = 60;
     private static final String VANILLA = "vanilla", SELF = "MinidoracatDevProfilerFor42", UI_LIBRARY = "MinidoracatUIFor42"; // MOD 的資料夾名
     private static final Map<String, Object> LOOKING = Map.of("ok", true, "code", "looking");
 
@@ -62,24 +63,39 @@ final class MdcProfilerWatch implements Runnable {
     private final Seen frame = new Seen();       // 目前這一幀看到的
     private boolean debugged;                    // 這一幀停在 Lua 除錯器裡過
     private long frameStart, lastLook, lastEngine, cleared = clearAt;
-    private long gcFrame, gcLast = -1;           // 清記憶體停住的累計：這一幀開始前那一眼的、上一眼的
+    LongSupplier clock = System::nanoTime;       // 測試換成自己撥的
+    private long gcFrame, gcLast = -1, gcAt;     // 清記憶體停住遊戲：這一幀裡的、上一眼看到的累計（毫秒）與那時幾點
     private List<GarbageCollectorMXBean> collectors;
     private int engineLooks, random = 724, kept;
     private Spot lastSpot;                       // 最裡面的 MOD 函式；一支都沒有就是最裡面的原版函式；沒在跑 Lua 是 null
     private Spot entry;                          // 被遊戲叫到的那支是誰的，和它自己最裡面的一行
     private final Spot[] chain = new Spot[16];   // 這一眼：每個來源最裡面的一行，由裡到外
 
-    // 最近一分鐘：一格一秒，六十格輪流用
-    private final long[] seen = new long[SECONDS];
-    private final Map<String, long[]> owners = new HashMap<>();
-    private final Map<String, int[]> engine = new HashMap<>();
-    private Map<Spot, Long> lines = new HashMap<>(), linesBefore = Map.of(); // 這一分鐘與上一分鐘，各行多久
+    // 最近一分鐘：看到多久、每個 MOD 多久、各行多久、引擎在做什麼（幾次）
+    private final Minute seen = new Minute();
+    private final Map<String, Minute> owners = new HashMap<>(), engine = new HashMap<>();
+    private final Map<Spot, Minute> lines = new HashMap<>();
     private int second = -1;
     private long lastDoing;
 
     /** 一支 Lua 函式跑到的那一行。原版檔案只留檔名：它的路徑是玩家電腦上的資料夾。 */
     record Spot(String mod, String file, int line, String name) {}
     private record Published(long at, Map<String, Object> view) {}
+
+    /** 最近一分鐘的一筆：一格一秒，六十格輪流用。 */
+    private static final class Minute {
+        private final long[] each = new long[SECONDS];
+        long sum;
+        void add(int slot, long n) { each[slot] += n; sum += n; }
+        /** 這一格過期了；回 true＝整分鐘都沒有了。 */
+        boolean drop(int slot) { sum -= each[slot]; each[slot] = 0; return sum == 0; }
+    }
+
+    /** 行數有上限：滿了就讓最少的那行出去。常跑的行很快又比別人多，不會被擠掉。 */
+    private static <V> void room(Map<Spot, V> lines, Spot spot, int most, ToLongFunction<V> size) {
+        if (lines.size() < most || lines.containsKey(spot)) return;
+        lines.remove(Collections.min(lines.entrySet(), Comparator.comparingLong(each -> size.applyAsLong(each.getValue()))).getKey());
+    }
 
     /** 一段時間裡看到的：哪一行跑了多久、不在跑 Lua 時引擎在做什麼（看到幾次）、多久沒看到。 */
     static final class Seen {
@@ -92,9 +108,9 @@ final class MdcProfilerWatch implements Runnable {
             mods.merge(spot.mod, ns, Long::sum);
             line(spot, ns);
         }
-        /** 行數太多就不再記新的行，合計照樣對；每個 MOD 至少留一行，才說得出在哪裡。 */
         private void line(Spot spot, long ns) {
-            if (lines.size() < MAX_SPOTS || lines.containsKey(spot) || lines.keySet().stream().noneMatch(each -> each.mod.equals(spot.mod))) lines.merge(spot, ns, Long::sum);
+            room(lines, spot, MAX_SPOTS, Long::longValue);
+            lines.merge(spot, ns, Long::sum);
         }
         void addAll(Seen other) {
             other.mods.forEach((mod, ns) -> mods.merge(mod, ns, Long::sum));
@@ -107,7 +123,7 @@ final class MdcProfilerWatch implements Runnable {
 
     /** 相隔不到一秒的卡頓合成一次。 */
     private static final class Stall {
-        long at, first, end, worst, total, gcMs;
+        long at, first, end, worst, total, gc;
         int id, count;
         final Seen seen = new Seen();
     }
@@ -183,7 +199,7 @@ final class MdcProfilerWatch implements Runnable {
         int bad = 0;
         while (on == this && failure == null) {
             try {
-                look(System.nanoTime());
+                look();
                 bad = 0;
             } catch (RuntimeException e) { // 看的當下遊戲正在換函式：這一眼不算
                 if (++bad >= MAX_BAD) fail(e);
@@ -191,7 +207,7 @@ final class MdcProfilerWatch implements Runnable {
             try {
                 random = random * 1103515245 + 12345; // 間隔不固定，才不會每次都剛好看到一幀裡的同一段
                 Thread.sleep(3 + (random >>> 16) % 3);
-            } catch (InterruptedException e) { return; }
+            } catch (InterruptedException e) { fail(e); } // 沒人看了就要說，不然卡住的幀會一直排著等
         }
     }
 
@@ -202,32 +218,35 @@ final class MdcProfilerWatch implements Runnable {
 
     /**
      * 看一眼。從上一眼（或這一幀開頭）到現在的時間，算在這一眼看到的那支頭上；隔太久沒看到的不猜。
-     * 看到一半換了一幀、或讀到一半出錯，這一眼就當沒看：時間留給下一眼。
+     * 時鐘都在讀完之後才看：讀到一半被系統換下去時，那段會變成沒看到，不會算到別人頭上。
+     * 看到一半換了一幀或換了協程、讀到一半出錯，這一眼就當沒看：時間留給下一眼。
      */
-    void look(long now) {
+    void look() {
         long start = frameAt, clear = clearAt; // 先讀 frameAt 再看卡頓紀錄：上一幀要是卡了，這時一定寫好了
         if (clear != cleared) {
             cleared = clear;
             stalls.clear();
             published = null;
         }
-        long gc = gcTotal(), gcBefore = gcLast < 0 ? gc : gcLast;
+        long gc = gcTotal(), now = clock.getAsLong(), paused = gcLast < 0 ? 0 : (gc - gcLast) * MS, from = gcAt; // 上一眼到現在清記憶體停了多久
         gcLast = gc;
+        gcAt = now;
         for (long[] one = stuck.poll(); one != null; one = stuck.poll()) {
-            if (one[0] + one[1] > clear) keep(one[0], one[1], now, gc - (one[0] == frameStart ? gcFrame : gcBefore)); // 按下清空以前的不要，之後才卡的留著
+            long part = within(paused, one[0], one[0] + one[1], from);
+            paused -= part;
+            if (one[0] >= clear) keep(one[0], one[1], clock.getAsLong(), part); // 按下清空那一幀和它以前的都不要
             frame.clear();
             frameStart = 0;
-            gcBefore = gc;
         }
         if (start == 0) return;
-        now = Math.max(now, start);
         if (start != frameStart) {
             frame.clear();
             frameStart = start;
             engineLooks = 0;
             debugged = false;
-            gcFrame = gcBefore;
+            gcFrame = 0;
         }
+        gcFrame += within(paused, start, now, from);
         if (LuaManager.debugthread != null && UIManager.defaultthread == LuaManager.debugthread) { // 停在 Lua 除錯器裡：開發者自己停的，這一幀不算
             debugged = true;
             lastLook = now;
@@ -235,61 +254,72 @@ final class MdcProfilerWatch implements Runnable {
         }
         if (!running(start)) return;
         Spot spot = lastSpot;
-        long since = now - lastLook, gap = Math.min(since, now - start);
-        lastLook = now;
+        now = clock.getAsLong();
         boolean due = now - lastDoing >= DOING, doing = due && spot == null; // 時間到剛好在跑 Lua 就跳過這次，不順延：順延會偏向排在 Lua 後面的那段
-        if (due) lastDoing = now;
         boolean slow = spot == null && engineLooks < 10 && now - lastEngine >= 8 * MS && now - start > Math.max(ENGINE_FROM, typical * 3 / 2);
         StackTraceElement[] stack = doing || slow ? GameWindow.gameThread.getStackTrace() : null; // 要停住主執行緒一下，所以少拿
+        if (frameAt != start) return;
+        long since = now - lastLook, gap = Math.min(since, now - start);
+        lastLook = now;
+        if (due) lastDoing = now;
         if (since > HOLE) frame.hole += gap; // 看兩眼的間隔，不是這一幀裡的那一段：跨兩幀的空窗，兩邊都算沒看到（另一半在 keep）
         else if (spot != null) frame.add(spot, gap);
-        if (since <= HOLE) count(now, since, doing ? phaseAt(stack) : null); // 不在每幀開頭切斷：不然排在一幀最前面的那幾支會被少算
-        if (slow && frameAt == start) {
+        if (slow) {
             engineLooks++;
             lastEngine = now;
             frame.engine.merge(engineAt(stack), 1, Integer::sum);
         }
+        turn(now);
+        // 不在每幀開頭切斷：不然排在一幀最前面的那幾支會被少算。看得到 Lua、認不出是誰叫的，也算沒看到：不能當成引擎的時間
+        if (since <= HOLE && (spot == null || entry != null)) count(since, doing ? phaseAt(stack) : null);
         Published latest = published;
         if (now - viewedAt < VIEWING && (latest == null || now - latest.at >= 900 * MS)) published = new Published(now, view(now));
     }
 
-    /**
-     * 最近一分鐘的帳：從上一眼到這一眼的時間，算給被遊戲叫到的那支（和錄製的「自身」同一種算法），不是最裡面那支：
-     * 不然常被別的 MOD 呼叫的共用模組會被放大。這一分鐘跑過的行也記下來，說得出每個 MOD 最常停在哪。
-     */
-    private void count(long now, long gap, String phase) {
+    /** paused 這麼多的停頓發生在 from 到現在之間，最多有多少在 start～end 這一段裡：停頓一定佔著時間，超出這一段長度的是別幀的。 */
+    private static long within(long paused, long start, long end, long from) { return Math.max(0, Math.min(paused, end - Math.max(start, from))); }
+
+    /** 最近一分鐘換到現在這一秒，過期的清掉。沒看到東西時也要換：不然一分鐘以前的會一直當成最近。 */
+    private void turn(long now) {
         int at = (int) ((now - begunAt) / SECOND);
-        if (at != second) { // 換一秒：這一格和中間跳過的都清空
-            for (int s = Math.max(second + 1, at - SECONDS + 1); s <= at; s++) {
-                int slot = s % SECONDS;
-                seen[slot] = 0;
-                for (long[] each : owners.values()) each[slot] = 0;
-                for (int[] each : engine.values()) each[slot] = 0;
-            }
-            if (at / SECONDS != second / SECONDS) { linesBefore = lines; lines = new HashMap<>(); }
-            if (at % 10 == 0) owners.values().removeIf(each -> Arrays.stream(each).allMatch(ns -> ns == 0));
-            second = at;
+        for (int s = Math.max(second + 1, at - SECONDS + 1); s <= at; s++) {
+            int slot = s % SECONDS;
+            seen.drop(slot);
+            owners.values().removeIf(each -> each.drop(slot));
+            engine.values().removeIf(each -> each.drop(slot));
+            lines.values().removeIf(each -> each.drop(slot));
         }
-        int slot = at % SECONDS;
-        seen[slot] += gap;
-        if (phase != null) engine.computeIfAbsent(phase, x -> new int[SECONDS])[slot]++;
-        if (entry == null) return;
-        // 總覽頁開著的時候，介面庫主要是在畫這一頁：算分析器自己的
-        String who = entry.mod.equals(UI_LIBRARY) && now - viewedAt < VIEWING ? SELF : entry.mod;
-        owners.computeIfAbsent(who, x -> new long[SECONDS])[slot] += gap;
-        if (!who.equals(SELF) && (lines.size() < MAX_LABELS || lines.containsKey(entry))) lines.merge(entry, gap, Long::sum);
+        second = at;
     }
 
     /**
-     * 現在跑到哪一行，寫進 lastSpot 與 entry；看的當下換了一幀就什麼都不寫，回 false。
+     * 最近一分鐘的帳：從上一眼到這一眼的時間，算給被遊戲叫到的那支（和錄製的「自身」同一種算法），不是最裡面那支：
+     * 不然常被別的 MOD 呼叫的共用模組會被放大。那支停在哪一行也記下來，說得出每個 MOD 最常停在哪。
+     */
+    private void count(long gap, String phase) {
+        int slot = second % SECONDS;
+        seen.add(slot, gap);
+        if (phase != null) engine.computeIfAbsent(phase, x -> new Minute()).add(slot, 1);
+        if (entry == null) return;
+        // 總覽頁開著的時候，介面庫主要是在畫這一頁：算分析器自己的
+        String who = entry.mod.equals(UI_LIBRARY) && lastLook - viewedAt < VIEWING ? SELF : entry.mod;
+        owners.computeIfAbsent(who, x -> new Minute()).add(slot, gap);
+        if (who.equals(SELF)) return;
+        room(lines, entry, MAX_LINES, each -> each.sum);
+        lines.computeIfAbsent(entry, x -> new Minute()).add(slot, gap);
+    }
+
+    /**
+     * 現在跑到哪一行，寫進 lastSpot 與 entry；看的當下換了一幀或換了協程就什麼都不寫，回 false。
      * 主執行緒不會停下來等，所以讀完一層再核對一次還是不是同一支；不是就當沒看到那一層。
+     * Lua 的尾呼叫（return f()）會用 f 蓋掉原本那支的框，這時看得到的只有 f：時間算 f 的，和錄製算在原本那支不同。
      */
     private boolean running(long start) {
         Spot mod = null, vanilla = null, called = null;
         KahluaThread lua = LuaManager.thread;
         boolean elsewhere = lua == null || lua.debugOwnerThread != null && lua.debugOwnerThread != GameWindow.gameThread; // 別條執行緒在跑 Lua：主執行緒沒在跑
         int sources = 0;
-        Coroutine routine = elsewhere ? null : lua.currentCoroutine;
+        Coroutine first = elsewhere ? null : lua.currentCoroutine, routine = first;
         for (int hop = 0; routine != null && hop < MAX_HOPS && (mod == null || called == null); hop++, routine = routine.getParent()) { // 協程裡找不到就往叫它的那一層找
             LuaCallFrame[] stack = routine.getCallframeStack();
             for (int i = Math.min(routine.getCallframeTop(), stack.length) - 1; i >= 0 && (mod == null || called == null); i--) {
@@ -315,7 +345,8 @@ final class MdcProfilerWatch implements Runnable {
                 if (called == null && calledByGame(routine, stack, i)) called = spot;
             }
         }
-        if (frameAt != start) return false;
+        VarHandle.loadLoadFence();
+        if (frameAt != start || first != null && lua.currentCoroutine != first) return false;
         lastSpot = mod != null ? mod : vanilla;
         entry = called;
         return true;
@@ -323,7 +354,7 @@ final class MdcProfilerWatch implements Runnable {
 
     /** 底下是 Java 就是被遊戲叫到的那支（Lua 自己的 pcall 之類不算）；協程最底下那支要往叫它的那一層找。 */
     private static boolean calledByGame(Coroutine routine, LuaCallFrame[] stack, int i) {
-        if (i == 0) return routine.getParent() == null;
+        if (i == 0) return routine.getParent() == null && routine.getThread() != null; // 正在讓出的協程兩個都沒有：那不是最外層
         LuaCallFrame below = stack[i - 1];
         if (below == null || below.closure != null) return false;
         JavaFunction by = below.javaFunction;
@@ -344,13 +375,15 @@ final class MdcProfilerWatch implements Runnable {
         return label;
     }
 
+    private static final Pattern LOADS = Pattern.compile("(?i)(?<!un)load");
+
     /** 不在跑 Lua 時引擎在做什麼：map＝載入地圖（已經載入的區塊每幀也會更新，那不算），gpu＝等顯示卡或等畫面輸出，其他是最上面那個引擎方法。 */
     static String engineAt(StackTraceElement[] stack) {
         String top = "";
         for (StackTraceElement at : stack) {
             String type = at.getClassName(), method = at.getMethodName();
             if (method.startsWith("waitForReady")) return "gpu";
-            if (type.contains("WorldStreamer") || type.contains("LotHeader") || type.contains("IsoChunk") && method.toLowerCase(Locale.ROOT).contains("load")) return "map";
+            if (type.contains("WorldStreamer") || type.contains("LotHeader") || type.contains("IsoChunk") && LOADS.matcher(method).find()) return "map";
             if (top.isEmpty() && !type.startsWith("java.") && !type.startsWith("jdk.") && !type.startsWith("sun.") && !type.startsWith("zombie.mdc.")) {
                 top = type.substring(type.lastIndexOf('.') + 1) + "." + method;
             }
@@ -378,11 +411,12 @@ final class MdcProfilerWatch implements Runnable {
     }
 
     /** 一幀卡住了：把這一幀看到的收下來。 */
-    private void keep(long start, long gap, long now, long gcMs) {
+    private void keep(long start, long gap, long now, long gc) {
         if (start != frameStart) { frame.clear(); frame.hole = gap; } // 這一幀一眼都沒看到
         else if (debugged) return;
         else {
-            long tail = start + gap - Math.max(start, lastLook);
+            gc += gcFrame;
+            long tail = Math.max(0, start + gap - Math.max(start, lastLook));
             if (now - lastLook > HOLE) frame.hole += tail;
             else if (lastSpot != null) frame.add(lastSpot, tail);
         }
@@ -399,7 +433,7 @@ final class MdcProfilerWatch implements Runnable {
         stall.count++;
         stall.total += gap;
         stall.worst = Math.max(stall.worst, gap);
-        stall.gcMs += Math.max(0, gcMs);
+        stall.gc += gc;
         stall.seen.addAll(frame);
     }
 
@@ -430,20 +464,15 @@ final class MdcProfilerWatch implements Runnable {
      * 分析器自己用的不列，也不進分母。
      */
     private void lastMinute(Map<String, Object> result) {
-        long total = Arrays.stream(seen).sum(), all = 0, vanilla = 0, self = 0;
+        long total = seen.sum, all = 0, vanilla = 0, self = 0;
         Map<String, Spot> where = new HashMap<>();
-        Map<String, Long> longest = new HashMap<>();
-        for (Map<Spot, Long> minute : List.of(lines, linesBefore)) for (var each : minute.entrySet()) {
-            if (each.getValue() <= longest.getOrDefault(each.getKey().mod, 0L)) continue;
-            longest.put(each.getKey().mod, each.getValue());
-            where.put(each.getKey().mod, each.getKey());
-        }
+        for (var each : lines.entrySet()) where.merge(each.getKey().mod, each.getKey(), (a, b) -> lines.get(b).sum > lines.get(a).sum ? b : a);
         List<Map<String, Object>> mods = new ArrayList<>(owners.size());
         for (var each : owners.entrySet()) {
-            long ns = Arrays.stream(each.getValue()).sum();
+            long ns = each.getValue().sum;
             if (each.getKey().equals(SELF)) self = ns;
             else if (each.getKey().equals(VANILLA)) vanilla = ns;
-            else if (ns > 0) {
+            else {
                 all += ns;
                 Spot spot = where.get(each.getKey());
                 Map<String, Object> mod = new LinkedHashMap<>();
@@ -456,15 +485,11 @@ final class MdcProfilerWatch implements Runnable {
         }
         mods.sort(most("ms"));
         List<Map<String, Object>> phases = new ArrayList<>();
-        double base = Math.max(1, total - self);
+        double base = total - self, rest = base - all - vanilla, looks = engine.values().stream().mapToLong(each -> each.sum).sum();
         if (all > 0) phases.add(Map.of("what", "mod", "share", all / base));
         if (vanilla > 0) phases.add(Map.of("what", "vanilla", "share", vanilla / base));
-        long looks = 0;
-        for (int[] each : engine.values()) looks += Arrays.stream(each).sum();
-        for (var each : engine.entrySet()) {
-            int n = Arrays.stream(each.getValue()).sum();
-            if (n > 0) phases.add(Map.of("what", each.getKey(), "share", (base - all - vanilla) / base * n / looks));
-        }
+        if (rest > 0 && looks == 0) phases.add(Map.of("what", "other", "share", rest / base)); // 還沒看過引擎在做什麼
+        else if (rest > 0) engine.forEach((what, each) -> phases.add(Map.of("what", what, "share", rest / base * each.sum / looks)));
         phases.sort(most("share"));
         result.put("seconds", total / (double) SECOND);
         result.put("mods", Collections.unmodifiableList(mods));
@@ -480,7 +505,7 @@ final class MdcProfilerWatch implements Runnable {
      * Lua 占一半以上但分不出是誰＝好幾個一起；沒看到的全算 Lua 也不到一半＝遊戲本身，附引擎那時在做什麼；不然也是無法判定。
      */
     private static Map<String, Object> describe(Stall stall) {
-        long lua = 0, topNs = 0, nextNs = 0, hole = stall.seen.hole;
+        long lua = 0, topNs = 0, nextNs = 0, hole = Math.min(stall.seen.hole, stall.total);
         String top = null;
         Map<String, Long> mods = stall.seen.mods;
         for (var each : mods.entrySet()) {
@@ -501,17 +526,19 @@ final class MdcProfilerWatch implements Runnable {
         result.put("seenMs", (stall.total - hole) / (double) MS);
         result.put("luaMs", lua / (double) MS);
         result.put("modMs", (one ? topNs : lua - mods.getOrDefault(VANILLA, 0L)) / (double) MS); // 說不出是誰時＝所有 MOD 合計
-        if (stall.gcMs >= 10) result.put("gcMs", stall.gcMs);
+        if (stall.gc >= 10 * MS) result.put("gcMs", stall.gc / MS);
         result.put("kind", kind);
         if (kind.equals("mod") || kind.equals("vanilla")) {
             Spot spot = null;
             long most = 0;
             for (var each : stall.seen.lines.entrySet()) if (each.getKey().mod.equals(top) && each.getValue() >= most) { most = each.getValue(); spot = each.getKey(); }
             result.put("mod", top);
-            result.put("spotMs", most / (double) MS); // modMs 是整個 MOD，這個只算下面那一行
-            result.put("file", spot.file);
-            result.put("line", spot.line);
-            result.put("name", spot.name);
+            if (spot != null) { // 每一行都太短、全被擠掉時說不出在哪
+                result.put("spotMs", most / (double) MS); // modMs 是整個 MOD，這個只算下面那一行
+                result.put("file", spot.file);
+                result.put("line", spot.line);
+                result.put("name", spot.name);
+            }
         } else if (kind.equals("several")) {
             List<Map<String, Object>> who = new ArrayList<>(3);
             mods.entrySet().stream().sorted(Map.Entry.<String, Long>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey())).limit(3)

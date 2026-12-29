@@ -536,7 +536,7 @@ public final class MdcProfiler {
     /** {MOD 資料夾名, 它底下的路徑}；不在 mods 資料夾裡的是 vanilla 和原本的路徑。 */
     static String[] place(String file) {
         String path = file.replace('\\', '/'), mod = "vanilla";
-        int media = path.indexOf("/media/"); // 玩家自訂的存檔資料夾可能就在叫 mods 的資料夾底下：找離 media 最近的那個
+        int media = path.lastIndexOf("/media/lua/"); // 玩家自訂的存檔資料夾，上面可能也有叫 mods 或 media 的：從最後面往前找
         int mods = path.lastIndexOf("/mods/", media < 0 ? path.length() : media), slash = mods < 0 ? -1 : path.indexOf('/', mods + 6);
         if (slash > mods + 6) {
             mod = path.substring(mods + 6, slash);
