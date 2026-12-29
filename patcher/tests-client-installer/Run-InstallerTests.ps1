@@ -107,6 +107,19 @@ function New-FakeJar([string]$path, [string]$marker) {
     } finally { $zip.Dispose() }
 }
 
+# classpath 上別的 MOD 的 jar：真的 zip，每個項目的內容就是值
+function New-OtherJar([string]$rel, [System.Collections.IDictionary]$entries) {
+    $path = GameFile $rel
+    New-Item -ItemType Directory -Path (Split-Path -Parent $path) -Force | Out-Null
+    $zip = [System.IO.Compression.ZipFile]::Open($path, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($n in $entries.Keys) {
+            $w = New-Object System.IO.StreamWriter($zip.CreateEntry($n).Open())
+            try { $w.Write($entries[$n]) } finally { $w.Dispose() }
+        }
+    } finally { $zip.Dispose() }
+}
+
 # 原版 42.22.2 的 ProjectZomboid64.json（tab 縮排、LF）
 $ORIG_JSON = "{`n`t`"mainClass`": `"zombie/gameStates/MainScreenState`",`n`t`"classpath`": [`n`t`t`".`",`n`t`t`"projectzomboid.jar`"`n`t],`n`t`"vmArgs`": [`n`t`t`"-Djava.awt.headless=true`",`n`t`t`"--enable-native-access=ALL-UNNAMED`",`n`t`t`"-Xmx3072m`",`n`t`t`"-Djava.library.path=win64/;.`"`n`t],`n`t`"windows`": {`n`t`t`"10.0.17134`": {`n`t`t`t`"vmArgs`": [`n`t`t`t`t`"-XX:+UseZGC`"`n`t`t`t]`n`t`t}`n`t}`n}`n"
 
@@ -1115,6 +1128,52 @@ try {
     $r = Invoke-Install @('profiler') $PkgV1
     Check ($r.Code -eq 7 -and $r.Out -match '沒有 ProjectZomboid64.json') '沒有啟動設定：結束代碼 7'
     Check (-not (Test-Path -LiteralPath (GameFile '.mdc-patches'))) '以上都沒有寫入任何檔案'
+
+    Start-Case '56b. 遊戲 jar 前面另有 jar：確定沒有遊戲 class 才放行（PZO 的 PZOptimEngine.jar），其他照舊擋'
+    $ENGINE = 'PZOptimEngine.jar'
+    $ENGINE_ENTRIES = [ordered]@{ 'META-INF/MANIFEST.MF' = "Manifest-Version: 1.0`r`nPremain-Class: com.pzoptimizer.PZOAgent`r`n`r`n"; 'com/pzoptimizer/PZOEntrypoint.class' = 'x'; 'com/pzoptimizer/zombie.txt' = 'x' }
+    $JSON_PZO = $ORIG_JSON.Replace('zombie/gameStates/MainScreenState', 'com/pzoptimizer/PZOEntrypoint').Replace('"projectzomboid.jar"', "`"PZOptimEngine.jar`",`n`t`t`"projectzomboid.jar`"")
+    Reset-GameDir
+    New-OtherJar $ENGINE $ENGINE_ENTRIES
+    Write-TextFile (GameFile $LAUNCHER_REL) $JSON_PZO
+    $r = Invoke-Install @('profiler') $PkgV1
+    Check ($r.Code -eq 0 -and (Test-ArgModules 'core,profiler')) '先裝 PZO 再裝本包：裝得進去'
+    $now = Get-GameText $LAUNCHER_REL | ConvertFrom-Json
+    Check ($now.mainClass -ceq 'com/pzoptimizer/PZOEntrypoint' -and (@($now.classpath) -join '|') -ceq '.|PZOptimEngine.jar|projectzomboid.jar') 'PZO 的啟動類別與 classpath 原封不動'
+    $r = Invoke-Status $PkgV1
+    Check ($r.Code -eq 0 -and $r.Out -notmatch 'aotCache' -and $r.Out -notmatch '驗證遊戲檔案的完整性') 'status 不把它說成 PZ_Optimization，也不叫人還原'
+    $r = Invoke-UninstallAll $PkgV1
+    Check ($r.Code -eq 0 -and (Get-GameText $LAUNCHER_REL) -ceq $JSON_PZO -and (Test-GameFile $ENGINE)) '全部移除：啟動設定逐位元組回到 PZO 裝好的樣子'
+    foreach ($bad in @(
+            @{ Why = '帶遊戲 class'; Entries = [ordered]@{ 'com/pzoptimizer/A.class' = 'x'; 'zombie/iso/IsoChunk.class' = 'x' } },
+            @{ Why = '帶 Kahlua class'; Entries = [ordered]@{ 'se/krka/kahlua/vm/KahluaThread.class' = 'x' } },
+            @{ Why = '多版本 jar 裡帶遊戲 class'; Entries = [ordered]@{ 'META-INF/versions/25/zombie/core/Core.class' = 'x' } },
+            @{ Why = 'manifest 用 Class-Path 再帶進別的 jar'; Entries = [ordered]@{ 'META-INF/MANIFEST.MF' = "Manifest-Version: 1.0`r`nClass-Path: lib/other.jar`r`n`r`n"; 'a/B.class' = 'x' } })) {
+        Reset-GameDir
+        New-OtherJar $ENGINE $bad.Entries
+        Write-TextFile (GameFile $LAUNCHER_REL) $JSON_PZO
+        $r = Invoke-Install @('profiler') $PkgV1
+        Check ($r.Code -eq 7 -and $r.Out -match '驗證遊戲檔案的完整性' -and $r.Out -notmatch 'aotCache') "$($bad.Why)：結束代碼 7"
+    }
+    Reset-GameDir
+    Write-TextFile (GameFile $ENGINE) 'not a zip'
+    Write-TextFile (GameFile $LAUNCHER_REL) $JSON_PZO
+    $r = Invoke-Install @('profiler') $PkgV1
+    Check ($r.Code -eq 7) '打不開的 jar：結束代碼 7'
+    foreach ($entry in 'mods', 'mods/*') {
+        Reset-GameDir
+        New-OtherJar 'mods/clean.jar' $ENGINE_ENTRIES
+        Write-TextFile (GameFile $LAUNCHER_REL) $JSON_PZO.Replace('PZOptimEngine.jar', $entry)
+        $r = Invoke-Install @('profiler') $PkgV1
+        Check ($r.Code -eq 7) "資料夾或萬用字元（$entry）：結束代碼 7"
+    }
+    Reset-GameDir
+    New-OtherJar $ENGINE $ENGINE_ENTRIES
+    New-OtherJar 'pzopt/aot/pzopt.jar' ([ordered]@{ 'pzopt/Boot.class' = 'x' })
+    Write-TextFile (GameFile $LAUNCHER_REL) $JSON_PZO.Replace('"projectzomboid.jar"', '"pzopt/aot/pzopt.jar","projectzomboid.jar"')
+    $r = Invoke-Install @('profiler') $PkgV1
+    Check ($r.Code -eq 7 -and $r.Out -match 'aotCache') 'PZ_Optimization 的 AOT jar 不看內容，照舊擋並教人關快取'
+    Check (-not (Test-Path -LiteralPath (GameFile '.mdc-patches'))) '擋下時沒有寫入任何檔案'
 
     Start-Case '57. 舊版包登記的原版 class 路徑上是別的 MOD 的檔案：不當成認不出的舊版包'
     Reset-GameDir

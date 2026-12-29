@@ -70,9 +70,13 @@ final class MacPlatform implements Platform {
             throw new PatchInstaller.Fail(PatchInstaller.CONFLICT,
                     msg.t("nix.mac.workdir", "expected", WORKDIR, "now", p.workingDirectory, "hint", restoreHint));
         }
+        // 啟動器把這個資料夾裡的 jar 都放上 classpath，順序不固定：確定沒有遊戲 class 的才不擋
         List<String> jars = new ArrayList<>();
         try (DirectoryStream<Path> ds = Files.newDirectoryStream(root, "*.jar")) {
-            for (Path j : ds) if (!j.getFileName().toString().equals("projectzomboid.jar")) jars.add(j.getFileName().toString());
+            for (Path j : ds) {
+                String name = j.getFileName().toString();
+                if (!name.equals("projectzomboid.jar") && !PatchInstaller.harmlessJar(root, name)) jars.add(name);
+            }
         }
         if (p.hasClassPath || !jars.isEmpty()) {
             throw new PatchInstaller.Fail(PatchInstaller.CONFLICT,

@@ -972,6 +972,19 @@ public final class PatchInstallerTest {
         expect(7, "install", "--non-interactive", "--modules", STD);
         Files.delete(root.resolve("aaa.jar"));
         expect(0, "install", "--non-interactive", "--modules", STD);
+
+        // 同資料夾有別的 jar：確定沒有遊戲 class 才放行（PZO 的 PZOptimEngine.jar），擋下時只列有問題的
+        fresh();
+        writeJar(root.resolve("PZOptimEngine.jar"), "com/pzoptimizer/PZOAgent.class");
+        expect(0, "install", "--non-interactive", "--modules", STD);
+        for (String bad : List.of("zombie/iso/IsoChunk.class", "se/krka/kahlua/vm/KahluaThread.class", "META-INF/versions/25/zombie/core/Core.class")) {
+            fresh();
+            writeJar(root.resolve("PZOptimEngine.jar"), "com/pzoptimizer/PZOAgent.class");
+            writeJar(root.resolve("bbb.jar"), "a/B.class", bad);
+            expect(7, "install", "--non-interactive", "--modules", STD);
+            has("bbb.jar");
+            eq(out.contains("PZOptimEngine.jar"), false, "only the conflicting jar is named");
+        }
     }
 
     // ------------------------------------------------------------------ fixtures
@@ -1830,6 +1843,47 @@ public final class PatchInstallerTest {
         fresh();
         Files.writeString(config, VANILLA_JSON.replace("\t\t\".\",\n", "\t\t\"other.jar\",\n"));
         expect(7, "install", "--non-interactive", "--modules", STD);
+        // projectzomboid.jar 前的 jar 確定沒有遊戲 class 才放行（PZO 的 PZOptimEngine.jar），而且不當成 PZ_Optimization
+        String pzo = VANILLA_JSON.replace("\t\t\".\",\n", "\t\t\".\",\n\t\t\"PZOptimEngine.jar\",\n");
+        fresh();
+        writeJar(root.resolve("PZOptimEngine.jar"), "com/pzoptimizer/PZOEntrypoint.class", "com/pzoptimizer/zombie.txt");
+        Files.writeString(config, pzo);
+        expect(0, "install", "--non-interactive", "--modules", STD);
+        expectIn(0, "5\n0\n0\n", "menu", "--ram-gb", "32");
+        eq(out.contains("PZ_Optimization"), false, "PZO is not PZ_Optimization");
+        expect(0, "uninstall", "--non-interactive", "--all");
+        eq(Files.readString(config), pzo, "PZO classpath round trip");
+        for (String bad : List.of("zombie/iso/IsoChunk.class", "se/krka/kahlua/vm/KahluaThread.class", "META-INF/versions/25/zombie/core/Core.class")) {
+            fresh();
+            writeJar(root.resolve("PZOptimEngine.jar"), "com/pzoptimizer/PZOEntrypoint.class", bad);
+            Files.writeString(config, pzo);
+            expect(7, "install", "--non-interactive", "--modules", STD);
+            eq(out.contains("Warm-start cache"), false, "no AOT advice for " + bad);
+        }
+        fresh();
+        try (ZipOutputStream z = new ZipOutputStream(Files.newOutputStream(root.resolve("PZOptimEngine.jar")))) {
+            z.putNextEntry(new ZipEntry("META-INF/MANIFEST.MF"));
+            z.write("Manifest-Version: 1.0\r\nClass-Path: lib/other.jar\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+        }
+        Files.writeString(config, pzo);
+        expect(7, "install", "--non-interactive", "--modules", STD);
+        for (String entry : List.of("mods", "mods/*", "broken.jar")) {
+            fresh();
+            Files.createDirectories(root.resolve("mods"));
+            writeJar(root.resolve("mods/clean.jar"), "a/B.class");
+            Files.write(root.resolve("broken.jar"), new byte[] {1});
+            Files.writeString(config, pzo.replace("PZOptimEngine.jar", entry));
+            expect(7, "install", "--non-interactive", "--modules", STD);
+        }
+        // PZ_Optimization 的 AOT jar 不看內容，照舊擋並教人關快取
+        fresh();
+        writeJar(root.resolve("PZOptimEngine.jar"), "com/pzoptimizer/PZOEntrypoint.class");
+        Files.createDirectories(root.resolve("pzopt/aot"));
+        writeJar(root.resolve("pzopt/aot/pzopt.jar"), "pzopt/Boot.class");
+        Files.writeString(config, pzo.replace("\t\t\"projectzomboid.jar\"", "\t\t\"pzopt/aot/pzopt.jar\",\n\t\t\"projectzomboid.jar\""));
+        expect(7, "install", "--non-interactive", "--modules", STD);
+        has("Warm-start cache");
+        fresh();
         Files.writeString(config, VANILLA_JSON.replace("\t\t\".\",\n\t\t\"projectzomboid.jar\"", "\t\t\".\""));
         expect(7, "install", "--non-interactive", "--modules", STD);
         Files.writeString(config, VANILLA_JSON.replace("\t\"classpath\": [\n\t\t\".\",\n\t\t\"projectzomboid.jar\"\n\t],\n", ""));

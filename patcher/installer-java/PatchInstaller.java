@@ -32,6 +32,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.jar.Attributes;
+import java.util.jar.JarFile;
+import java.util.jar.Manifest;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -609,6 +612,23 @@ public final class PatchInstaller {
         }
         if (set.isEmpty()) throw new Fail(JAR, "projectzomboid.jar has no classes");
         return set;
+    }
+
+    private static final Pattern GAME_CLASS = Pattern.compile("(?i)(.*/)?(zombie|se/krka)/.*\\.class");
+
+    /**
+     * classpath 上可能排在遊戲 jar 前面的別的 jar 會不會蓋掉遊戲的 class：讀得開、裡面沒有遊戲 package 的 class（含多版本 jar 的
+     * META-INF/versions/）、也沒有用 Class-Path 再帶進別的 jar，才確定不會（PZO 的 PZOptimEngine.jar 就是這種）。
+     * 資料夾、不存在、讀不到的一律當會。
+     */
+    static boolean harmlessJar(Path root, String entry) {
+        try (JarFile z = new JarFile(root.resolve(entry).toFile(), false)) {
+            Manifest m = z.getManifest();
+            return (m == null || m.getMainAttributes().getValue(Attributes.Name.CLASS_PATH) == null)
+                    && z.stream().noneMatch(e -> GAME_CLASS.matcher(e.getName()).matches());
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
     }
 
     /** d 底下的 .class（副檔名大小寫不分、不跟連結走）。有地方讀不到就以代碼 7 停止：不能證明沒有衝突。 */

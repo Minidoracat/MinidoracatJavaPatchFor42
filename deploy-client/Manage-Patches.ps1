@@ -797,6 +797,28 @@ function Assert-NoOursElsewhere($launcher) {
     Fail $EXIT_CONFLICT (T 'win.no-ours-elsewhere.projectzomboid64-json-has-this-package' @{ list = $list })
 }
 
+# classpath 上排在遊戲 jar 前面的別的 jar 會不會蓋掉遊戲的 class：讀得開、裡面沒有遊戲 package 的 class（含多版本 jar 的
+# META-INF/versions/）、也沒有用 Class-Path 再帶進別的 jar，才確定不會（PZO 的 PZOptimEngine.jar 就是這種）。
+# 資料夾、萬用字元、不存在、讀不到的一律當會；PZ_Optimization 的 AOT jar 不看內容，照舊擋。
+$PZOPT_CLASSPATH = '(^|[\\/])pzopt[\\/.]'
+function Test-HarmlessJar([string]$gameRoot, [string]$entry) {
+    if ($entry -match $PZOPT_CLASSPATH) { return $false }
+    try {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $zip = [System.IO.Compression.ZipFile]::OpenRead([System.IO.Path]::Combine($gameRoot, $entry))
+        try {
+            foreach ($e in $zip.Entries) {
+                if ($e.FullName -match '(^|/)(zombie|se/krka)/.*\.class$') { return $false }
+                if ($e.FullName -ieq 'META-INF/MANIFEST.MF') {
+                    $reader = New-Object System.IO.StreamReader($e.Open())
+                    try { if ($reader.ReadToEnd() -match '(?m)^Class-Path:') { return $false } } finally { $reader.Dispose() }
+                }
+            }
+        } finally { $zip.Dispose() }
+        return $true
+    } catch { return $false }
+}
+
 function Read-Launcher([string]$gameRoot) {
     $r = @{ Problem = $null; Missing = $false; Editable = $false; Pzopt = $false; Text = $null; Bom = $false; Span = $null; VmArgs = @(); Ours = @(); OursElsewhere = @(); OtherAgents = @(); Xmx = $null; HeapFloor = @() }
     Assert-NoReparsePoint $gameRoot $LAUNCHER_REL
@@ -842,13 +864,13 @@ function Read-Launcher([string]$gameRoot) {
     $heap = @($all | Where-Object { $_ -is [string] -and $_ -cmatch '^-(Xmx|XX:MaxHeapSize)' })
     if ($heap.Count -eq 1 -and @($vm) -ccontains $heap[0] -and $heap[0] -cmatch $HEAP_ARG) { $r.Xmx = $heap[0] }
     $r.HeapFloor = @($all | Where-Object { $_ -is [string] -and $_ -cmatch '^-(Xms|XX:InitialHeapSize|XX:MinHeapSize)' })
-    # agent 以 classpath 上第一個 projectzomboid.jar 比對建置基準；它前面只能是遊戲資料夾（.），
-    # 前面另有 jar（PZ_Optimization AOT 快取的 pzopt/aot/pzopt.jar）時，那裡面的 class 會先載入、換不到。
+    # agent 以 classpath 上第一個 projectzomboid.jar 比對建置基準；它前面只能是遊戲資料夾（.）和確定沒有遊戲 class 的 jar，
+    # 其他 jar（PZ_Optimization AOT 快取的 pzopt/aot/pzopt.jar）裡面的 class 會先載入、換不到。
     $jarAt = -1
     for ($i = 0; $i -lt $cp.Count; $i++) { if ($cp[$i] -ieq 'projectzomboid.jar') { $jarAt = $i; break } }
-    $before = @(if ($jarAt -gt 0) { $cp[0..($jarAt - 1)] | Where-Object { $_ -ne '.' } })
+    $before = @(if ($jarAt -gt 0) { $cp[0..($jarAt - 1)] | Where-Object { $_ -ne '.' -and -not (Test-HarmlessJar $gameRoot $_) } })
     if ($jarAt -lt 0 -or $before.Count -gt 0) {
-        if (@($cp -match 'pzopt').Count -gt 0) {
+        if (@($cp -match $PZOPT_CLASSPATH).Count -gt 0) {
             $r.Pzopt = $true
             $r.Problem = T 'win.launcher.pz-optimization-aot-cache-warm'
         } else {

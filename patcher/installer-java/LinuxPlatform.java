@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
+import java.util.regex.Pattern;
 
 /**
  * Linux 原生 Steam 客戶端實作（…/ProjectZomboid/projectzomboid）。
@@ -93,7 +94,9 @@ final class LinuxPlatform implements Platform {
         }
         boolean badBefore = false;
         for (int k = 0; k < jarAt; k++) {
-            if (!".".equals(j.classpath.get(k))) {
+            String entry = j.classpath.get(k);
+            // PZ_Optimization 的 AOT jar 不看內容，照舊擋
+            if (!".".equals(entry) && (PZOPT_CLASSPATH.matcher(entry).find() || !PatchInstaller.harmlessJar(root, entry))) {
                 badBefore = true;
                 break;
             }
@@ -107,12 +110,11 @@ final class LinuxPlatform implements Platform {
         }
     }
 
+    /** PZ_Optimization 放在 classpath 上的是 pzopt/aot/pzopt.jar；PZOptimEngine.jar 是另一個 MOD（PZO）的。 */
+    private static final Pattern PZOPT_CLASSPATH = Pattern.compile("(?i)(^|[\\\\/])pzopt[\\\\/.]");
+
     private static boolean hasPzoptClasspath(LauncherJson j) {
-        if (j.classpath == null) return false;
-        for (String c : j.classpath) {
-            if (c.toLowerCase(Locale.ROOT).contains("pzopt")) return true;
-        }
-        return false;
+        return j.classpath != null && j.classpath.stream().anyMatch(c -> PZOPT_CLASSPATH.matcher(c).find());
     }
 
     private static String compactJsonArray(List<String> items) {

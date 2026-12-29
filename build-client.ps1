@@ -169,6 +169,9 @@ foreach ($recipe in $recipes) {
     $moduleManifests[$id] = $lines
     # 安裝器只需要模組資訊與「這個模組換掉哪些原版 class」（偵測遊戲資料夾裡會蓋掉它們的外來 loose class）
     $patchedClasses = @($patchedLines | Where-Object { $_ } | ForEach-Object { ($_.Split("`t")[0]) -replace '\.class$', '' })
+    # 三個平台的安裝器只憑這兩個 package 判斷 classpath 前面的 jar 有沒有遊戲 class，修補別的 package 時那裡也要改
+    $outside = @($patchedClasses | Where-Object { $_ -cnotmatch '^(zombie|se/krka)/' })
+    if ($outside.Count) { throw "$id 修補了安裝器不檢查的 package：$($outside -join '、')" }
     $module = [ordered]@{ id=$id; name=$recipe.name; nameEn=$recipe.nameEn; version=$recipe.version; requires=@($recipe.requires); patchedClasses=$patchedClasses }
     if ($recipe.group) { $module.exclusiveGroup = $recipe.group }
     $modules += $module
