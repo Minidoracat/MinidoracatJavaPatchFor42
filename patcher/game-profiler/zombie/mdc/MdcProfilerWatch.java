@@ -244,13 +244,15 @@ final class MdcProfilerWatch implements Runnable {
      * 看到一半換了一幀或換了協程、讀到一半出錯，這一眼就當沒看，什麼都不改：時間、結束的幀都留給下一眼。
      */
     void look() {
-        long start = frameAt, clear = clearAt; // 先讀 frameAt 再看卡頓紀錄：上一幀要是卡了，這時一定寫好了
-        long gcBefore = clock.getAsLong(), gc = gcTotal(), began = clock.getAsLong();
+        long start = frameAt; // 先讀它再看清空和卡頓紀錄：上一幀要是卡了，這時一定寫好了
         boolean paused = LuaManager.debugthread != null && UIManager.defaultthread == LuaManager.debugthread; // 停在 Lua 除錯器裡：開發者自己停的
+        VarHandle.loadLoadFence();
+        if (start == 0 || frameAt != start) return; // 開著除錯工具：結束的幀等回到遊戲再收，那時才分得出是清空之前還是之後的。換了一幀：停在除錯器裡的可能是下一幀
+        long clear = clearAt, gcBefore = clock.getAsLong(), gc = gcTotal(), began = clock.getAsLong();
         StackTraceElement[] stack = null;
         long now = began;
         boolean due = false, doing = false, slow = false;
-        if (start != 0 && !paused) {
+        if (!paused) {
             if (!running()) return;
             now = clock.getAsLong();
             due = now - lastDoing >= DOING;
@@ -267,13 +269,12 @@ final class MdcProfilerWatch implements Runnable {
         long from = gcAt, cleaning = gcLast < 0 ? 0 : (gc - gcLast) * MS; // from 到 began 清記憶體停了多久
         gcAt = gcBefore;
         gcLast = gc;
-        for (long[] one = stuck.peek(); one != null && (start == 0 || one[0] < start); one = stuck.peek()) {
+        for (long[] one = stuck.peek(); one != null && one[0] < start; one = stuck.peek()) {
             stuck.poll();
             if (one[0] >= clear) keep(one[0], one[1], now, surely(cleaning, one[0], one[0] + one[1], from, began)); // 按下清空那一幀和它以前的都不要
             frame.clear();
             frameStart = 0;
         }
-        if (start == 0) return;
         if (start != frameStart) {
             frame.clear();
             frameStart = start;

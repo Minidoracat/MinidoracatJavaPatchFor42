@@ -113,6 +113,7 @@ public final class MdcProfilerWatchTest {
         };
         watch.look();
         watch.clock = () -> clock;
+        if (calls[0] < n) meanwhile.run(); // 沒看那麼多次時鐘就看完了：緊接著發生
     }
     private static Object peek(String name) { try { return field(MdcProfilerWatch.class, name).get(watch); } catch (Exception e) { throw new AssertionError(e); } }
     /** 新的一份，已經認識平常一幀 16 毫秒。 */
@@ -350,16 +351,18 @@ public final class MdcProfilerWatchTest {
 
     /** 沒在跑 Lua 時要停住主執行緒拿引擎堆疊：拿的當下換了一幀、拿失敗，這一眼整個不算；拿很久，那段時間算沒看到。 */
     private static void whileTakingTheStack() throws Exception {
-        for (boolean fails : new boolean[] { false, true }) {
+        for (String what : new String[] { "nothing", "next frame", "fails" }) for (boolean minute : new boolean[] { false, true }) {
             fresh(); pass(16); call(bad, 20d); unseen(4);
-            var engine = (Map<?, ?>) peek("engine");
-            String before = shares(engine);
+            field(MdcProfilerWatch.class, "lastDoing").set(watch, minute ? 0L : clock); // 為了最近一分鐘拿的，還是因為這一幀已經很久
+            field(MdcProfilerWatch.class, "lastEngine").set(watch, minute ? clock : 0L);
+            String before = stacks();
             lookWithStack(() -> {
-                if (fails) throw new IllegalStateException("no stack today");
-                unseen(10); frame();
+                if (what.equals("fails")) throw new IllegalStateException("no stack today");
+                if (what.equals("next frame")) { unseen(10); frame(); }
             });
-            require(shares(engine).equals(before), "a stack that was thrown away is not counted");
-            if (fails) { unseen(10); frame(); }
+            require(stacks().equals(before) == !what.equals("nothing"), "a stack is counted, a stack that was thrown away is not (" + what + ", " + minute + "): " + before + " / " + stacks());
+            if (what.equals("nothing")) continue;
+            if (what.equals("fails")) { unseen(10); frame(); }
             Map<String, Object> stall = only();
             expect(stall, "mod", "BadMod");
             require(decimal(stall, "ms") == 50 && Math.abs(decimal(stall, "modMs") - 34) < 0.01, "the last thing seen before it still counts: " + stall);
@@ -369,10 +372,13 @@ public final class MdcProfilerWatchTest {
         lookWithStack(() -> unseen(22)); call(badNow); frame();
         require(decimal(only(), "ms") == 66 && Math.abs(decimal(only(), "seenMs") - 44) < 0.01 && decimal(only(), "modMs") == 0, "nobody knows what ran while the stack was being taken: " + only());
     }
-    private static String shares(Map<?, ?> engine) throws Exception {
+    /** 引擎堆疊記進去的兩個地方：最近一分鐘各段幾次、看了多久；這一幀拿過幾次、各停在哪。 */
+    private static String stacks() throws Exception {
+        Map<?, ?> minute = (Map<?, ?>) peek("engine");
         long sum = 0;
-        for (Object each : engine.values()) sum += (long) field(each.getClass(), "sum").get(each);
-        return engine.keySet() + " " + sum;
+        for (Object each : minute.values()) sum += (long) field(each.getClass(), "sum").get(each);
+        Object seen = peek("seen"), frame = peek("frame");
+        return minute.keySet() + " " + sum + " " + field(seen.getClass(), "sum").get(seen) + " " + peek("engineLooks") + " " + field(frame.getClass(), "engine").get(frame);
     }
     /** 看一眼；拿引擎堆疊時先做這件事。拿失敗的例外由旁觀執行緒的迴圈接住，這裡也一樣。 */
     private static void lookWithStack(Runnable meanwhile) {
@@ -483,6 +489,16 @@ public final class MdcProfilerWatchTest {
         UIManager.defaultthread = lua.thread;
         calm(3, 16);
         require(stalls().isEmpty(), "stopped in the debugger, seen only once: " + stalls());
+        // 反過來：正要看就被換下去，那期間被 MOD 卡住的這一幀結束了，下一幀停在斷點。卡住的那一幀還是要留
+        for (int at = 1; at <= 3; at++) {
+            fresh(); call(bad, 60d);
+            interruptedAt(at, () -> { frame(); UIManager.defaultthread = LuaManager.debugthread; });
+            pass(400); frame();
+            UIManager.defaultthread = lua.thread;
+            calm(3, 16);
+            expect(only(), "mod", "BadMod");
+            require(decimal(only(), "ms") == 60, "only the frame before the breakpoint: " + only());
+        }
         LuaManager.debugthread = null;
         UIManager.defaultthread = before;
     }
@@ -654,6 +670,15 @@ public final class MdcProfilerWatchTest {
         interruptedAt(1, () -> { try { clearAt.set(watch, clock); } catch (IllegalAccessException e) { throw new AssertionError(e); } frame(); unseen(200); frame(); });
         stall = only();
         require(decimal(stall, "ms") == 200 && number(stall, "count") == 1, "cleared in the middle of a look: " + stall);
+        // 開著除錯工具時正在看，那期間玩家回到遊戲、按清空、又卡一次。離清空前那一次不到一秒、很久，都只留新的
+        for (int since : new int[] { 100, 3_000 }) for (int at = 1; at <= 3; at++) {
+            fresh(); call(bad, 120d); frame(); calm(3, 16); only();
+            field(MdcProfilerWatch.class, "frameAt").set(watch, 0L);
+            unseen(since);
+            interruptedAt(at, () -> { frame(); unseen(5); try { clearAt.set(watch, clock); } catch (IllegalAccessException e) { throw new AssertionError(e); } unseen(11); frame(); unseen(100); frame(); });
+            stall = only();
+            require(decimal(stall, "ms") == 100 && number(stall, "count") == 1, "back from the debug tool, cleared, then stuck: " + stall);
+        }
 
         // 整理到一半按清空：晚一步放上去的那份有以前的卡頓，不能交出去
         var on = field(MdcProfilerWatch.class, "on");
@@ -980,16 +1005,17 @@ public final class MdcProfilerWatchTest {
 
     private static void failureStaysInside() throws Exception {
         state(IngameState.class);
-        // 一連壞 199 眼又好，不停；一連 200 眼就停。還沒進遊戲時好的一眼看兩次時鐘、壞的看一次，數得準
+        // 一連壞 199 眼又好，不停；一連 200 眼就停。好的一眼看三次時鐘、壞的看一次，數得準
         MdcProfilerWatch.poll("on");
+        MdcProfiler.frame();
         AtomicInteger looks = new AtomicInteger();
         current().clock = () -> {
             int n = looks.incrementAndGet();
-            if (n > 402 || n % 201 != 200 && n % 201 != 0) throw new IllegalStateException("bad look " + n);
+            if (n > 404 || n % 202 != 0 && n % 202 < 200) throw new IllegalStateException("bad look " + n);
             return System.nanoTime();
         };
         await(() -> "failed".equals(MdcProfilerWatch.poll("on").get("code")), "two hundred bad looks in a row");
-        require(looks.get() == 602 && MdcProfilerWatch.poll("on").get("error").toString().contains("bad look 602"), "exactly two hundred in a row: " + looks + " " + MdcProfilerWatch.poll("on"));
+        require(looks.get() == 604 && MdcProfilerWatch.poll("on").get("error").toString().contains("bad look 604"), "exactly two hundred in a row: " + looks + " " + MdcProfilerWatch.poll("on"));
         // 旁觀的執行緒被別人打斷：也要說停了，不能悄悄不見
         MdcProfiler.onLuaReset();
         MdcProfilerWatch.poll("on");
@@ -1107,25 +1133,47 @@ public final class MdcProfilerWatchTest {
         for (var wrong : List.<Map<String, Object>>of(Map.of(), Map.of("at", began.getFirst() - 5_000), Map.of("count", 2), Map.of("mod", "WrongMod"), Map.of("seenMs", 40d))) {
             List<Map<String, Object>> changed = new ArrayList<>(found);
             if (!wrong.isEmpty() && !wrong.containsKey("at")) changed.remove(good);
-            Map<String, Object> stall = new java.util.HashMap<>(good);
-            stall.putAll(wrong);
-            changed.add(stall);
-            boolean noticed = false;
-            try { match(changed, began, clean); } catch (AssertionError e) { noticed = true; }
-            require(noticed, "the comparison itself misses " + wrong);
+            changed.add(like(good, wrong));
+            require(!fits(changed, began, clean), "the comparison itself misses " + wrong);
+        }
+        // 剛好看到一半：說不出是誰才對。受干擾的那一段：幾筆都可以，指到沒在跑的不行
+        List<Map<String, Object>> half = new ArrayList<>(found);
+        half.remove(good);
+        half.add(like(good, Map.of("kind", "unknown", "ms", 120d, "seenMs", 60d, "modMs", 60d)));
+        require(fits(half, began, clean), "exactly half seen, nobody named: " + half);
+        List<Long> later = new ArrayList<>(began);
+        List<Boolean> disturbed = new ArrayList<>(clean);
+        later.add(began.getLast() + 60_000);
+        disturbed.add(false);
+        for (String name : new String[] { began.size() % 2 == 0 ? "StallA" : "StallB", "QuietMod", "WrongMod" }) {
+            List<Map<String, Object>> changed = new ArrayList<>(found);
+            for (int i = 0; i < 2; i++) changed.add(like(good, Map.of("at", later.getLast() + 300 * i, "mod", name)));
+            require(fits(changed, later, disturbed) == !name.equals("WrongMod"), "named while the computer was disturbed: " + name);
         }
         MdcProfiler.onLuaReset();
         await(() -> threads() == 0, "watcher thread exit");
     }
 
-    /** 一次一筆，逐筆劃掉，最後不能剩；回各種判斷各幾次。受干擾的那幾次只劃掉它那段時間裡的。 */
+    private static Map<String, Object> like(Map<String, Object> stall, Map<String, Object> changes) {
+        Map<String, Object> copy = new java.util.HashMap<>(stall);
+        copy.putAll(changes);
+        return copy;
+    }
+    private static boolean fits(List<Map<String, Object>> found, List<Long> began, List<Boolean> clean) {
+        try { match(found, began, clean); return true; } catch (AssertionError e) { return false; }
+    }
+
+    /** 一次一筆，逐筆劃掉，最後不能剩；回各種判斷各幾次。受干擾的那幾次說不準有幾筆，但指名的只能是那時真的在跑的。 */
     private static Map<String, Integer> match(List<Map<String, Object>> found, List<Long> began, List<Boolean> clean) {
         List<Map<String, Object>> rest = new ArrayList<>(found);
         Map<String, Integer> verdicts = new java.util.TreeMap<>();
         for (int i = 0; i < began.size(); i++) {
             long at = began.get(i), next = i + 1 < began.size() ? began.get(i + 1) : Long.MAX_VALUE;
+            String who = i % 2 == 0 ? "StallA" : "StallB";
             if (!clean.get(i)) {
-                rest.removeIf(each -> number(each, "at") >= at - 60 && number(each, "at") < next - 60);
+                var during = rest.stream().filter(each -> number(each, "at") >= at - 60 && number(each, "at") < next - 60).toList();
+                for (var each : during) require(!each.get("kind").equals("mod") || List.of(who, "QuietMod").contains(each.get("mod")), "somebody who was not running: " + each);
+                rest.removeAll(during);
                 continue;
             }
             var mine = rest.stream().filter(each -> Math.abs(number(each, "at") - at) <= 60).toList();
@@ -1135,8 +1183,8 @@ public final class MdcProfilerWatchTest {
             require(number(stall, "count") == 1, "one frame, counted once: " + stall);
             String kind = (String) stall.get("kind");
             verdicts.merge(kind, 1, Integer::sum);
-            if (decimal(stall, "seenMs") * 2 > decimal(stall, "ms") && kind.equals("mod")) expect(stall, "mod", i % 2 == 0 ? "StallA" : "StallB");
-            else require(kind.equals("unknown") && decimal(stall, "modMs") * 2 < decimal(stall, "ms"), "not seen well enough to name anyone, or seen well enough to: " + stall);
+            if (decimal(stall, "seenMs") * 2 > decimal(stall, "ms") && kind.equals("mod")) expect(stall, "mod", who);
+            else require(kind.equals("unknown") && decimal(stall, "modMs") * 2 <= decimal(stall, "ms"), "not seen well enough to name anyone, or seen well enough to: " + stall);
         }
         require(rest.isEmpty(), "nothing else was listed: " + rest);
         return verdicts;
