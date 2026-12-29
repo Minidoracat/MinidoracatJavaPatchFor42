@@ -8,10 +8,12 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.LongSupplier;
 import java.util.function.ToLongFunction;
@@ -61,7 +63,7 @@ final class MdcProfilerWatch implements Runnable {
     private final Map<Prototype, String[]> labels = new IdentityHashMap<>();
     private final ArrayDeque<Stall> stalls = new ArrayDeque<>();
     private final Seen frame = new Seen();       // 目前這一幀看到的
-    private boolean debugged;                    // 這一幀停在 Lua 除錯器裡過
+    private final Set<Long> debugged = new HashSet<>(); // 停在 Lua 除錯器裡過的幀（幾點開始的）；收過就清掉
     private long frameStart, lastLook, lastBegan, lastEngine, cleared = clearAt; // lastLook＝上一眼讀完，lastBegan＝上一眼開始讀
     LongSupplier clock = System::nanoTime;       // 測試換成自己撥的
     private long gcFrame, gcLast = -1, gcAt;     // 清記憶體停住遊戲：確定在這一幀裡的、上一眼看到的累計（毫秒）與那時幾點
@@ -245,9 +247,8 @@ final class MdcProfilerWatch implements Runnable {
      */
     void look() {
         long start = frameAt; // 先讀它再看清空和卡頓紀錄：上一幀要是卡了，這時一定寫好了
-        boolean paused = LuaManager.debugthread != null && UIManager.defaultthread == LuaManager.debugthread; // 停在 Lua 除錯器裡：開發者自己停的
-        VarHandle.loadLoadFence();
-        if (start == 0 || frameAt != start) return; // 開著除錯工具：結束的幀等回到遊戲再收，那時才分得出是清空之前還是之後的。換了一幀：停在除錯器裡的可能是下一幀
+        if (start == 0) return; // 開著除錯工具：結束的幀等回到遊戲再收，那時才分得出是清空之前還是之後的
+        boolean paused = paused(start);
         long clear = clearAt, gcBefore = clock.getAsLong(), gc = gcTotal(), began = clock.getAsLong();
         StackTraceElement[] stack = null;
         long now = began;
@@ -259,8 +260,9 @@ final class MdcProfilerWatch implements Runnable {
             doing = due && nowSpot == null; // 時間到剛好在跑 Lua 就跳過這次，不順延：順延會偏向排在 Lua 後面的那段
             slow = nowSpot == null && (start != frameStart || engineLooks < 10) && now - lastEngine >= 8 * MS && now - start > Math.max(ENGINE_FROM, typical * 3 / 2);
             if (doing || slow) stack = GameWindow.gameThread.getStackTrace(); // 要停住主執行緒一下，所以少拿
-            if (frameAt != start) return;
+            paused = paused(start); // 看到一半才停進去的
         }
+        if (frameAt != start) return;
         // 從這裡起這一眼算數。先收結束的幀：它們最後那一段和這一眼用同一個時間判斷隔了多久
         if (clear != cleared) {
             cleared = clear;
@@ -279,12 +281,11 @@ final class MdcProfilerWatch implements Runnable {
             frame.clear();
             frameStart = start;
             engineLooks = 0;
-            debugged = false;
+            debugged.removeIf(each -> each < start);
             gcFrame = 0;
         }
         gcFrame += surely(cleaning, start, began, from, began);
-        if (paused) { // 這一幀不算
-            debugged = true;
+        if (paused) { // 停住的時間誰都不算
             lastLook = lastBegan = now;
             return;
         }
@@ -309,9 +310,18 @@ final class MdcProfilerWatch implements Runnable {
         if (now - viewedAt < VIEWING && (latest == null || latest.clear != clear || now - latest.at >= 900 * MS)) published = new Published(now, clear, view(now));
     }
 
-    /** from 到 to 之間停了 paused，確定落在 start～end 裡的有多少：這一段以外放得下的都先當成是別幀的。 */
+    /** 現在停在 Lua 除錯器裡（開發者自己停的）。讀完還是同一幀才算，不然停住的可能是下一幀；確定了就先記下這一幀，這一眼後來作廢也不會忘。 */
+    private boolean paused(long start) {
+        boolean paused = LuaManager.debugthread != null && UIManager.defaultthread == LuaManager.debugthread;
+        VarHandle.loadLoadFence();
+        if (!paused || frameAt != start) return false;
+        debugged.add(start);
+        return true;
+    }
+
+    /** from 到 to 之間停了 paused，確定落在 start～end 裡的有多少（end 不會晚於 to）：這一段以外放得下的都先當成是別幀的。 */
     private static long surely(long paused, long start, long end, long from, long to) {
-        return Math.max(0, paused - (to - from) + Math.max(0, Math.min(end, to) - Math.max(start, from)));
+        return Math.max(0, paused - (to - from) + Math.max(0, end - Math.max(start, from)));
     }
 
     /** 最近一分鐘換到現在這一秒，過期的清掉。沒看到東西時也要換：不然一分鐘以前的會一直當成最近。 */
@@ -449,8 +459,8 @@ final class MdcProfilerWatch implements Runnable {
 
     /** 一幀卡住了：把這一幀看到的收下來。 */
     private void keep(long start, long gap, long now, long gc) {
+        if (debugged.contains(start)) return;
         if (start != frameStart) { frame.clear(); frame.hole = gap; } // 這一幀一眼都沒看到
-        else if (debugged) return;
         else {
             gc += gcFrame;
             long tail = Math.max(0, start + gap - Math.max(start, lastLook));

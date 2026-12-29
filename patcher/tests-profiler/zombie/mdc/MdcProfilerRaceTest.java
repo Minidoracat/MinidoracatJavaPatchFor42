@@ -184,7 +184,8 @@ public final class MdcProfilerRaceTest {
                         "round " + round + ": four threads cannot stop like this, " + Arrays.toString(inner) + "/" + Arrays.toString(outer) + ": " + snapshot());
             }
             require(possible(new long[] { 10, 10, 10, 10 }, new long[] { 10, 11, 10, 10 }, 20, 2) && !possible(new long[] { 10, 10, 10, 10 }, new long[] { 10, 11, 10, 10 }, 20, 1)
-                    && !possible(new long[] { 10, 10, 10, 10 }, new long[] { 10, 11, 10, 10 }, 20, 10), "the check itself lets a lost region through");
+                    && !possible(new long[] { 10, 10, 10, 10 }, new long[] { 10, 11, 10, 10 }, 20, 10) && possible(new long[] { 10, 10, 10, 10 }, new long[] { 10, 11, 10, 10 }, 21, 8)
+                    && !possible(new long[] { 10, 10, 10, 10 }, new long[] { 10, 11, 10, 10 }, 21, 9), "the check itself lets a lost region through");
         } finally {
             for (Writer writer : writers) writer.quit = true;
             for (Writer writer : writers) writer.join();
