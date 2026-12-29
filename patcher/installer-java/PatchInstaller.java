@@ -614,7 +614,7 @@ public final class PatchInstaller {
         return set;
     }
 
-    private static final Pattern GAME_CLASS = Pattern.compile("(?i)(.*/)?(zombie|se/krka)/.*\\.class");
+    private static final Pattern GAME_CLASS = Pattern.compile("(?i)(.*/)?(zombie|se/krka)/.*\\.class/?"); // JVM 也認結尾多一條斜線的項目
 
     /**
      * classpath 上可能排在遊戲 jar 前面的別的 jar 會不會蓋掉遊戲的 class：讀得開、裡面沒有遊戲 package 的 class（含多版本 jar 的

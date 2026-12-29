@@ -977,7 +977,7 @@ public final class PatchInstallerTest {
         fresh();
         writeJar(root.resolve("PZOptimEngine.jar"), "com/pzoptimizer/PZOAgent.class");
         expect(0, "install", "--non-interactive", "--modules", STD);
-        for (String bad : List.of("zombie/iso/IsoChunk.class", "se/krka/kahlua/vm/KahluaThread.class", "META-INF/versions/25/zombie/core/Core.class")) {
+        for (String bad : GAME_CLASSES) {
             fresh();
             writeJar(root.resolve("PZOptimEngine.jar"), "com/pzoptimizer/PZOAgent.class");
             writeJar(root.resolve("bbb.jar"), "a/B.class", bad);
@@ -1058,6 +1058,10 @@ public final class PatchInstallerTest {
         Files.write(agent, new byte[] {1});
         Files.write(over, new byte[] {1});
     }
+
+    /** 排在遊戲 jar 前面就會蓋掉遊戲 class 的項目名稱；JVM 也認結尾多一條斜線的。 */
+    static final List<String> GAME_CLASSES = List.of("zombie/iso/IsoChunk.class", "se/krka/kahlua/vm/KahluaThread.class",
+            "META-INF/versions/25/zombie/core/Core.class", "zombie/core/Core.class/");
 
     static void writeJar(Path jar, String... entries) throws IOException {
         try (ZipOutputStream z = new ZipOutputStream(Files.newOutputStream(jar))) {
@@ -1853,7 +1857,17 @@ public final class PatchInstallerTest {
         eq(out.contains("PZ_Optimization"), false, "PZO is not PZ_Optimization");
         expect(0, "uninstall", "--non-interactive", "--all");
         eq(Files.readString(config), pzo, "PZO classpath round trip");
-        for (String bad : List.of("zombie/iso/IsoChunk.class", "se/krka/kahlua/vm/KahluaThread.class", "META-INF/versions/25/zombie/core/Core.class")) {
+        // 不認名字、不只看第一顆：另一個 MOD 的 jar 照樣放行，後面那顆有問題照樣擋
+        String two = pzo.replace("\"PZOptimEngine.jar\",", "\"PZOptimEngine.jar\",\"mods/Other Mod.jar\",");
+        for (String second : List.of("other/A.class", "zombie/core/Core.class")) {
+            fresh();
+            writeJar(root.resolve("PZOptimEngine.jar"), "com/pzoptimizer/PZOEntrypoint.class");
+            Files.createDirectories(root.resolve("mods"));
+            writeJar(root.resolve("mods/Other Mod.jar"), second);
+            Files.writeString(config, two);
+            expect(second.startsWith("zombie/") ? 7 : 0, "install", "--non-interactive", "--modules", STD);
+        }
+        for (String bad : GAME_CLASSES) {
             fresh();
             writeJar(root.resolve("PZOptimEngine.jar"), "com/pzoptimizer/PZOEntrypoint.class", bad);
             Files.writeString(config, pzo);
@@ -1867,10 +1881,14 @@ public final class PatchInstallerTest {
         }
         Files.writeString(config, pzo);
         expect(7, "install", "--non-interactive", "--modules", STD);
-        for (String entry : List.of("mods", "mods/*", "broken.jar")) {
+        for (String entry : List.of("mods", "mods/*", "broken.jar", "mods/projectzomboid.jar", "mods/a:b.jar")) {
             fresh();
             Files.createDirectories(root.resolve("mods"));
             writeJar(root.resolve("mods/clean.jar"), "a/B.class");
+            writeJar(root.resolve("mods/projectzomboid.jar"), "a/B.class");
+            if (java.io.File.separatorChar == '/') { // Windows 的檔名不能有冒號，那裡本來就打不開
+                writeJar(root.resolve("mods/a:b.jar"), "a/B.class");
+            }
             Files.write(root.resolve("broken.jar"), new byte[] {1});
             Files.writeString(config, pzo.replace("PZOptimEngine.jar", entry));
             expect(7, "install", "--non-interactive", "--modules", STD);

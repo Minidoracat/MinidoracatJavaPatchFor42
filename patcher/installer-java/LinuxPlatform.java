@@ -96,7 +96,8 @@ final class LinuxPlatform implements Platform {
         for (int k = 0; k < jarAt; k++) {
             String entry = j.classpath.get(k);
             // PZ_Optimization 的 AOT jar 不看內容，照舊擋
-            if (!".".equals(entry) && (PZOPT_CLASSPATH.matcher(entry).find() || !PatchInstaller.harmlessJar(root, entry))) {
+            if (!".".equals(entry) && (PZOPT_CLASSPATH.matcher(entry).find() || UNSURE_CLASSPATH.matcher(entry).find()
+                    || !PatchInstaller.harmlessJar(root, entry))) {
                 badBefore = true;
                 break;
             }
@@ -112,6 +113,12 @@ final class LinuxPlatform implements Platform {
 
     /** PZ_Optimization 放在 classpath 上的是 pzopt/aot/pzopt.jar；PZOptimEngine.jar 是另一個 MOD（PZO）的。 */
     private static final Pattern PZOPT_CLASSPATH = Pattern.compile("(?i)(^|[\\\\/])pzopt[\\\\/.]");
+
+    /**
+     * 不看內容就擋：agent 把 classpath 上第一個叫 projectzomboid.jar 的檔案當遊戲 jar，不管它在哪個資料夾；
+     * 冒號是 classpath 的分隔字元，JVM 會把這一項拆成兩個檔案。
+     */
+    private static final Pattern UNSURE_CLASSPATH = Pattern.compile("(?i)(^|/)projectzomboid\\.jar$|:");
 
     private static boolean hasPzoptClasspath(LauncherJson j) {
         return j.classpath != null && j.classpath.stream().anyMatch(c -> PZOPT_CLASSPATH.matcher(c).find());

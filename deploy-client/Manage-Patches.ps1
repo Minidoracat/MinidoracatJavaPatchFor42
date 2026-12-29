@@ -801,17 +801,20 @@ function Assert-NoOursElsewhere($launcher) {
 # META-INF/versions/）、也沒有用 Class-Path 再帶進別的 jar，才確定不會（PZO 的 PZOptimEngine.jar 就是這種）。
 # 資料夾、萬用字元、不存在、讀不到的一律當會；PZ_Optimization 的 AOT jar 不看內容，照舊擋。
 $PZOPT_CLASSPATH = '(^|[\\/])pzopt[\\/.]'
+# 不看內容就擋：agent 把 classpath 上第一個叫 projectzomboid.jar 的檔案當遊戲 jar，不管它在哪個資料夾；
+# 分號（classpath 的分隔字元）、\a.jar、D:a.jar 這些寫法，遊戲實際讀的檔案可能不是這裡打開的這一個。
+$UNSURE_CLASSPATH = '(^|[\\/])projectzomboid\.jar$|;|^[\\/](?![\\/])|^[a-z]:(?![\\/])'
 function Test-HarmlessJar([string]$gameRoot, [string]$entry) {
-    if ($entry -match $PZOPT_CLASSPATH) { return $false }
+    if ($entry -match $PZOPT_CLASSPATH -or $entry -match $UNSURE_CLASSPATH) { return $false }
     try {
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $zip = [System.IO.Compression.ZipFile]::OpenRead([System.IO.Path]::Combine($gameRoot, $entry))
         try {
             foreach ($e in $zip.Entries) {
-                if ($e.FullName -match '(^|/)(zombie|se/krka)/.*\.class$') { return $false }
+                if ($e.FullName -match '(^|/)(zombie|se/krka)/.*\.class/?$') { return $false } # JVM 也認結尾多一條斜線的項目
                 if ($e.FullName -ieq 'META-INF/MANIFEST.MF') {
                     $reader = New-Object System.IO.StreamReader($e.Open())
-                    try { if ($reader.ReadToEnd() -match '(?m)^Class-Path:') { return $false } } finally { $reader.Dispose() }
+                    try { if ($reader.ReadToEnd() -match '(^|[\r\n])Class-Path:') { return $false } } finally { $reader.Dispose() }
                 }
             }
         } finally { $zip.Dispose() }

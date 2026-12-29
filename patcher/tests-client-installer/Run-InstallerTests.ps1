@@ -1143,11 +1143,27 @@ try {
     $r = Invoke-Status $PkgV1
     Check ($r.Code -eq 0 -and $r.Out -notmatch 'aotCache' -and $r.Out -notmatch '驗證遊戲檔案的完整性') 'status 不把它說成 PZ_Optimization，也不叫人還原'
     $r = Invoke-UninstallAll $PkgV1
-    Check ($r.Code -eq 0 -and (Get-GameText $LAUNCHER_REL) -ceq $JSON_PZO -and (Test-GameFile $ENGINE)) '全部移除：啟動設定逐位元組回到 PZO 裝好的樣子'
+    Check ($r.Code -eq 0 -and (Get-GameText $LAUNCHER_REL) -ceq $JSON_PZO -and (Test-GameFile $ENGINE)) '全部移除：啟動設定回到 PZO 裝好的樣子'
+    # 不認名字、不只看第一顆：另一個 MOD 的 jar 照樣放行，後面那顆有問題照樣擋
+    $JSON_TWO = $JSON_PZO.Replace("`"$ENGINE`",", "`"$ENGINE`",`"mods/Other Mod.jar`",")
+    Reset-GameDir
+    New-OtherJar $ENGINE $ENGINE_ENTRIES
+    New-OtherJar 'mods/Other Mod.jar' ([ordered]@{ 'other/A.class' = 'x' })
+    Write-TextFile (GameFile $LAUNCHER_REL) $JSON_TWO
+    $r = Invoke-Install @('profiler') $PkgV1
+    Check ($r.Code -eq 0) '兩顆都沒有遊戲 class：裝得進去'
+    Reset-GameDir
+    New-OtherJar $ENGINE $ENGINE_ENTRIES
+    New-OtherJar 'mods/Other Mod.jar' ([ordered]@{ 'zombie/core/Core.class' = 'x' })
+    Write-TextFile (GameFile $LAUNCHER_REL) $JSON_TWO
+    $r = Invoke-Install @('profiler') $PkgV1
+    Check ($r.Code -eq 7) '第二顆帶遊戲 class：結束代碼 7'
     foreach ($bad in @(
             @{ Why = '帶遊戲 class'; Entries = [ordered]@{ 'com/pzoptimizer/A.class' = 'x'; 'zombie/iso/IsoChunk.class' = 'x' } },
             @{ Why = '帶 Kahlua class'; Entries = [ordered]@{ 'se/krka/kahlua/vm/KahluaThread.class' = 'x' } },
             @{ Why = '多版本 jar 裡帶遊戲 class'; Entries = [ordered]@{ 'META-INF/versions/25/zombie/core/Core.class' = 'x' } },
+            @{ Why = '遊戲 class 名稱結尾多一條斜線'; Entries = [ordered]@{ 'zombie/core/Core.class/' = '' } },
+            @{ Why = 'manifest 只用 CR 換行的 Class-Path'; Entries = [ordered]@{ 'META-INF/MANIFEST.MF' = "Manifest-Version: 1.0`rClass-Path: lib/other.jar`r`r"; 'a/B.class' = 'x' } },
             @{ Why = 'manifest 用 Class-Path 再帶進別的 jar'; Entries = [ordered]@{ 'META-INF/MANIFEST.MF' = "Manifest-Version: 1.0`r`nClass-Path: lib/other.jar`r`n`r`n"; 'a/B.class' = 'x' } })) {
         Reset-GameDir
         New-OtherJar $ENGINE $bad.Entries
@@ -1160,13 +1176,19 @@ try {
     Write-TextFile (GameFile $LAUNCHER_REL) $JSON_PZO
     $r = Invoke-Install @('profiler') $PkgV1
     Check ($r.Code -eq 7) '打不開的 jar：結束代碼 7'
-    foreach ($entry in 'mods', 'mods/*') {
+    # 最後三個指的都是存在、乾淨的 jar：擋的是寫法本身
+    foreach ($entry in 'mods', 'mods/*', 'mods/projectzomboid.jar', 'mods/a;b.jar', (GameFile 'mods/clean.jar').Substring(2).Replace('\', '/')) {
         Reset-GameDir
-        New-OtherJar 'mods/clean.jar' $ENGINE_ENTRIES
+        foreach ($rel in 'mods/clean.jar', 'mods/projectzomboid.jar', 'mods/a;b.jar') { New-OtherJar $rel $ENGINE_ENTRIES }
         Write-TextFile (GameFile $LAUNCHER_REL) $JSON_PZO.Replace('PZOptimEngine.jar', $entry)
         $r = Invoke-Install @('profiler') $PkgV1
-        Check ($r.Code -eq 7) "資料夾或萬用字元（$entry）：結束代碼 7"
+        Check ($r.Code -eq 7) "不確定是哪一個檔案的寫法（$entry）：結束代碼 7"
     }
+    Reset-GameDir
+    New-OtherJar 'mods/clean.jar' $ENGINE_ENTRIES
+    Write-TextFile (GameFile $LAUNCHER_REL) $JSON_PZO.Replace('PZOptimEngine.jar', (GameFile 'mods/clean.jar').Replace('\', '/'))
+    $r = Invoke-Install @('profiler') $PkgV1
+    Check ($r.Code -eq 0) '完整的絕對路徑：裝得進去'
     Reset-GameDir
     New-OtherJar $ENGINE $ENGINE_ENTRIES
     New-OtherJar 'pzopt/aot/pzopt.jar' ([ordered]@{ 'pzopt/Boot.class' = 'x' })
