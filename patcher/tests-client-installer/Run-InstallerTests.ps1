@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
     Run-InstallerTests.ps1 — deploy-client\Manage-Patches.ps1 的真實 CLI 往返測試
 
