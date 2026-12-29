@@ -276,7 +276,10 @@ public final class MdcProfilerBehaviorTest {
         require(((Number) snapshot().get("dropped")).longValue() == 2, "the 2049th source was not reported as dropped");
         // 全部同分：和完整排行的穩定排序一樣，取先出現的
         Object capture = field(MdcProfiler.class, "active").get(null);
-        for (Object source : (List<?>) field(capture.getClass(), "sources").get(capture)) field(source.getClass(), "inclusiveNs").setLong(source, 5);
+        for (Object source : (List<?>) field(capture.getClass(), "sources").get(capture)) {
+            Object tally = field(source.getClass(), "first").get(source);
+            field(tally.getClass(), "inclusiveNs").setLong(tally, 5);
+        }
         singleRowMatchesFullRanking(MdcProfiler.MAX_SOURCES);
         require(row("early.lua").equals(rows().getFirst()), "equal sources lost their order");
         Path directory = output();
