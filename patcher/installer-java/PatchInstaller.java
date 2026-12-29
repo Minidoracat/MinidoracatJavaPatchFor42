@@ -619,13 +619,18 @@ public final class PatchInstaller {
     /**
      * classpath 上可能排在遊戲 jar 前面的別的 jar 會不會蓋掉遊戲的 class：讀得開、裡面沒有遊戲 package 的 class（含多版本 jar 的
      * META-INF/versions/）、也沒有用 Class-Path 再帶進別的 jar，才確定不會（PZO 的 PZOptimEngine.jar 就是這種）。
-     * 資料夾、不存在、讀不到的一律當會。
+     * 資料夾、不存在、讀不到的一律當會。有兩種寫法不看內容就當會：檔名和遊戲 jar 一樣（agent 把 classpath 上第一個叫這個名字的
+     * 當遊戲 jar，不管它在哪個資料夾）、有冒號（classpath 的分隔字元，JVM 會把這一項拆成兩個檔案）。
      */
     static boolean harmlessJar(Path root, String entry) {
-        try (JarFile z = new JarFile(root.resolve(entry).toFile(), false)) {
-            Manifest m = z.getManifest();
-            return (m == null || m.getMainAttributes().getValue(Attributes.Name.CLASS_PATH) == null)
-                    && z.stream().noneMatch(e -> GAME_CLASS.matcher(e.getName()).matches());
+        try {
+            Path jar = root.resolve(entry);
+            if (entry.indexOf(':') >= 0 || jar.getFileName().toString().equalsIgnoreCase("projectzomboid.jar")) return false;
+            try (JarFile z = new JarFile(jar.toFile(), false)) {
+                Manifest m = z.getManifest();
+                return (m == null || m.getMainAttributes().getValue(Attributes.Name.CLASS_PATH) == null)
+                        && z.stream().noneMatch(e -> GAME_CLASS.matcher(e.getName()).matches());
+            }
         } catch (IOException | RuntimeException e) {
             return false;
         }

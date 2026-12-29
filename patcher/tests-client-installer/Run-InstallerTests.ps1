@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
     Run-InstallerTests.ps1 — deploy-client\Manage-Patches.ps1 的真實 CLI 往返測試
 
@@ -1176,14 +1176,19 @@ try {
     Write-TextFile (GameFile $LAUNCHER_REL) $JSON_PZO
     $r = Invoke-Install @('profiler') $PkgV1
     Check ($r.Code -eq 7) '打不開的 jar：結束代碼 7'
-    # 最後三個指的都是存在、乾淨的 jar：擋的是寫法本身
-    foreach ($entry in 'mods', 'mods/*', 'mods/projectzomboid.jar', 'mods/a;b.jar', (GameFile 'mods/clean.jar').Substring(2).Replace('\', '/')) {
-        Reset-GameDir
-        foreach ($rel in 'mods/clean.jar', 'mods/projectzomboid.jar', 'mods/a;b.jar') { New-OtherJar $rel $ENGINE_ENTRIES }
-        Write-TextFile (GameFile $LAUNCHER_REL) $JSON_PZO.Replace('PZOptimEngine.jar', $entry)
-        $r = Invoke-Install @('profiler') $PkgV1
-        Check ($r.Code -eq 7) "不確定是哪一個檔案的寫法（$entry）：結束代碼 7"
-    }
+    # 除了前兩個，指的都是存在、乾淨的 jar：擋的是寫法本身。最後兩個從安裝器所在的磁碟機、資料夾算起
+    Push-Location -LiteralPath $TempRoot
+    try {
+        $fromRoot = $GameDir.Substring(2).Replace('\', '/') + '/mods/clean.jar'
+        $fromFolder = $GameDir.Substring(0, 2) + (Split-Path -Leaf $GameDir) + '/mods/clean.jar'
+        foreach ($entry in 'mods', 'mods/*', 'mods/projectzomboid.jar', 'mods\ProjectZomboid.jar', 'mods/a;b.jar', 'mods/clean.jar ', $fromRoot, $fromFolder) {
+            Reset-GameDir
+            foreach ($rel in 'mods/clean.jar', 'mods/projectzomboid.jar', 'mods/a;b.jar') { New-OtherJar $rel $ENGINE_ENTRIES }
+            Write-TextFile (GameFile $LAUNCHER_REL) $JSON_PZO.Replace('PZOptimEngine.jar', $entry.Replace('\', '\\'))
+            $r = Invoke-Install @('profiler') $PkgV1
+            Check ($r.Code -eq 7 -and $r.Out -match '驗證遊戲檔案的完整性') "不確定是哪一個檔案的寫法（$entry）：結束代碼 7"
+        }
+    } finally { Pop-Location }
     Reset-GameDir
     New-OtherJar 'mods/clean.jar' $ENGINE_ENTRIES
     Write-TextFile (GameFile $LAUNCHER_REL) $JSON_PZO.Replace('PZOptimEngine.jar', (GameFile 'mods/clean.jar').Replace('\', '/'))

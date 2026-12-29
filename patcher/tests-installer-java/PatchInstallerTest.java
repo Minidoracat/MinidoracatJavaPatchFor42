@@ -973,9 +973,10 @@ public final class PatchInstallerTest {
         Files.delete(root.resolve("aaa.jar"));
         expect(0, "install", "--non-interactive", "--modules", STD);
 
-        // 同資料夾有別的 jar：確定沒有遊戲 class 才放行（PZO 的 PZOptimEngine.jar），擋下時只列有問題的
+        // 同資料夾有別的 jar：確定沒有遊戲 class 才放行（PZO 的 PZOptimEngine.jar），不認名字；擋下時只列有問題的
         fresh();
         writeJar(root.resolve("PZOptimEngine.jar"), "com/pzoptimizer/PZOAgent.class");
+        writeJar(root.resolve("Other Mod.jar"), "other/A.class");
         expect(0, "install", "--non-interactive", "--modules", STD);
         for (String bad : GAME_CLASSES) {
             fresh();
@@ -984,6 +985,12 @@ public final class PatchInstallerTest {
             expect(7, "install", "--non-interactive", "--modules", STD);
             has("bbb.jar");
             eq(out.contains("PZOptimEngine.jar"), false, "only the conflicting jar is named");
+        }
+        if (java.io.File.separatorChar == '/') { // 不看內容就擋的寫法；Windows 的檔名不能有冒號
+            fresh();
+            writeJar(root.resolve("extra:other.jar"), "a/B.class");
+            expect(7, "install", "--non-interactive", "--modules", STD);
+            has("extra:other.jar");
         }
     }
 
@@ -1881,11 +1888,12 @@ public final class PatchInstallerTest {
         }
         Files.writeString(config, pzo);
         expect(7, "install", "--non-interactive", "--modules", STD);
-        for (String entry : List.of("mods", "mods/*", "broken.jar", "mods/projectzomboid.jar", "mods/a:b.jar")) {
+        for (String entry : List.of("mods", "mods/*", "broken.jar", "mods/projectzomboid.jar", "mods/projectzomboid.jar//", "mods/ProjectZomboid.jar", "mods/a:b.jar")) {
             fresh();
             Files.createDirectories(root.resolve("mods"));
             writeJar(root.resolve("mods/clean.jar"), "a/B.class");
             writeJar(root.resolve("mods/projectzomboid.jar"), "a/B.class");
+            writeJar(root.resolve("mods/ProjectZomboid.jar"), "a/B.class"); // 不分大小寫的磁碟上就是上面那個
             if (java.io.File.separatorChar == '/') { // Windows 的檔名不能有冒號，那裡本來就打不開
                 writeJar(root.resolve("mods/a:b.jar"), "a/B.class");
             }
