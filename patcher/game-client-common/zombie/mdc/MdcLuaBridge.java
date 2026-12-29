@@ -50,6 +50,11 @@ public final class MdcLuaBridge {
         }
     }
 
+    @LuaMethod(name = "mdcProfilerWatch", global = true)
+    public KahluaTable watch(String want) {
+        return table(MdcPatchRuntime.canProfile() ? MdcProfilerWatch.poll(want) : unavailable());
+    }
+
     private static Map<String, Object> unavailable() {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("ok", false);

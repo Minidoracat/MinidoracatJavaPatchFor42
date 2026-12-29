@@ -283,6 +283,7 @@ public final class MdcProfiler {
      * 這裡跑在主迴圈上：自己出錯只作廢這一輪的幀摘要，不影響遊戲與 Lua 統計。
      */
     static void frame() {
+        MdcProfilerWatch.frame();
         if (!frameHookObserved) frameHookObserved = true;
         Capture capture = active;
         if (capture == null) return;
@@ -412,6 +413,7 @@ public final class MdcProfiler {
     }
 
     public static void onLuaReset() {
+        MdcProfilerWatch.drop();
         Capture capture = active;
         if (capture != null) finish(capture, "lua-reset", "Lua environment was reset during capture.");
     }
@@ -498,9 +500,7 @@ public final class MdcProfiler {
         Source known = capture.byPrototype.get(prototype);
         if (known != null) return known;
         if (capture.skipped.containsKey(prototype) || overdue(capture)) return null;
-        se.krka.kahlua.vm.ChunkOrigin origin = prototype.origin;
-        String file = origin != null && origin.filename() != null ? origin.filename()
-                : origin != null && origin.file() != null ? origin.file() : "<unknown>";
+        String file = fileOf(prototype);
         String name = prototype.name == null ? "" : prototype.name;
         boolean internal = contains(file, "MinidoracatDevProfiler");
         boolean skipInternal = internal && !contains(capture.filter, "DevProfiler");
@@ -518,23 +518,30 @@ public final class MdcProfiler {
             capture.dropped++;
             return null;
         }
-        String normalized = file.replace('\\', '/');
-        String mod = "vanilla";
-        int mods = normalized.indexOf("/mods/");
-        if (mods >= 0) {
-            int begin = mods + 6;
-            int slash = normalized.indexOf('/', begin);
-            if (slash > begin) {
-                mod = normalized.substring(begin, slash);
-                normalized = normalized.substring(slash + 1);
-            }
-        }
+        String[] place = place(file);
         if (events != null) name = events.getFirst() + (events.size() == 1 ? "" : " +" + (events.size() - 1));
         int line = prototype.lines != null && prototype.lines.length > 0 ? Math.max(0, prototype.lines[0]) : 0;
-        Source source = new Source(clean(mod, 120), clean(normalized, 512), line, clean(name, 120));
+        Source source = new Source(place[0], place[1], line, clean(name, 120));
         capture.byPrototype.put(prototype, source);
         capture.sources.add(source);
         return source;
+    }
+
+    static String fileOf(Prototype prototype) {
+        se.krka.kahlua.vm.ChunkOrigin origin = prototype.origin;
+        return origin != null && origin.filename() != null ? origin.filename()
+                : origin != null && origin.file() != null ? origin.file() : "<unknown>";
+    }
+
+    /** {MOD 資料夾名, 它底下的路徑}；不在 mods 資料夾裡的是 vanilla 和原本的路徑。 */
+    static String[] place(String file) {
+        String path = file.replace('\\', '/'), mod = "vanilla";
+        int mods = path.indexOf("/mods/"), slash = mods < 0 ? -1 : path.indexOf('/', mods + 6);
+        if (slash > mods + 6) {
+            mod = path.substring(mods + 6, slash);
+            path = path.substring(slash + 1);
+        }
+        return new String[] { clean(mod, 120), clean(path, 512) };
     }
 
     private static void ensureWorker() {
@@ -726,7 +733,7 @@ public final class MdcProfiler {
         return false;
     }
 
-    private static String clean(String value, int limit) {
+    static String clean(String value, int limit) {
         String result = value.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ');
         if (result.length() <= limit) return result;
         // 不切開代理對：剩半個字元的字串寫不成 UTF-8，整份 summary.csv 會跟著失敗
