@@ -1202,19 +1202,15 @@ public final class MdcProfilerWatchTest {
         later.add(began.getLast() + 60_000);
         disturbed.add(false);
         String running = began.size() % 2 == 0 ? "StallA" : "StallB";
-        // 剛好看到一半、那一半都是 MOD：說不出是誰才對。看到四分之三就該說得出來；MOD 也不可能比看到的還久
-        Map<String, Object> half = like(good, Map.of("kind", "unknown", "ms", 120d));
+        // 剛好看到一半、那一半都是 MOD：說不出是誰才對。看到四分之三就該說得出來、MOD 不可能比看到的還久、也不能帶任何一個指名的欄位；受干擾的那一段也一樣
+        Map<String, Object> half = like(good, Map.of("kind", "unknown", "ms", 120d, "seenMs", 60d, "modMs", 60d));
         half.keySet().removeAll(NAMES);
-        for (double[] each : new double[][] { { 60, 60 }, { 90, 60 }, { 60, 61 }, { 40, 80 }, { 59, 60 } }) {
-            half.putAll(Map.of("seenMs", each[0], "modMs", each[1]));
-            require(fits(instead(found, good, half), began, clean) == (each[0] == each[1]), "one half of it: " + half);
-        }
-        // 無法判定的不能帶任何一個指名的欄位，受干擾的那一段也一樣
-        half.putAll(Map.of("seenMs", 60d, "modMs", 60d));
-        require(fits(instead(found, null, like(half, Map.of("at", later.getLast()))), later, disturbed), "could not tell while the computer was disturbed");
-        for (String key : NAMES) {
-            Map<String, Object> named = like(half, Map.of(key, key.equals("who") ? List.of() : running));
-            require(!fits(instead(found, good, named), began, clean) && !fits(instead(found, null, like(named, Map.of("at", later.getLast()))), later, disturbed), "could not tell, yet it has " + key);
+        for (var change : List.<Map<String, Object>>of(Map.of(),
+                Map.of("seenMs", 90d), Map.of("modMs", 61d), Map.of("seenMs", 40d, "modMs", 80d), Map.of("seenMs", 59d),
+                Map.of("mod", running), Map.of("file", "a.lua"), Map.of("line", 1), Map.of("name", "f"), Map.of("spotMs", 60d), Map.of("who", List.of()))) {
+            Map<String, Object> each = like(half, change);
+            require(fits(instead(found, good, each), began, clean) == change.isEmpty(), "the comparison itself: " + each);
+            require(fits(instead(found, null, like(each, Map.of("at", later.getLast()))), later, disturbed) == change.isEmpty(), "the comparison itself, while the computer was disturbed: " + each);
         }
         // 受干擾的那一段：幾筆都可以，提到沒在跑的不行
         for (String name : new String[] { running, "QuietMod", "WrongMod" }) for (boolean several : new boolean[] { false, true }) {
@@ -1253,6 +1249,8 @@ public final class MdcProfilerWatchTest {
         changed.add(added);
         return changed;
     }
+    /** 看到一半以上。 */
+    private static boolean seen(Map<String, Object> stall) { return decimal(stall, "seenMs") * 2 > decimal(stall, "ms"); }
     private static boolean fits(List<Map<String, Object>> found, List<Long> began, List<Boolean> clean) {
         try { match(found, began, clean); return true; } catch (AssertionError e) { return false; }
     }
@@ -1261,7 +1259,9 @@ public final class MdcProfilerWatchTest {
     private static Map<String, Integer> match(List<Map<String, Object>> found, List<Long> began, List<Boolean> clean) {
         List<Map<String, Object>> rest = new ArrayList<>(found);
         Map<String, Integer> verdicts = new java.util.TreeMap<>();
-        for (var each : found) require(!each.get("kind").equals("unknown") || java.util.Collections.disjoint(each.keySet(), NAMES), "could not tell, yet names somebody: " + each);
+        for (var each : found)
+            require(!each.get("kind").equals("unknown") || java.util.Collections.disjoint(each.keySet(), NAMES)
+                    && decimal(each, "modMs") <= decimal(each, "seenMs") && (!seen(each) || decimal(each, "modMs") * 2 < decimal(each, "ms")), "could not tell, yet names somebody or saw enough to: " + each);
         for (int i = 0; i < began.size(); i++) {
             long at = began.get(i), next = i + 1 < began.size() ? began.get(i + 1) : Long.MAX_VALUE;
             String who = i % 2 == 0 ? "StallA" : "StallB";
@@ -1278,9 +1278,8 @@ public final class MdcProfilerWatchTest {
             require(number(stall, "count") == 1, "one frame, counted once: " + stall);
             String kind = (String) stall.get("kind");
             verdicts.merge(kind, 1, Integer::sum);
-            boolean seen = decimal(stall, "seenMs") * 2 > decimal(stall, "ms");
-            if (seen && kind.equals("mod")) expect(stall, "mod", who);
-            else require(kind.equals("unknown") && decimal(stall, "modMs") <= decimal(stall, "seenMs") && (!seen || decimal(stall, "modMs") * 2 < decimal(stall, "ms")), "not seen well enough to name anyone, or seen well enough to: " + stall);
+            if (seen(stall) && kind.equals("mod")) expect(stall, "mod", who);
+            else require(kind.equals("unknown"), "not seen well enough to name anyone: " + stall);
         }
         require(rest.isEmpty(), "nothing else was listed: " + rest);
         return verdicts;
