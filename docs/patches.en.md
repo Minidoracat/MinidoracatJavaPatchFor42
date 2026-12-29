@@ -8326,6 +8326,49 @@ Console (one line when the first animal that died while away shows up; the first
 
 ---
 
+<a id="2fa"></a>
+## 2fa. Cars parked in a reset area are read back on its first load (W144, server, default on)
+
+**Symptom**: with the server stopped, an admin moves the map files of an area away so that it generates again (common after a map mod update); the vehicle database is left alone. After the restart, the first player to arrive does not see the cars that were parked there and thinks they were wiped. Once nobody is around, the area unloads and someone comes back, the cars are there again. Until then someone else can park in the same spot, and when the old car returns the two overlap. For dedicated servers, 42.23.0.
+
+**Root cause**: cars are stored in `vehicles.db`, not in the map files. When the server loads a cell of 8×8 chunks, `ServerMap$ServerCell.loadVehicles` looks for cars only in chunks that have a save file (`!chunk.isNewChunk()`); a chunk whose map file was moved away counts as never visited and is skipped. Yet slightly earlier in the same load, `IsoChunk.doLoadGridsquare` does recognise such a chunk: at startup every car in the database marks its chunk as seen (`isChunkSeen`), and a seen chunk gets no new vanilla cars. Put together, the chunk gets no new cars and nobody looks for the old ones. Unloading the area writes a map file, so the second load finds them.
+
+**Surgery** (1 patch site, `expectedHits` 1): the only `isNewChunk` in `loadVehicles` is redirected with the same shape to `RefreshedChunkVehicles.isNewChunk`. A chunk without a map file that was marked at startup, or that has been through here during this server run, answers "not new" and goes through vanilla's lookup; every other new chunk still answers "new" and costs no database query. The rules for generating new cars are untouched.
+
+Asking `isChunkSeen` here does not work: `Load2` first runs `doLoadGridsquare` for all 64 chunks of the cell and each one ends by marking its chunk, so by the time `loadVehicles` runs the answer is always yes. The helper therefore keeps two sets: a copy of vanilla's, made in the first pass of the main loop before any cell has loaded (through the hook of the W15 watchdog at the start of every pass, regardless of its switch), and the chunks that have passed through here during this server run. A new chunk that has no car and has not been through here is not looked up, with one exception: where X is negative (the generated wilderness west of the official map) the keys in vanilla's record lose the Y part, so in the columns there that held a car at startup (a column is 8 tiles wide) every new chunk costs one empty query on its first load, on the background thread. The helper does not read `vehicles.db` itself, because the main thread would compete for the lock with the saves of vanilla's background thread, and vanilla does not retry a save that loses.
+
+**Why nobody gets two**: everything after the decision is vanilla's path for chunks with a save file. The background thread reads the cars, and before the main thread adds one to the world, `QueueLoadChunk.processMain` checks its database ID with `isVehicleLoaded` and drops cars that are already there; if the chunk has unloaded or a newer query has been queued, the old one is discarded. Cars generated just now are safe too: vanilla registers the ID before it writes the car to the database.
+
+**Not covered** (all of these already happen in vanilla for chunks that have a save file):
+- When a car's data cannot be read (for example a trailer with an animal from a mod that has been removed), vanilla deletes that row from the database. After a reset vanilla only gets there on the second load, now it happens on the first. Back up `vehicles.db` before resetting an area and start the server with all mods in place.
+- Cars are read on a background thread, so the chunk is visible slightly before its cars. Parking in the same spot in exactly that time still makes them overlap.
+- If a car is scrapped or moved after the query was sent, the old data from that query can bring it back once.
+- When a query is discarded because someone drove through at speed, animals in a livestock trailer that had already been read can stay registered.
+- During one server run, a car stored into a chunk that nobody has ever visited and that held no car at startup (for example moved there by an admin tool): the chunk is not marked, so as in vanilla the car is found only on the second load. The next server start marks it.
+- Map files that are damaged rather than missing: 42.23.0 does not generate such a chunk again by itself, so it never takes this path.
+
+Console (one line in the first pass of the main loop after startup; the first 20 chunks looked up are printed one by one, after that at most one line every 5 minutes; all numbers are totals since the server started):
+
+```text
+[MinidoracatJavaPatch][RefreshedChunkVehicles] 首次生效（-Dmdc.refreshedChunkVehicles=0|off 照原版）mode=<on known=N|failed|off>
+[MinidoracatJavaPatch][RefreshedChunkVehicles] lookup chunk=<x>,<y> queried=N fresh=N chunks=N anomalies=N
+```
+
+`known` is the number of marked chunks that were copied (with negative X a whole column counts once); `queried` counts chunks without a map file that were marked and therefore looked up; `fresh` counts new chunks that were skipped as in vanilla; `chunks` is the total that passed through. `mode=failed` means vanilla's record could not be read: this server run behaves like vanilla and `anomalies` is 1.
+
+**Switch**: `-Dmdc.refreshedChunkVehicles=0|off` restores vanilla; default on (also for unknown values); needs a restart.
+
+**Gates and verification**:
+- SmokeCheck: the reason to exist (vanilla skips `loadChunkMain` when `isNewChunk` is true; turns red once TIS changes that, with a negative control); SHA locks on the bodies of 19 vanilla methods along this path; `doLoadGridsquare` asks for the mark first, generates cars only without it and sets it last, and the whole cell is done before `loadVehicles` runs; `preupdate`, `Load2`, `loadVehicles`, `loadChunkMain`, `setChunkSeen` and `VehiclesDB2.init` are each referenced in exactly one place in the whole game jar; startup finishes reading the vehicle database before the main loop, and the copy is made before the watchdog checks its switch; name and type of the two fields read by reflection; after surgery only that one site differs and the other `ServerCell` methods are unchanged; only the copy and the logging in the helper have a catch, with negative controls.
+- `RefreshedChunkVehiclesTest` (`build.ps1` [9zzzn/10]; five JVMs: on, logthrow, broken, off and the vanilla jar; each checks its own argv and where its classes came from, and the on run has the watchdog switched off): the real `ServerCell.loadVehicles` and the real `VehiclesDB2.init` reading a `vehicles.db` in a temp folder; the test looks at which chunks vanilla itself puts in the queue (that is, which chunks get a lookup; whether the cars really come back is for the in-game test). A marked chunk without a map file is queued exactly once, and two neighbouring cells each queue their own; chunks that were not marked and are visited for the first time are not queued, including those in the first cell after startup, in the next cell of the same column with negative X and in a cell with negative Y; with negative X, a column that held a car at startup queues 8 in every cell; a cell with save files queues the same 64 chunks in the same order as vanilla, compared one by one; mixed cells take both paths; a map file that disappears again during the same server run is queued as well. Off, the vanilla jar and an unreadable vanilla record queue nothing; a logger that throws on every write does not stop the lookups, and an `OutOfMemoryError` is not swallowed.
+- Cost (micro-benchmark on the build machine, 3 runs, other work running at the same time): 3.0–4.0 µs median for a cell of 64 chunks, against 0.5–2.7 µs in vanilla; 18–25 µs at the 99th percentile; over 190,000 chunks in a row, the few calls in which the record grows took 0.6–0.9 ms at most. The copy is made in the first pass of the main loop after startup: 13–25 ms with 20,000 marked chunks, once. The extra database queries run on the background thread, 0.15–0.21 ms median each for a chunk that has a car, including reading the car's data (20,000 cars, 117 MB).
+
+**Deployment**: the manifest gains `zombie/mdc/RefreshedChunkVehicles.class` and `zombie/network/ServerMap$ServerCell.class` (105 patched classes, 357 patch sites, 144 helpers). Server package only.
+
+**Retirement**: re-evaluate when TIS looks for cars in marked chunks as well, that is, when the reason to exist or a SHA lock in SmokeCheck turns red. To remove: delete `patcher/game/zombie/mdc/RefreshedChunkVehicles.java` and `patcher/tests/refreshed-chunk-vehicles`; the `ServerMap$ServerCell` ClassPatch in `PatchConfig`; one entry in the helper list and [9zzzn/10] in `build.ps1`; `checkRefreshedChunkVehicles` (with its call), `skipsWhenNew`, `refreshedChunkViolations` and `REFRESHED_CHUNK_LOCKED` in SmokeCheck; one line each in `MainLoopWatchdog.tick` and `patcher/tests-listing/run.ps1`; the README files, `docs/catalog*.md` (the row and the three numbers at the top) and this section.
+
+---
+
 <a id="3"></a>
 ## 3. Post-deployment verification checklist
 

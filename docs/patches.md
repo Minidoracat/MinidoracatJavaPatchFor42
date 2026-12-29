@@ -7443,6 +7443,49 @@ console（第一隻補算死掉的動物出現時印一行；前 20 次補送逐
 
 ---
 
+<a id="2fa"></a>
+## 2fa. 重置過的區域，第一次載入就讀回停在那裡的車（W144，server，預設 on）
+
+**症狀**：服主關機後把某一帶的地圖檔移走，讓那一帶重新生成（地圖 MOD 換版後常這樣做），車輛資料庫沒動。開服後第一個到的人看不到原本停在那裡的車，會以為車被刷掉；等那一帶沒人、卸載後再有人來，車又出現了。看不到的這段時間，別人可以把車停到同一個位置，舊車回來時兩台疊在一起。適用專用伺服器，42.23.0。
+
+**根因**：車存在 `vehicles.db`，不在地圖檔裡。伺服器載入一個載入格（8×8 個區塊）時，`ServerMap$ServerCell.loadVehicles` 只替有存檔的區塊到資料庫找車（`!chunk.isNewChunk()`）；地圖檔被移走的區塊當成從沒去過，不找。但同一次載入稍早，`IsoChunk.doLoadGridsquare` 已經認得這種區塊：開服時資料庫的每一列車都會把所在的區塊登記成「去過」（`isChunkSeen`），登記過的不再生成原版的車。兩邊合起來，這個區塊既沒有新車、也沒有人去找舊車。那一帶卸載時存了地圖檔，第二次載入才找得到。
+
+**手術**（1 個命中點，`expectedHits` 1）：`loadVehicles` 唯一的 `isNewChunk` 同形改道 `RefreshedChunkVehicles.isNewChunk`。沒有地圖檔、但開服時登記過或這次開服走過的區塊回答「不是新的」，照原版的路去找車；其餘的新區塊照樣回答「是新的」，不查資料庫。生成新車的規則完全沒動。
+
+不能直接問 `isChunkSeen`：`Load2` 先跑完整格 64 個區塊的 `doLoadGridsquare`，每一個最後都會標成去過，輪到 `loadVehicles` 時一律是真。所以另外記兩份：主迴圈第一圈、還沒有任何載入格時抄下的原版那份（借用看門狗 W15 每圈最前面的掛點，不受它的開關影響），和這次開服走過這裡的區塊。沒有車、也沒走過的全新區塊不查，只有一個例外：原版那份記區塊用的鍵，在 X 是負數的地方（正式地圖以西，由遊戲自動生成的荒野）分不出 Y，所以那裡開服時有車的那幾欄（一欄寬 8 格），每個全新區塊第一次載入會多查一次空的，在背景執行緒。不直接讀 `vehicles.db`，是因為主執行緒會和原版背景執行緒的存檔搶鎖，搶輸的那次存檔原版不會重試。
+
+**為什麼不會多一台**：查到之後走的全是原版有存檔的區塊那條路。背景執行緒讀出車，主執行緒的 `QueueLoadChunk.processMain` 加進世界之前用資料庫編號檢查 `isVehicleLoaded`，已經在世界裡的丟掉；區塊已經卸載，或又排了新的查詢，舊的那次作廢。剛生成的車也擋得掉：原版生車時先登記編號、才寫資料庫。
+
+**不處理的**（都是原版有存檔的區塊本來就會碰到的）：
+- 車的資料讀不出來（例如拖車裡的動物來自已經移除的 MOD）時，原版會把那一列從資料庫刪掉。原版刷新後要到第二次載入才會走到，現在第一次就會。重置地圖前先備份 `vehicles.db`，開服時保持 MOD 齊全。
+- 車由背景執行緒讀，區塊先看得到、車晚一點才出現。剛好在這段時間把別的車停到同一個位置，還是會疊在一起。
+- 查詢已經送出、車才被拆掉或移走，那次查到的舊資料可能讓它再出現一次。
+- 高速穿過、查詢作廢時，已經讀出來的牲畜拖車裡的動物，登記可能留著。
+- 同一次開服裡，車被存進一個從沒有人去過、資料庫開服時也沒有車的區塊（例如被管理工具移過去）：沒登記過，照原版要第二次載入才找得到。下次開服就會登記。
+- 地圖檔壞掉、不是不見：42.23.0 不會自己重新生成那個區塊，不走這條路。
+
+console（開服後主迴圈第一圈印一行；前 20 個找車的區塊逐個印，之後每 5 分鐘最多一行，數字都是開服以來的累計）：
+
+```text
+[MinidoracatJavaPatch][RefreshedChunkVehicles] 首次生效（-Dmdc.refreshedChunkVehicles=0|off 照原版）mode=<on known=N|failed|off>
+[MinidoracatJavaPatch][RefreshedChunkVehicles] lookup chunk=<x>,<y> queried=N fresh=N chunks=N anomalies=N
+```
+
+`known` 是抄到的「去過」區塊數（X 是負數的同一欄只算一個）；`queried` 是沒有地圖檔、但登記過，因此去找車的區塊數；`fresh` 是照原版不找的全新區塊數；`chunks` 是走過這裡的區塊總數。`mode=failed` 代表讀不到原版那份紀錄，這次開服照原版，`anomalies` 記 1。
+
+**開關**：`-Dmdc.refreshedChunkVehicles=0|off` 照原版，預設 on（未知值也是），需重啟。
+
+**守門與驗證**：
+- SmokeCheck：存在理由（原版 `isNewChunk` 為真就跳過 `loadChunkMain`，官方改掉就轉紅，附負對照）；這條路上 19 個原版方法本體 SHA 鎖；`doLoadGridsquare` 先問登記過沒有、沒有才生新車、最後標成去過，而且整格都跑完才輪到 `loadVehicles`；`preupdate`、`Load2`、`loadVehicles`、`loadChunkMain`、`setChunkSeen`、`VehiclesDB2.init` 在整個遊戲 jar 裡都只有一處引用；開服先讀完車輛資料庫才進主迴圈，抄紀錄的呼叫在看門狗開關之前；反射用的兩個欄位名稱與型別；手術後只差那一個改道點，`ServerCell` 其他方法不變；helper 只有抄紀錄和寫日誌有 catch，附負對照。
+- `RefreshedChunkVehiclesTest`（`build.ps1` [9zzzn/10]，on、logthrow、broken、off、jar 原版共五個 JVM，自驗 argv 與 class 來源，on 那個關掉看門狗）：真 `ServerCell.loadVehicles`、真 `VehiclesDB2.init` 讀暫存目錄的 `vehicles.db`，看原版自己排進佇列的是哪幾個區塊（只驗會替哪些區塊查，車有沒有真的讀回來看實機）。登記過車的區塊沒有地圖檔時恰排一次，相鄰兩個載入格各排到自己的那一個；沒登記過、第一次走到的區塊不排，包括開服後第一個載入格、X 是負數的同一欄下一格和 Y 是負數的一格；X 是負數、開服時有車的那一欄，每個載入格排 8 個；整格有存檔的照原版 64 個、逐筆順序相同；一格裡新舊混在一起各走各的；同一次開服裡地圖檔又不見也排。off、jar 原版、讀不到原版紀錄三種都不排，日誌一寫就拋例外時照樣排、`OutOfMemoryError` 不吞。
+- 成本（微基準，建置機，3 輪，機器同時在跑別的工作）：一個載入格 64 個區塊，中位 3.0～4.0 微秒，原版 0.5～2.7 微秒；第 99 百分位 18～25 微秒；連續走過 19 萬個區塊，紀錄擴大的那幾次最久 0.6～0.9 毫秒。抄紀錄在開服後主迴圈第一圈，2 萬個登記過的區塊 13～25 毫秒，只有一次。多出來的資料庫查詢在背景執行緒，有車的區塊一次中位 0.15～0.21 毫秒（連讀出車的資料；資料庫 2 萬台車、117 MB）。
+
+**部署**：manifest 新增 `zombie/mdc/RefreshedChunkVehicles.class` 與 `zombie/network/ServerMap$ServerCell.class`（105 個 patched class、357 個命中點、144 個 helper）。只進伺服器包。
+
+**退場**：官方也替登記過的區塊找車時，SmokeCheck 的存在理由或 SHA 鎖會轉紅，那時重估。撤刀步驟：刪 `patcher/game/zombie/mdc/RefreshedChunkVehicles.java` 與 `patcher/tests/refreshed-chunk-vehicles`；`PatchConfig` 的 `ServerMap$ServerCell` ClassPatch；`build.ps1` helper 清單一筆與 [9zzzn/10]；SmokeCheck 的 `checkRefreshedChunkVehicles`（連呼叫點）、`skipsWhenNew`、`refreshedChunkViolations`、`REFRESHED_CHUNK_LOCKED`；`MainLoopWatchdog.tick` 與 `patcher/tests-listing/run.ps1` 各一處；README、`docs/catalog`（條目與開頭的三個數字）和本節。
+
+---
+
 <a id="3"></a>
 ## 3. 部署後驗證清單
 

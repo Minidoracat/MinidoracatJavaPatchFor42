@@ -122,6 +122,7 @@ public final class MainLoopWatchdog {
         CommandLogGuard.tick();
         LogRotate.tick();
         LogLineGuard.tick();
+        RefreshedChunkVehicles.tick();
         if (MODE == MODE_OFF) {
             return;
         }

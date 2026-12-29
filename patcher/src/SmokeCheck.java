@@ -4212,6 +4212,7 @@ public final class SmokeCheck {
         failed += checkFarAnimalThrottle(jar, distJava);
         failed += checkAnimalCorpseNotify(jar, distJava);
         failed += checkAwayCorpseResend(jar, distJava);
+        failed += checkRefreshedChunkVehicles(jar, distJava);
         failed += checkListingQuery(jar, distJava);
         failed += checkVehicleUpdateCuts(jar, distJava);
         failed += checkAnimalCuts(jar, distJava);
@@ -14256,6 +14257,182 @@ public final class SmokeCheck {
                     !awayCorpseViolations(widened).isEmpty() && !awayCorpseViolations(narrowed).isEmpty());
         }
         return failed;
+    }
+
+    /**
+     * W144：這條路靠的原版本體，任一改版就要重做 docs/patches.md 2fa 的核對。排車與背景載車的佇列（MainThread.update、
+     * WorldStreamerThread.update）與載車呼叫者清冊由 {@link #checkEntityEngineGuard} 鎖。
+     */
+    static final String[][] REFRESHED_CHUNK_LOCKED = {
+            {"zombie/network/ServerMap$ServerCell", "loadVehicles", "()V",
+                    "f837fb73c424281e19a5cd9ffc6aa0ced393b6cf7f09a418a2d40b8dafcae4e9"},
+            {"zombie/network/ServerMap$ServerCell", "Load2", "()V",
+                    "8ce3072b207ebb9c780247439d23d1f1459af9753bd23770374e6c1c9c637962"},
+            {"zombie/network/ServerMap$ServerCell", "RecalcAll2", "()V",
+                    "f581cc4c284510e073354dc0383210c3ff97ac0c592397c8754269bfd928b76c"},
+            {"zombie/network/ServerMap$ServerCell", "Unload", "()V",
+                    "ed688ed1c7c0342f9af925b114255344566d0c5d014eba15158b051ccbc970d9"},
+            {"zombie/iso/IsoChunk", "isNewChunk", "()Z",
+                    "b37795a7c628154a521317019a89627cbfb313a9503a60a4c9f77c87a3149314"},
+            {"zombie/iso/IsoChunk", "doLoadGridsquare", "()V",
+                    "f4f682cf7759bf8dad0ae48577548fe230a9ebdad892efc4b19d4748ec4050c0"},
+            {"zombie/vehicles/VehiclesDB2", "isVehicleLoaded", "(Lzombie/vehicles/BaseVehicle;)Z",
+                    "ab21606bc17858479b3fc3e19a6f60187530c04727b1b2c50462b1c5a6e5bd8a"},
+            {"zombie/vehicles/VehiclesDB2", "setVehicleLoaded", "(Lzombie/vehicles/BaseVehicle;)V",
+                    "d621e4916ca8f78d60d436cc8b0923abc7ca639d94b495e6cf3034ff983cfddf"},
+            {"zombie/vehicles/VehiclesDB2$QueueLoadChunk", "processWorldStreamer", "()V",
+                    "8c28c17a13bb0bcafa24b0dc5774389c08f53658c3fb79c7422df71a2630e5e1"},
+            {"zombie/vehicles/VehiclesDB2$MainThread", "setChunkSeen", "(II)V",
+                    "561dc1adfc1dd41606d38ec84133df0c1fee5b28dbb8a9599dbe5d1a10017565"},
+            {"zombie/vehicles/VehiclesDB2$MainThread", "isChunkSeen", "(II)Z",
+                    "5e52f122a7a9b350e95ec4c2a51b48e0b5161604bb3e5cb1dcca01212031a6a4"},
+            {"zombie/vehicles/VehiclesDB2$MainThread", "setVehicleLoaded", "(Lzombie/vehicles/BaseVehicle;)V",
+                    "eb666659272b383002ae5486b68e2551c2c1f5eb6780788d4303527efc167372"},
+            {"zombie/vehicles/VehiclesDB2$MainThread", "setVehicleUnloaded", "(Lzombie/vehicles/BaseVehicle;)V",
+                    "59f583b14dd4499b7c2138f7bc98bcea313a39edc0a5cb2ad7717dd558031715"},
+            {"zombie/vehicles/VehiclesDB2$MainThread", "loadChunk", "(Lzombie/iso/IsoChunk;)V",
+                    "3b6b4e4d8e1ef2eed96263bbbd7eae4487f38e7805aa71103619da5d66f7a93e"},
+            {"zombie/vehicles/VehiclesDB2$QueueLoadChunk", "processMain", "()V",
+                    "32f673d56ca130848a361f3bd677d0986486d29a5da921a09fa209b7a7d93504"},
+            {"zombie/vehicles/VehiclesDB2$QueueLoadChunk", "vehicleLoaded", "(Lzombie/vehicles/VehiclesDB2$VehicleBuffer;)V",
+                    "8e7acf5517dde4b2f3dfe96b6c17e6e5418b8296f926c0e9055c1fa6996aca32"},
+            {"zombie/vehicles/VehiclesDB2", "init", "()V",
+                    "131630f2b0561b14403b8bb4f63d90f5b071ec4e2605383a95e815a7e3b4c76e"},
+            {"zombie/vehicles/VehiclesDB2$SQLStore", "init", "(Lgnu/trove/set/hash/TIntHashSet;Lgnu/trove/set/hash/TIntHashSet;)V",
+                    "23efba652b3f821c56f856a724d4efdfa127c5dd2a647264578edf930edfe9bf"},
+            {"zombie/vehicles/VehiclesDB2$SQLStore", "initUsedIDs", "(Lgnu/trove/set/hash/TIntHashSet;Lgnu/trove/set/hash/TIntHashSet;)V",
+                    "55bf9febb87dfaef0e4f26ea6652e3aba8eaeebbe870ae0139132c50e80b7fc7"},
+    };
+
+    /** W144 地圖檔被刷新掉的區塊，第一次載入時也讀回停在那裡的車（docs/patches.md 2fa）。 */
+    static int checkRefreshedChunkVehicles(Path jar, Path distJava) throws Exception {
+        String cell = "zombie/network/ServerMap$ServerCell", chunk = "zombie/iso/IsoChunk", db = "zombie/vehicles/VehiclesDB2";
+        String helper = "zombie/mdc/RefreshedChunkVehicles", map = "zombie/network/ServerMap", set = "gnu/trove/set/hash/TIntHashSet";
+        int failed = shaLocks(jar, "W144", REFRESHED_CHUNK_LOCKED);
+
+        MethodNode vanilla = methodFromJar(jar, cell, "loadVehicles", "()V");
+        failed += check("W144 存在理由：原版只替有存檔的區塊找車——isNewChunk 為真就跳過 loadChunkMain（官方也替刷新過的區塊找車就轉紅，重估是否撤刀）",
+                skipsWhenNew(vanilla));
+        for (AbstractInsnNode in : vanilla.instructions) {
+            if (in instanceof JumpInsnNode j && j.getOpcode() == Opcodes.IFEQ) {
+                j.setOpcode(Opcodes.IFNE);
+            }
+        }
+        MethodNode asksFirst = methodFromJar(jar, cell, "loadVehicles", "()V"), alwaysLoads = methodFromJar(jar, cell, "loadVehicles", "()V");
+        for (AbstractInsnNode in : asksFirst.instructions) {
+            if (in instanceof JumpInsnNode j && j.getOpcode() == Opcodes.IFEQ) {
+                asksFirst.instructions.insert(in, new InsnNode(Opcodes.NOP));
+            }
+        }
+        for (AbstractInsnNode in : alwaysLoads.instructions) {
+            if (in instanceof JumpInsnNode j && j.getOpcode() == Opcodes.IFEQ) {
+                ((JumpInsnNode) nextReal(j)).label = j.label;
+            }
+        }
+        failed += check("W144 存在理由負對照：判斷反過來、跳過之前還做了別的事（例如先問 isChunkSeen）、goto 其實也跳去找車，都會紅",
+                !skipsWhenNew(vanilla) && !skipsWhenNew(asksFirst) && !skipsWhenNew(alwaysLoads));
+        List<String> loadOrder = callOrder(methodFromJar(jar, cell, "Load2", "()V"));
+        List<String> chunkOrder = callOrder(methodFromJar(jar, chunk, "doLoadGridsquare", "()V")).stream()
+                .filter(c -> c.equals(db + ".isChunkSeen") || c.equals(chunk + ".AddVehicles") || c.equals(db + ".setChunkSeen")).toList();
+        failed += check("W144 vanilla 前提：doLoadGridsquare 先問登記過沒有、沒有才生新車、最後標成去過；整格都跑完才輪到 loadVehicles；實際=" + chunkOrder,
+                loadOrder.contains(cell + ".RecalcAll2") && loadOrder.indexOf(cell + ".RecalcAll2") < loadOrder.indexOf(cell + ".loadVehicles")
+                        && callOrder(methodFromJar(jar, cell, "RecalcAll2", "()V")).contains(chunk + ".doLoadGridsquare")
+                        && chunkOrder.equals(List.of(db + ".isChunkSeen", chunk + ".AddVehicles", db + ".setChunkSeen")));
+        String world = "zombie/iso/IsoWorld", main = "zombie/network/GameServer.main([Ljava/lang/String;)V call";
+        java.util.SortedMap<String, List<String>> refs = new java.util.TreeMap<>();
+        for (String[] t : new String[][] {{map, "preupdate"}, {cell, "Load2"}, {cell, "loadVehicles"}, {db, "loadChunkMain"}, {db, "setChunkSeen"}, {db, "init"}}) {
+            List<String> from = new ArrayList<>();
+            for (ClassNode cn : JarIndex.load(jar).classes().values()) {
+                from.addAll(ClientModuleCheck.refs(cn, t[0], t[1]));
+            }
+            refs.put(t[1], from);
+        }
+        failed += check("W144 全 jar 參照清冊：preupdate 只由主迴圈、Load2 只由 preupdate、loadVehicles 只由 Load2、loadChunkMain 只由 loadVehicles、setChunkSeen 只由 doLoadGridsquare、VehiclesDB2.init 只由 IsoWorld.init 引用；實際=" + refs,
+                refs.equals(Map.of("preupdate", List.of(main), "Load2", List.of(map + ".preupdate()V call"), "loadVehicles", List.of(cell + ".Load2()V call"),
+                        "loadChunkMain", List.of(cell + ".loadVehicles()V call"), "setChunkSeen", List.of(chunk + ".doLoadGridsquare()V call"),
+                        "init", List.of(world + ".init()V call"))));
+        List<String> boot = callOrder(methodFromJar(jar, "zombie/network/GameServer", "main", "([Ljava/lang/String;)V"));
+        failed += check("W144 vanilla 前提：開服先跑 IsoWorld.init（同步讀完 vehicles.db），主迴圈的 preupdate 在後",
+                boot.contains(world + ".init") && boot.indexOf(world + ".init") < boot.indexOf(map + ".preupdate"));
+        ClassNode vDb = classNodeFromJar(jar, db), vMain = classNodeFromJar(jar, db + "$MainThread");
+        failed += check("W144 反射前提：VehiclesDB2.main 與 MainThread.seenChunks 的名稱與型別沒變",
+                vDb.fields.stream().anyMatch(f -> f.name.equals("main") && f.desc.equals("L" + db + "$MainThread;"))
+                        && vMain.fields.stream().anyMatch(f -> f.name.equals("seenChunks") && f.desc.equals("L" + set + ";")));
+        MethodNode everyFrame = method(distJava, "zombie/mdc/MainLoopWatchdog", "tick", "(L" + map + ";)V");
+        MethodNode switched = method(distJava, "zombie/mdc/MainLoopWatchdog", "tick", "(L" + map + ";)V");
+        LabelNode only = new LabelNode();
+        InsnList choose = new InsnList();
+        choose.add(new InsnNode(Opcodes.ICONST_0));
+        choose.add(new LookupSwitchInsnNode(only, new int[0], new LabelNode[0]));
+        choose.add(only);
+        switched.instructions.insert(choose);
+        failed += check("W144 抄紀錄的時機：preupdate 頭部的 MainLoopWatchdog.tick 在任何分支（看門狗開關）之前呼叫，早於第一個載入格；前面多一個 switch 就紅（負對照）",
+                callsBeforeBranch(everyFrame, helper, "tick") && !callsBeforeBranch(switched, helper, "tick"));
+
+        failed += check("W144 手術後：loadVehicles 唯一的 isNewChunk 改道，其餘指令與 frames、ServerCell 其他方法都不變",
+                onlyRedirected(jar, distJava, cell, "loadVehicles", "()V", "INVOKEVIRTUAL " + chunk + ".isNewChunk ()Z",
+                        "INVOKESTATIC " + helper + ".isNewChunk (L" + chunk + ";)Z", 1)
+                        && otherMethodsSame(jar, distJava, cell, "loadVehicles", "()V"));
+        MethodNode redirect = method(distJava, helper, "isNewChunk", "(L" + chunk + ";)Z");
+        failed += check("W144 helper 契約：原版 isNewChunk 恰問一次、不在 try 內",
+                java.util.Collections.frequency(callOrder(redirect), chunk + ".isNewChunk") == 1 && redirect.tryCatchBlocks.isEmpty());
+        String bad = refreshedChunkViolations(classNode(distJava, helper));
+        failed += check("W144 helper 契約：只有抄原版紀錄（每個呼叫都包住）與寫日誌有 catch，都不接 Error" + bad, bad.isEmpty());
+        ClassNode widened = classNode(distJava, helper), narrowed = classNode(distJava, helper);
+        ClassNode unreflected = classNode(distJava, helper), swallows = classNode(distJava, helper);
+        method(widened, "say").tryCatchBlocks.getFirst().type = "java/lang/Throwable";
+        method(narrowed, "say").tryCatchBlocks.removeIf(t -> "java/lang/LinkageError".equals(t.type));
+        method(unreflected, "seenChunks").tryCatchBlocks.removeIf(t -> "java/lang/ReflectiveOperationException".equals(t.type));
+        TryCatchBlockNode reflective = method(swallows, "seenChunks").tryCatchBlocks.getFirst();
+        method(swallows, "seenChunks").tryCatchBlocks.add(new TryCatchBlockNode(reflective.start, reflective.end, reflective.handler, "java/lang/Error"));
+        ClassNode unguarded = classNode(distJava, helper);
+        method(unguarded, "seenChunks").instructions.insert(new MethodInsnNode(Opcodes.INVOKESTATIC, helper, "tick", "()V", false));
+        failed += check("W144 helper 契約負對照：日誌的 catch 放寬成 Throwable、收窄成只有 RuntimeException，抄紀錄少接反射例外、多接 Error、多一個沒包住的同類別呼叫都會紅",
+                java.util.stream.Stream.of(widened, narrowed, unreflected, swallows, unguarded).noneMatch(c -> refreshedChunkViolations(c).isEmpty()));
+        return failed;
+    }
+
+    /** {@code isNewChunk} 之後 {@code ifeq} 跳到 loadChunkMain 那一段，否則什麼都不做、直接 {@code goto} 略過它。 */
+    private static boolean skipsWhenNew(MethodNode m) {
+        for (AbstractInsnNode in : m.instructions) {
+            if (isCall(in, Opcodes.INVOKEVIRTUAL, "zombie/iso/IsoChunk", "isNewChunk", "()Z")
+                    && in.getNext() instanceof JumpInsnNode found && found.getOpcode() == Opcodes.IFEQ) {
+                for (AbstractInsnNode at = found.label; at != null && !(at instanceof JumpInsnNode); at = at.getNext()) {
+                    if (isCall(at, Opcodes.INVOKEVIRTUAL, "zombie/vehicles/VehiclesDB2", "loadChunkMain", "(Lzombie/iso/IsoChunk;)V")) {
+                        return nextReal(found) instanceof JumpInsnNode skip && skip.getOpcode() == Opcodes.GOTO
+                                && nextReal(skip) == nextReal(found.label) && m.instructions.indexOf(skip.label) > m.instructions.indexOf(at);
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /** {@code m} 從頭到第一個分支（跳轉或 switch）之間有沒有呼叫 {@code owner.name()V}。 */
+    private static boolean callsBeforeBranch(MethodNode m, String owner, String name) {
+        for (AbstractInsnNode in : m.instructions) {
+            if (in instanceof JumpInsnNode || in instanceof LookupSwitchInsnNode || in instanceof TableSwitchInsnNode) {
+                return false;
+            }
+            if (isCall(in, Opcodes.INVOKESTATIC, owner, name, "()V")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String refreshedChunkViolations(ClassNode h) {
+        MethodNode copy = method(h, "seenChunks");
+        Set<String> want = Set.of("java/lang/ReflectiveOperationException", "java/lang/RuntimeException", "java/lang/LinkageError"), caught = new HashSet<>();
+        copy.tryCatchBlocks.forEach(t -> caught.add(String.valueOf(t.type)));
+        StringBuilder out = new StringBuilder(caught.equals(want) ? "" : " seenChunks catch=" + caught);
+        for (AbstractInsnNode in : copy.instructions) {
+            if (in instanceof MethodInsnNode c && !(c.owner.equals(h.name) && c.name.equals("say")) && !c.owner.equals("java/lang/String") && !handlersAt(copy, in).equals(want)) {
+                out.append(" seenChunks→").append(c.name);
+            }
+        }
+        h.methods.remove(copy);
+        return out + handlerViolations(h, Set.of("say"), c -> c.owner.equals("zombie/debug/DebugLog"));
     }
 
     private static final Set<String> AWAY_CORPSE_CATCHING = Set.of("mark", "died", "requested", "served", "loadedChunk", "reply", "resend", "log");
