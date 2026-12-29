@@ -25,6 +25,8 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import jdk.jfr.Configuration;
 import jdk.jfr.Event;
@@ -581,16 +583,15 @@ public final class MdcProfiler {
                 : origin != null && origin.file() != null ? origin.file() : "<unknown>";
     }
 
+    /** mods/名字/media/lua，中間最多隔一層版本或 common。只認最外面那個：玩家的存檔資料夾、MOD 自己的子資料夾都可能也叫 mods 或 media。 */
+    private static final Pattern MOD_ROOT = Pattern.compile("(?i)/mods/([^/]+)/(?:[^/]+/)?media/lua/");
+
     /** {MOD 資料夾名, 它底下的路徑}；不在 mods 資料夾裡的是 vanilla 和原本的路徑。 */
     static String[] place(String file) {
-        String path = file.replace('\\', '/'), mod = "vanilla";
-        int media = path.lastIndexOf("/media/lua/"); // 玩家自訂的存檔資料夾，上面可能也有叫 mods 或 media 的：從最後面往前找
-        int mods = path.lastIndexOf("/mods/", media < 0 ? path.length() : media), slash = mods < 0 ? -1 : path.indexOf('/', mods + 6);
-        if (slash > mods + 6) {
-            mod = path.substring(mods + 6, slash);
-            path = path.substring(slash + 1);
-        }
-        return new String[] { clean(mod, 120), clean(path, 512) };
+        String path = file.replace('\\', '/');
+        Matcher root = MOD_ROOT.matcher(path);
+        return root.find() ? new String[] { clean(root.group(1), 120), clean(path.substring(root.end(1) + 1), 512) }
+                : new String[] { "vanilla", clean(path, 512) };
     }
 
     private static void ensureWorker() {
