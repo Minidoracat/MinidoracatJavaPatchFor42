@@ -42,8 +42,8 @@ English: run `python compare_profiles.py --help --lang en`, or read README.md.
 【引擎摘要】engine.csv 是新版核心在錄完時算好的 Java 方法取樣排行，核對方式照核心的 MdcProfilerJfr：
 每個樣本恰好有一個自身方法，檔案最多收 100 個方法。它壞掉只影響引擎那一段，Lua 報表照出。
 
-【--jfr】用參數陣列直接執行 jfr（不經 shell），只要求 JFR_EVENTS 列的五種事件。capture.jfr 另外還含
-環境變數、系統程序與 JVM 啟動參數，本工具不要求也不輸出，但原檔不要公開分享。
+【--jfr】用參數陣列直接執行 jfr（不經 shell），只要求 JFR_EVENTS 列的五種事件。核心 0.3.19 以前錄的 capture.jfr
+另外還含環境變數、系統程序與 JVM 啟動參數，本工具不要求也不輸出，但那種原檔不要公開分享。
 """
 import argparse
 import csv
@@ -265,8 +265,9 @@ TEXT = {
     "total_note": ("  這是實際經過的時間（含等待），不是 CPU 使用率；只含分析器量得到的 Lua，不是遊戲全部的 Lua。",
                    "  This is elapsed time including waits, not CPU usage. "
                    "It covers the Lua the profiler can measure, not all Lua in the game."),
-    "note_thrown": ("  有 %(count)d 次呼叫丟出例外，工作可能沒做完，數字會偏低。",
-                    "  Calls that threw errors: %(count)d. Their work may be unfinished, so the numbers can be too low."),
+    "note_thrown": ("  有 %(count)d 次呼叫執行中出過錯（MOD 自己接住的也算），工作可能沒做完，數字可能偏低。",
+                    "  Calls that hit an error: %(count)d (including errors the mod caught itself). Their work may be "
+                    "unfinished, so the numbers can be too low."),
     "note_unattributed": ("  另有 %(count)s 次呼叫量不到（不是 Lua 函式，只計次、不計時，不影響下表）。",
                           "  Unattributed calls: %(count)s (not Lua functions; counted but not timed; "
                           "the tables below are not affected)."),
@@ -333,8 +334,8 @@ TEXT = {
     "warn_early": ("%(tag)s：提早結束（設定 %(want)s 秒、實際 %(got).1f 秒），已用實際時長換算，但錄到的時間較短",
                    "%(tag)s: stopped early (set to %(want)s s, actual %(got).1f s); the actual length is used, but it "
                    "covers less time"),
-    "warn_thrown": ("%(tag)s：有 %(count)d 次例外，工作可能沒有執行完畢",
-                    "%(tag)s: calls that threw errors: %(count)d; their work may be unfinished"),
+    "warn_thrown": ("%(tag)s：有 %(count)d 次呼叫執行中出過錯，工作可能沒有執行完畢",
+                    "%(tag)s: calls that hit an error: %(count)d; their work may be unfinished"),
     "warn_differs": ("%(label)s不同（baseline=%(a)s / candidate=%(b)s），比較結果不可直接採信",
                      "different %(label)s (baseline=%(a)s / candidate=%(b)s); do not take the comparison at face value"),
     "warn_integrity": ("完整性摘要不同（baseline=%(a)s / candidate=%(b)s）：兩邊載入的 Java agent 或 classpath 上的 class "

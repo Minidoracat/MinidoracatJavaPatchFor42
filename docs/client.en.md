@@ -124,6 +124,14 @@ next start, so start the game once more to the main menu and close it). Also, fr
 same package as an official class makes Java throw `SecurityException` by itself (the installer warns about these),
 so such mods built for 42.21 need an update from their authors.
 
+**PZO can be installed next to this package.** PZO (Project Zomboid Optimizer, Workshop 3787481250) adds its own
+`PZOptimEngine.jar` to the classpath in the launch settings (on macOS it goes into `Contents/Java`); that jar holds no
+game classes. Up to 0.3.19 this installer stopped with code 7 whenever another jar stood before `projectzomboid.jar`,
+and blamed PZ_Optimization's cache. Later versions open that jar and only go on when it holds no game classes, so either
+install order works (tested on Windows with PZO V5.6.1; the macOS and Linux installers use the same rule but were not
+tested in the game). Recording with DevProfiler and PZO's profiler at the same time inflates both results, so record
+with one at a time.
+
 **Chad Optimizer cannot be used with this package, not even the compatible version.** Chad Optimizer (Workshop
 3850632691) is a Java agent too (launch option `-javaagent:chadboot/ChadBoot.jar`). It changes the same game classes
 this package patches first, and this package skips a class that was already changed, whichever loads first. Tested on

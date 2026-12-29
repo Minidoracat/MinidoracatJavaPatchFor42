@@ -182,7 +182,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check(set(rows) == {("named", "Map:draw"), ("named", "Map:load")}, "按具名標籤分列")
     check(not cp.identifiable(("named", "Map:draw"), rows[("named", "Map:draw")]), "同名衝突不對照")
     code, text, _ = run_main(good, mixed, "--sort", "calls")
-    check(code == 0 and "1 次例外" in text, "兩份對照明示例外")
+    check(code == 0 and "1 次呼叫執行中出過錯" in text, "兩份對照明示出過錯的呼叫")
     check(cells(text, "media/lua/client/MiniMap.lua")[:3] == ["2.50", "-", "未出現"]
           and cells(text, "Map:load")[:3] == ["-", "0.17", "新增"], "單側缺席寫新增／未出現，不補零")
     check(cells(text, "Map:draw")[:3] == ["-", "0.33", "-"], "同名衝突沒有差值")
