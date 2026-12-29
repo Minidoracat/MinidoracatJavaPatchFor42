@@ -37,7 +37,8 @@ public final class MdcLuaBridge {
 
     @LuaMethod(name = "mdcProfilerBegin", global = true)
     public double begin(String label) {
-        return MdcPatchRuntime.canProfile() && MdcProfiler.isRecording()
+        // 先看有沒有在錄：平常每次呼叫只剩一次讀取
+        return MdcProfiler.isRecording() && MdcPatchRuntime.canProfile()
                 ? MdcProfiler.beginNamed(label) : 0;
     }
 

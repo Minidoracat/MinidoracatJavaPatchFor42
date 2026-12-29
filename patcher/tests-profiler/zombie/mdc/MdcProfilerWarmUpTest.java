@@ -1,0 +1,77 @@
+package zombie.mdc;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+import se.krka.kahlua.vm.LuaClosure;
+import static zombie.mdc.ProfilerTestSupport.*;
+
+/**
+ * 第一次開錄、第一次停錄都不能再停住整個程式去改寫類別。改寫只發生在每個 JVM 的第一次，所以每種情況各開一個新的 JVM，
+ * 從 JVM 自己的安全點紀錄數次數；沒先暖的那個是對照，證明這個數法真的看得到改寫。
+ */
+public final class MdcProfilerWarmUpTest {
+    public static void main(String[] args) throws Exception {
+        if (args.length == 2) {
+            child(args[0], Path.of(args[1]));
+            return;
+        }
+        // 數字＝叫了暖機之後隔幾毫秒就按下錄製；暖到一半開錄也要正常
+        for (String mode : List.of("cold", "warm", "0", "20", "60", "120")) run(mode);
+        System.out.println("PASS profiler warm-up: no class is rewritten by the first capture afterwards, the same check sees the rewrite without it, and captures started 0/20/60/120 ms into the warm-up stay complete");
+    }
+
+    private static void run(String mode) throws Exception {
+        Path log = Files.createTempFile("mdc-warmup-", ".log");
+        try {
+            List<String> command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                    "--enable-native-access=ALL-UNNAMED", "-Xlog:safepoint=info:file=" + log.getFileName(),
+                    "-cp", System.getProperty("java.class.path"), MdcProfilerWarmUpTest.class.getName(), mode, log.toString()));
+            Process process = new ProcessBuilder(command).directory(log.getParent().toFile()).inheritIO().start();
+            if (!process.waitFor(180, TimeUnit.SECONDS)) {
+                process.destroyForcibly().waitFor();
+                throw new AssertionError("warm-up case " + mode + " hung");
+            }
+            require(process.exitValue() == 0, "warm-up case " + mode + " failed");
+        } finally { Files.deleteIfExists(log); }
+    }
+
+    private static void child(String mode, Path log) throws Exception {
+        Path cache = cache();
+        try {
+            LuaContext lua = context();
+            LuaClosure probe = lua.compile("/mods/Probe/42/media/lua/client/probe.lua", "return 1");
+            Thread warming = mode.equals("cold") ? null : MdcProfiler.warmUp();
+            if (mode.equals("warm")) warming.join();
+            else if (warming != null) Thread.sleep(Long.parseLong(mode));
+            long before = rewrites(log);
+            capture(lua, probe);
+            long first = rewrites(log) - before;
+            if (warming != null) warming.join();
+            long after = rewrites(log);
+            capture(lua, probe);
+            require(rewrites(log) == after, mode + ": a later capture rewrote classes again");
+            if (mode.equals("cold")) require(first > 0, "the control saw no rewrite: this test cannot fail");
+            if (mode.equals("warm")) require(before > 0 && first == 0, "the first capture rewrote classes " + first + " time(s) after a warm-up with " + before);
+        } finally { clean(cache); }
+    }
+
+    private static void capture(LuaContext lua, LuaClosure probe) throws Exception {
+        start(30, "Probe");
+        lua.call(probe);
+        Path directory = output();
+        stop();
+        var meta = metadata(directory);
+        require(meta.getBoolean("complete") && number(row("probe.lua"), "calls") == 1
+                && !"error".equals(meta.getString("engineStatus")), "the capture is not complete: " + meta);
+    }
+
+    private static long rewrites(Path log) throws Exception {
+        try (var lines = Files.lines(log)) {
+            return lines.filter(line -> line.contains("\"RedefineClasses\"") || line.contains("\"RetransformClasses\"")).count();
+        }
+    }
+}

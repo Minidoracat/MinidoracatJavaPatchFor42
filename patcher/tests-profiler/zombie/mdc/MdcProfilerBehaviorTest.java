@@ -24,6 +24,7 @@ public final class MdcProfilerBehaviorTest {
             idleStopAnswersCompletely();
             passthroughAndSingleBoundary();
             failedCallbackKeepsItsOwnFailure();
+            errorsBelongToTheInnermostCall();
             delegateFailurePassesThroughUnchanged();
             nestedAndRecursiveAccounting();
             identitiesAndFilterQuota();
@@ -35,11 +36,12 @@ public final class MdcProfilerBehaviorTest {
             stopFromItsOwnCallbackIsComplete();
             deadlineDuringGameThreadCallbackIsComplete();
             deadlineSeenInsideGameThreadCallbackIsComplete();
+            overdueEntriesLeaveNoTrace();
             oldCaptureCannotConsumeNewSamples();
             failedStartLeavesNoFolder(cache);
             require(!Boolean.TRUE.equals(MdcProfiler.start(Double.NaN, "").get("ok")), "NaN duration accepted");
             require(!Boolean.TRUE.equals(MdcProfiler.start(301, "").get("ok")), "unbounded duration accepted");
-            System.out.println("PASS profiler behavior: real Kahlua return/failure/nesting, identity/filter quotas, source limit and single-row snapshot, event names for Add callbacks, thread/token ownership, autonomous deadline, game-thread deadline excuse, incomplete and next-capture isolation");
+            System.out.println("PASS profiler behavior: real Kahlua return/failure/nesting, errors counted once on the innermost call, identity/filter quotas, source limit and single-row snapshot, event names for Add callbacks, thread/token ownership, autonomous deadline, game-thread deadline excuse, overdue entries, incomplete and next-capture isolation");
         } finally { clean(cache); }
     }
 
@@ -84,9 +86,42 @@ public final class MdcProfilerBehaviorTest {
                 && String.valueOf(before[1]).equals(String.valueOf(after[1]))
                 && after[3] instanceof Throwable, "recording changed the Lua failure result");
         require(MdcProfilerHooks.pcallBoolean(lua.thread, boom, new Object[0]) == null, "failed callback stopped returning null");
-        require(number(row("boom.lua"), "calls") == 2, "failed callbacks were not measured");
+        require(number(row("boom.lua"), "calls") == 2 && number(row("boom.lua"), "thrown") == 2, "failed callbacks were not measured: " + row("boom.lua"));
         stop();
         require("complete".equals(snapshot().get("state")), "a failing Lua callback poisoned the capture");
+    }
+
+    /** 錯誤只記在出錯的那次呼叫上：一次呼叫最多 1，包在外層的不算；MOD 自己用 pcall 接住的也算，被過濾掉的子入口出錯不能算到外層。 */
+    private static void errorsBelongToTheInnermostCall() throws Exception {
+        LuaContext lua = context();
+        LuaClosure broken = lua.compile("/mods/Probe/42/media/lua/client/broken.lua", "error('inner')");
+        lua.env.rawset("callBroken", (JavaFunction) (frame, count) -> {
+            lua.caller.pcallvoid(lua.thread, broken, new Object[0]);
+            return 0;
+        });
+        LuaClosure wrapper = lua.compile("/mods/Probe/42/media/lua/client/wrapper.lua", "callBroken(); return true");
+        LuaClosure both = lua.compile("/mods/Probe/42/media/lua/client/both.lua", "callBroken(); error('outer')");
+        LuaClosure caught = lua.compile("/mods/Probe/42/media/lua/client/caught.lua",
+                "local failed = 0; for i = 1, 3 do if not pcall(function() error('caught') end) then failed = failed + 1 end end; return failed");
+        LuaClosure clean = lua.compile("/mods/Probe/42/media/lua/client/clean.lua", "return true");
+        start(30, "Probe");
+        lua.call(clean); // 之前累積的錯誤不能算到新的呼叫
+        lua.call(wrapper);
+        lua.call(both);
+        Object[] kept = lua.call(caught);
+        require(Boolean.TRUE.equals(kept[0]) && ((Double) kept[1]) == 3d, "the callback did not catch its own three errors: " + java.util.Arrays.toString(kept));
+        lua.call(clean);
+        for (Object[] want : new Object[][]{{"broken.lua", 2, 2}, {"wrapper.lua", 1, 0}, {"both.lua", 1, 1}, {"caught.lua", 1, 1}, {"clean.lua", 2, 0}}) {
+            Map<String, Object> row = row((String) want[0]);
+            require(number(row, "calls") == (Integer) want[1] && number(row, "thrown") == (Integer) want[2],
+                    want[0] + " should have " + want[2] + " failed of " + want[1] + " calls: " + row);
+        }
+        stop();
+
+        start(30, "wrapper");
+        lua.call(wrapper);
+        require(rows().size() == 1 && number(row("wrapper.lua"), "thrown") == 0, "a filtered child's error was charged to its caller: " + rows());
+        stop();
     }
 
     /**
@@ -524,19 +559,9 @@ public final class MdcProfilerBehaviorTest {
             return 0;
         });
         LuaClosure outer = lua.compile("/mods/Probe/42/media/lua/client/outer-late.lua", "enterAfterDeadline(); return true");
-        // 先佔住唯一的 worker 執行緒，期限任務跑不了：收尾只能來自 enter() 的期限檢查
-        java.lang.reflect.Field field = MdcProfiler.class.getDeclaredField("worker");
-        field.setAccessible(true);
-        var worker = (java.util.concurrent.ScheduledThreadPoolExecutor) field.get(null);
-        require(worker != null, "profiler worker was not created by the earlier captures");
-        CountDownLatch busy = new CountDownLatch(1), release = new CountDownLatch(1);
-        worker.execute(() -> {
-            busy.countDown();
-            try { release.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-        });
+        CountDownLatch release = blockWorker();
         Path directory;
         try {
-            require(busy.await(5, java.util.concurrent.TimeUnit.SECONDS), "worker blocker did not start");
             start(1, "Probe");
             directory = output();
             lua.call(outer);
@@ -549,6 +574,69 @@ public final class MdcProfilerBehaviorTest {
                 "enter() deadline check marked the game thread's own open callback as unfinished: " + meta);
         requireDeadlineOnTime(meta);
         require(meta.getInt("rowsWritten") == 0, "a call cut short or started after the deadline was exported: " + rows());
+    }
+
+    /** 佔住唯一的 worker 執行緒，期限任務跑不了：收尾只能來自入口自己的期限檢查。 */
+    private static CountDownLatch blockWorker() throws Exception {
+        var worker = (java.util.concurrent.ScheduledThreadPoolExecutor) field(MdcProfiler.class, "worker").get(null);
+        require(worker != null, "profiler worker was not created by the earlier captures");
+        CountDownLatch busy = new CountDownLatch(1), release = new CountDownLatch(1);
+        worker.execute(() -> {
+            busy.countDown();
+            try { release.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        });
+        require(busy.await(5, java.util.concurrent.TimeUnit.SECONDS), "worker blocker did not start");
+        return release;
+    }
+
+    /** 過期、但期限任務還沒排上時才進來的入口：量不到的函式、新來源、新執行緒、具名區段都不能在統計留下痕跡。 */
+    private static void overdueEntriesLeaveNoTrace() throws Exception {
+        LuaContext lua = context();
+        LuaClosure known = lua.compile("/mods/Probe/42/media/lua/client/known.lua", "return 1");
+        // 分析器自己的檔案：第一次看到就會記進 internal，一次完成的呼叫都沒有也看得出痕跡
+        LuaClosure fresh = lua.compile("/mods/MinidoracatDevProfilerFor42/42/media/lua/client/fresh.lua", "return 1");
+        JavaFunction opaque = (frame, count) -> 0;
+        Map<String, Runnable> entries = Map.of(
+                "unmeasurable function", () -> MdcProfilerHooks.pcall(lua.thread, opaque, new Object[0]),
+                "new source", () -> lua.call(fresh),
+                "new thread", () -> {
+                    Thread other = new Thread(() -> {
+                        LuaContext local = new LuaContext();
+                        local.call(new LuaClosure(known.prototype, local.env));
+                    });
+                    other.start();
+                    try { other.join(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                },
+                "named region", () -> require(MdcProfiler.beginNamed("Probe:late") == 0 && MdcProfiler.beginNamed("") == 0, "an overdue region was opened"));
+        for (var entry : entries.entrySet()) {
+            CountDownLatch release = blockWorker();
+            Path directory;
+            try {
+                start(1, "Probe");
+                directory = output();
+                lua.call(known);
+                while (((Number) MdcProfiler.snapshot(1).get("remainingSeconds")).doubleValue() > 0) Thread.sleep(5);
+                entry.getValue().run();
+                lua.call(known);
+                require(!MdcProfiler.isRecording(), entry.getKey() + ": nothing finished the overdue capture");
+            } finally { release.countDown(); }
+            await(() -> !"saving".equals(snapshot().get("state")), entry.getKey() + " writer completion");
+            var meta = metadata(directory);
+            require("timeout".equals(meta.getString("stopReason")) && meta.getBoolean("complete") && meta.getLong("dropped") == 0
+                    && meta.getLong("unattributed") == 0 && meta.getLong("internalRowsSuppressed") == 0 && meta.getInt("threads") == 1 && meta.getInt("rowsWritten") == 1
+                    && number(row("known.lua"), "calls") == 1, "an overdue " + entry.getKey() + " changed the capture: " + meta + rows());
+        }
+        // 對照：同樣的入口在期限內會留下痕跡，證明上面不是因為根本沒走到
+        start(30, "Probe");
+        lua.call(known);
+        entries.get("unmeasurable function").run();
+        entries.get("new source").run();
+        entries.get("new thread").run();
+        MdcProfiler.endNamed(MdcProfiler.beginNamed("Probe:late"));
+        Map<String, Object> live = snapshot();
+        require(number(live, "unattributed") == 1 && number(live, "internal") == 1 && number(live, "threads") == 2 && rows().size() == 2
+                && number(row("known.lua"), "calls") == 2, "the same entries were not measured before the deadline: " + live);
+        stop();
     }
 
     // await 的期限只擋卡死（機器忙時要等很久）；期限有沒有準時觸發另外看 metadata：停止那一刻算的長度不該比要求的多太多

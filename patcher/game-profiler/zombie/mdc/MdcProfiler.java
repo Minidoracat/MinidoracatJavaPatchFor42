@@ -27,8 +27,11 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import jdk.jfr.Configuration;
 import jdk.jfr.Event;
+import jdk.jfr.EventType;
+import jdk.jfr.FlightRecorder;
 import jdk.jfr.Recording;
 import org.json.JSONObject;
+import se.krka.kahlua.vm.KahluaThread;
 import se.krka.kahlua.vm.LuaClosure;
 import se.krka.kahlua.vm.Prototype;
 import zombie.GameWindow;
@@ -55,6 +58,9 @@ public final class MdcProfiler {
     // 只限制「Add → 事件名」的提示索引；超出的照舊顯示 Add，不佔來源名額
     static final int MAX_EVENT_CALLBACKS = 4096;
     static final int MAX_STALLS = 5;
+    // 引擎頁與離線工具（compare_profiles.py 的 JFR_EVENTS）用到的五種，其他都不開：背景工作少、檔案小、不帶環境變數與行程清單
+    static final Set<String> ENGINE_EVENTS = Set.of("jdk.ExecutionSample", "jdk.GarbageCollection", "jdk.GCPhasePause",
+            "jdk.RetransformClasses", "jdk.SafepointBegin");
     private static final long MAX_TOKEN = (1L << 53) - 1;
     private static final Object LIFECYCLE = new Object();
     private static final AtomicLong TOKENS = new AtomicLong();
@@ -91,11 +97,10 @@ public final class MdcProfiler {
                 Files.createDirectories(root);
                 output = Files.createDirectory(root.resolve(id));
                 Map<Prototype, List<String>> events = eventCallbacks();
-                recording = new Recording(Configuration.getConfiguration("default"));
+                recording = engineRecording();
                 recording.setName("MinidoracatDevProfiler-" + id);
                 recording.setMaxSize(64L * 1024 * 1024);
                 recording.setMaxAge(java.time.Duration.ofSeconds(310));
-                recording.enable(SourceEvent.class).withoutStackTrace();
                 recording.start();
                 // JFR 的首次初始化不算成 Lua 錄製時長。
                 long now = System.nanoTime();
@@ -197,26 +202,56 @@ public final class MdcProfiler {
         return result;
     }
 
+    /** 別的 MOD 登記的事件也要關掉：開著的話，開錄時會為了改寫它們的類別再停一次整個程式。 */
+    private static Recording engineRecording() throws Exception {
+        Recording recording = new Recording(Configuration.getConfiguration("default"));
+        for (EventType type : FlightRecorder.getFlightRecorder().getEventTypes()) {
+            if (!ENGINE_EVENTS.contains(type.getName())) recording.disable(type.getName());
+        }
+        recording.enable(SourceEvent.class).withoutStackTrace();
+        return recording;
+    }
+
+    /**
+     * Java 內建錄製器第一次啟動、自訂事件第一次登記，各要停住整個程式改寫一次類別：玩家端載入時先在背景做掉，按錄製就不會頓。
+     * 做不成時遊戲照常，只是第一次按錄製還會頓。整個程式只叫一次，由 MdcPatchRuntime 決定；伺服器不做。
+     */
+    static Thread warmUp() {
+        Thread thread = new Thread(() -> {
+            long begin = System.nanoTime();
+            try (Recording recording = engineRecording()) {
+                recording.start();
+                FlightRecorder.register(SourceEvent.class);
+                recording.stop();
+                System.out.println("[MinidoracatDevProfiler] engine recorder ready in " + (System.nanoTime() - begin) / 1_000_000 + " ms");
+            } catch (Exception | LinkageError e) {
+                System.err.println("[MinidoracatDevProfiler] engine recorder not ready, the first capture may stutter: " + brief(e));
+            }
+        }, "MdcProfiler-warmup");
+        thread.setDaemon(true);
+        thread.start();
+        return thread;
+    }
+
+    private static boolean overdue(Capture capture) { return System.nanoTime() >= capture.deadlineNs; }
+
+    /** 常走的路（認得的來源與執行緒）只讀一次時鐘：開始時間就是期限檢查。會新增統計的少數情況各自先看期限，過期的不留下任何痕跡。 */
     static Frame enter(Object function) {
         if (!hookObserved) hookObserved = true;
         Capture capture = active;
         if (capture == null) return null;
         try {
-            if (System.nanoTime() >= capture.deadlineNs) {
-                finish(capture, "timeout", null, capture.starter);
-                return null;
-            }
-            if (!(function instanceof LuaClosure closure) || closure.prototype == null) {
-                synchronized (capture.lock) { if (!capture.closed) capture.unattributed++; }
-                return null;
-            }
-            Source source;
+            Prototype prototype = function instanceof LuaClosure closure ? closure.prototype : null;
+            Frame frame = null;
             synchronized (capture.lock) {
                 if (capture.closed) return null;
-                source = sourceLocked(capture, closure.prototype);
+                // 排除的子入口仍有輕量 Frame，才能從其父入口扣除已觀測子時間。
+                if (prototype != null) frame = pushLocked(capture, sourceLocked(capture, prototype), false);
+                else if (!overdue(capture)) capture.unattributed++;
             }
-            // 排除的子入口仍有輕量 Frame，才能從其父入口扣除已觀測子時間。
-            return push(capture, source, false);
+            // 鎖外收尾（finish 先拿 LIFECYCLE）；期限任務排不上時靠這裡
+            if (frame == null && overdue(capture)) finish(capture, "timeout", null, capture.starter);
+            return frame;
         } catch (RuntimeException e) {
             finish(capture, "sampler-error", brief(e));
             return null;
@@ -229,6 +264,8 @@ public final class MdcProfiler {
         if (capture == null) return;
         // 回傳點先取時鐘：統計鎖的等待時間不能算成 Lua 的執行時間。
         long end = System.nanoTime();
+        // Kahlua 把多數錯誤變成回傳值，不往外丟：看引擎的錯誤計數有沒有增加，扣掉子入口的。一次錯誤可能加好幾次，所以只記有沒有
+        thrown |= KahluaThread.errorCount - frame.errors > frame.childErrors;
         try {
             close(frame, capture, end, thrown);
         } catch (RuntimeException e) {
@@ -299,7 +336,10 @@ public final class MdcProfiler {
             state.depth--;
             if (state.depth > 0) {
                 Frame parent = state.frames[state.depth - 1];
-                if (parent.capture == capture) parent.childNs += inclusive;
+                if (parent.capture == capture) {
+                    parent.childNs += inclusive;
+                    parent.childErrors += KahluaThread.errorCount - frame.errors;
+                }
             }
             if (frame.source != null) {
                 if (!capture.closed) {
@@ -320,16 +360,16 @@ public final class MdcProfiler {
 
     public static long beginNamed(String label) {
         Capture capture = active;
-        if (capture == null) return 0;
+        if (capture == null || overdue(capture)) return 0;
         if (label == null || label.isBlank() || label.length() > 128) {
             finish(capture, "invalid-label", "Named regions require a nonempty label of at most 128 characters.");
             return 0;
         }
         try {
-            Source source;
+            Frame frame;
             synchronized (capture.lock) {
                 if (capture.closed) return 0;
-                source = capture.named.get(label);
+                Source source = capture.named.get(label);
                 if (source == null) {
                     if (!capture.filter.isEmpty() && !contains(label, capture.filter)) return 0;
                     if (capture.named.size() >= MAX_NAMED || capture.sources.size() >= MAX_SOURCES) {
@@ -340,8 +380,8 @@ public final class MdcProfiler {
                     capture.named.put(label, source);
                     capture.sources.add(source);
                 }
+                frame = pushLocked(capture, source, true);
             }
-            Frame frame = push(capture, source, true);
             return frame == null ? 0 : frame.token;
         } catch (RuntimeException e) {
             finish(capture, "sampler-error", brief(e));
@@ -369,47 +409,52 @@ public final class MdcProfiler {
         if (capture != null) finish(capture, "lua-reset", "Lua environment was reset during capture.");
     }
 
-    private static Frame push(Capture capture, Source source, boolean named) {
+    /** 呼叫端持有 capture.lock，而且 capture 還開著。回 null＝這次不量。 */
+    private static Frame pushLocked(Capture capture, Source source, boolean named) {
         ThreadState state = LOCAL.get();
-        synchronized (capture.lock) {
-            if (capture.closed || System.nanoTime() >= capture.deadlineNs) return null;
-            while (state.depth > 0) {
-                Frame top = state.frames[state.depth - 1];
-                if (!top.named || !top.capture.closed) break;
-                top.clear();
-                state.depth--;
-            }
-            if (state.registeredCapture != capture.sequence) {
-                if (capture.threadIds.size() >= MAX_THREADS && !capture.threadIds.contains(state.threadId)) {
-                    capture.dropped++;
-                    return null;
-                }
-                capture.threadIds.add(state.threadId);
-                state.registeredCapture = capture.sequence;
-            }
-            if (state.depth >= MAX_DEPTH) {
-                capture.dropped++;
-                return null;
-            }
-            Frame frame = state.frames[state.depth];
-            long token = named ? TOKENS.incrementAndGet() : 0;
-            if (token > MAX_TOKEN) {
-                capture.error = "named-token-space-exhausted";
-                capture.dropped++;
-                return null;
-            }
-            frame.capture = capture;
-            frame.source = source;
-            frame.named = named;
-            frame.token = token;
-            frame.childNs = 0;
-            frame.startNs = System.nanoTime();
-            frame.live = true;
-            state.depth++;
-            if (source != null) capture.openSelected++;
-            if (named) capture.lastToken = token;
-            return frame;
+        while (state.depth > 0) {
+            Frame top = state.frames[state.depth - 1];
+            if (!top.named || !top.capture.closed) break;
+            top.clear();
+            state.depth--;
         }
+        if (state.registeredCapture != capture.sequence) {
+            if (overdue(capture)) return null;
+            if (capture.threadIds.size() >= MAX_THREADS && !capture.threadIds.contains(state.threadId)) {
+                capture.dropped++;
+                return null;
+            }
+            capture.threadIds.add(state.threadId);
+            state.registeredCapture = capture.sequence;
+        }
+        if (state.depth >= MAX_DEPTH) {
+            if (!overdue(capture)) capture.dropped++;
+            return null;
+        }
+        Frame frame = state.frames[state.depth];
+        long token = named ? TOKENS.incrementAndGet() : 0;
+        if (token > MAX_TOKEN) {
+            capture.error = "named-token-space-exhausted";
+            capture.dropped++;
+            return null;
+        }
+        frame.capture = capture;
+        frame.source = source;
+        frame.named = named;
+        frame.token = token;
+        frame.childNs = 0;
+        frame.childErrors = 0;
+        frame.errors = KahluaThread.errorCount;
+        frame.startNs = System.nanoTime();
+        if (frame.startNs >= capture.deadlineNs) {
+            frame.clear();
+            return null;
+        }
+        frame.live = true;
+        state.depth++;
+        if (source != null) capture.openSelected++;
+        if (named) capture.lastToken = token;
+        return frame;
     }
 
     /**
@@ -445,7 +490,7 @@ public final class MdcProfiler {
     private static Source sourceLocked(Capture capture, Prototype prototype) {
         Source known = capture.byPrototype.get(prototype);
         if (known != null) return known;
-        if (capture.skipped.containsKey(prototype)) return null;
+        if (capture.skipped.containsKey(prototype) || overdue(capture)) return null;
         se.krka.kahlua.vm.ChunkOrigin origin = prototype.origin;
         String file = origin != null && origin.filename() != null ? origin.filename()
                 : origin != null && origin.file() != null ? origin.file() : "<unknown>";
@@ -690,6 +735,7 @@ public final class MdcProfiler {
         Capture capture;
         Source source;
         long startNs, childNs, token;
+        int errors, childErrors;
         boolean named, live;
         Frame(ThreadState owner, int slot) { this.owner = owner; this.slot = slot; }
         void clear() { capture = null; source = null; named = false; live = false; token = 0; }

@@ -5,12 +5,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import se.krka.kahlua.vm.LuaClosure;
+import zombie.network.GameServer;
 
 /**
  * 啟動狀態不得把缺檔、變造、版本錯誤、路徑越界或與 agent 實際啟用的模組不符標成已安裝。
@@ -101,13 +104,39 @@ public final class MdcPatchRuntimeTest {
 
             save(root, good);
             if (MdcPatchRuntime.readInstallation(root, agentJar, CORE).size() != 1) throw new AssertionError("restored install rejected");
-            System.out.println("PASS runtime installation: valid/restored install, core+compat, game folder from the agent jar; 15 fail-closed boundaries; agent must be armed with nothing unpatched");
+            onlyVerifiedClientsWarmTheRecorder();
+            System.out.println("PASS runtime installation: valid/restored install, core+compat, game folder from the agent jar; 15 fail-closed boundaries; agent must be armed with nothing unpatched; only a verified client with the profiler warms the recorder");
         } finally {
             try (var paths = Files.walk(root)) {
                 for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
             }
             Files.deleteIfExists(outside);
         }
+    }
+
+    /** 檢查沒過、沒裝分析器、或是伺服器時都不能先暖；這裡的 initialize() 找不到安裝紀錄，等於檢查沒過。 */
+    private static void onlyVerifiedClientsWarmTheRecorder() throws Exception {
+        var initialize = MdcPatchRuntime.class.getDeclaredMethod("initialize");
+        initialize.setAccessible(true);
+        initialize.invoke(null);
+        if (jdk.jfr.FlightRecorder.isInitialized()) throw new AssertionError("an unverified install started the engine recorder");
+        var compatible = field("compatible");
+        var modules = field("installedModules");
+        List<Map<String, Object>> withProfiler = List.of(Map.of("id", "core"), Map.of("id", "profiler"));
+        for (Object[] run : new Object[][]{{true, withProfiler, false, true}, {false, withProfiler, false, false},
+                {true, List.of(Map.of("id", "core")), false, false}, {true, withProfiler, true, false}}) {
+            compatible.set(null, run[0]);
+            modules.set(null, run[1]);
+            GameServer.server = (Boolean) run[2];
+            if (MdcPatchRuntime.warmsRecorder() != (Boolean) run[3]) throw new AssertionError("wrong warm-up decision for " + java.util.Arrays.toString(run));
+        }
+        GameServer.server = false;
+    }
+
+    private static java.lang.reflect.Field field(String name) throws Exception {
+        var field = MdcPatchRuntime.class.getDeclaredField(name);
+        field.setAccessible(true);
+        return field;
     }
 
     private static JSONObject state(String agentPath, String sha) {

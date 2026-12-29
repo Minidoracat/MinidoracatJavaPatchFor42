@@ -81,6 +81,15 @@ public final class MdcPatchRuntime {
             System.out.println("[MinidoracatPatches] installed=" + module.get("id")
                     + " version=" + module.get("version") + " (hook activity reported separately)");
         }
+        // 結果不影響上面的安裝狀態
+        if (warmsRecorder()) {
+            MdcProfiler.warmUp();
+        }
+    }
+
+    /** 檢查通過、裝了分析器的玩家端才先暖好錄製器。 */
+    static boolean warmsRecorder() {
+        return compatible && isInstalled("profiler") && !GameServer.server;
     }
 
     /** agent 這次實際啟用的模組；MdcAgent 不在 helper 的編譯路徑上，用反射。 */

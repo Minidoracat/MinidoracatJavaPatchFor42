@@ -141,12 +141,17 @@ public final class MdcProfilerJfrTest {
         // 同一個檔直接數：分母是這條執行緒、時間窗內有堆疊的樣本
         long counted = 0;
         Instant from = Instant.parse(meta.getString("startUtc")), to = Instant.parse(meta.getString("endUtc"));
+        java.util.Set<String> kinds = new java.util.HashSet<>();
         for (var event : RecordingFile.readAllEvents(directory.resolve("capture.jfr"))) {
+            kinds.add(event.getEventType().getName());
             if (event.getEventType().getName().equals("jdk.ExecutionSample") && event.getStackTrace() != null
                     && event.getThread("sampledThread").getJavaThreadId() == Thread.currentThread().threadId()
                     && !event.getStartTime().isBefore(from) && event.getStartTime().isBefore(to)) counted++;
         }
         require(counted == samples, "the denominator is not this thread's samples: " + samples + " vs " + counted);
+        // 只有用得到的事件：別的 MOD 登記的、環境變數與行程清單都不在檔案裡
+        kinds.removeAll(MdcProfiler.ENGINE_EVENTS);
+        require(kinds.equals(java.util.Set.of("Minidoracat.LuaSourceAggregate")), "the recording holds events nobody reads: " + kinds);
         require(!Files.exists(directory.resolve("engine.csv.tmp")), "the temporary file was left behind");
         return directory;
     }
