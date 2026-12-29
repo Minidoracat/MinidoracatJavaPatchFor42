@@ -600,8 +600,11 @@ public final class MdcProfiler {
                 : origin != null && origin.file() != null ? origin.file() : "<unknown>";
     }
 
-    /** mods/名字/media/lua，中間最多隔一層版本或 common。只認最外面那個：玩家的存檔資料夾、MOD 自己的子資料夾都可能也叫 mods 或 media。 */
-    private static final Pattern MOD_ROOT = Pattern.compile("(?i)/mods/([^/]+)/(?:[^/]+/)?media/lua/");
+    /**
+     * mods/名字/版本或 common/media/lua：引擎只載這兩種資料夾（ZomboidFileSystem.loadMod、getGameVersionIntFromName）。
+     * 只認最外面那個：玩家的安裝與存檔資料夾、MOD 自己的子資料夾都可能也叫 mods 或 media。
+     */
+    private static final Pattern MOD_ROOT = Pattern.compile("(?i)/mods/([^/]+)/(?:common|\\d+(?:\\.[^/]*)?)/media/lua/");
 
     /** {MOD 資料夾名, 它底下的路徑}；不在 mods 資料夾裡的是 vanilla 和原本的路徑。 */
     static String[] place(String file) {

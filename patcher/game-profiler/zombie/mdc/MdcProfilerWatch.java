@@ -241,20 +241,35 @@ final class MdcProfilerWatch implements Runnable {
     /**
      * 看一眼。從上一眼（或這一幀開頭）到現在的時間，算在這一眼看到的那支頭上；隔太久沒看到的不猜。
      * 讀到一半被系統換下去時，看到的是換下去之前的事：隔多久從上一眼「開始讀」算到這一眼「讀完」，那段就會變成沒看到，不會算到別人頭上。
-     * 看到一半換了一幀或換了協程、讀到一半出錯，這一眼就當沒看，什麼都不改：時間留給下一眼。
+     * 看到一半換了一幀或換了協程、讀到一半出錯，這一眼就當沒看，什麼都不改：時間、結束的幀都留給下一眼。
      */
     void look() {
         long start = frameAt, clear = clearAt; // 先讀 frameAt 再看卡頓紀錄：上一幀要是卡了，這時一定寫好了
+        long gcBefore = clock.getAsLong(), gc = gcTotal(), began = clock.getAsLong();
+        boolean paused = LuaManager.debugthread != null && UIManager.defaultthread == LuaManager.debugthread; // 停在 Lua 除錯器裡：開發者自己停的
+        StackTraceElement[] stack = null;
+        long now = began;
+        boolean due = false, doing = false, slow = false;
+        if (start != 0 && !paused) {
+            if (!running()) return;
+            now = clock.getAsLong();
+            due = now - lastDoing >= DOING;
+            doing = due && nowSpot == null; // 時間到剛好在跑 Lua 就跳過這次，不順延：順延會偏向排在 Lua 後面的那段
+            slow = nowSpot == null && (start != frameStart || engineLooks < 10) && now - lastEngine >= 8 * MS && now - start > Math.max(ENGINE_FROM, typical * 3 / 2);
+            if (doing || slow) stack = GameWindow.gameThread.getStackTrace(); // 要停住主執行緒一下，所以少拿
+            if (frameAt != start) return;
+        }
+        // 從這裡起這一眼算數。先收結束的幀：它們最後那一段和這一眼用同一個時間判斷隔了多久
         if (clear != cleared) {
             cleared = clear;
-            stalls.removeIf(each -> each.first < clear); // 按下之後才發生的，這時可能已經收進來了
+            stalls.clear();
         }
-        long from = gcAt;
-        gcAt = clock.getAsLong();
-        long gc = gcTotal(), now = clock.getAsLong(), paused = gcLast < 0 ? 0 : (gc - gcLast) * MS; // from 到 now 清記憶體停了多久
+        long from = gcAt, cleaning = gcLast < 0 ? 0 : (gc - gcLast) * MS; // from 到 began 清記憶體停了多久
+        gcAt = gcBefore;
         gcLast = gc;
-        for (long[] one = stuck.poll(); one != null; one = stuck.poll()) {
-            if (one[0] >= clear) keep(one[0], one[1], clock.getAsLong(), surely(paused, one[0], one[0] + one[1], from, now)); // 按下清空那一幀和它以前的都不要
+        for (long[] one = stuck.peek(); one != null && (start == 0 || one[0] < start); one = stuck.peek()) {
+            stuck.poll();
+            if (one[0] >= clear) keep(one[0], one[1], now, surely(cleaning, one[0], one[0] + one[1], from, began)); // 按下清空那一幀和它以前的都不要
             frame.clear();
             frameStart = 0;
         }
@@ -266,19 +281,12 @@ final class MdcProfilerWatch implements Runnable {
             debugged = false;
             gcFrame = 0;
         }
-        gcFrame += surely(paused, start, now, from, now);
-        if (LuaManager.debugthread != null && UIManager.defaultthread == LuaManager.debugthread) { // 停在 Lua 除錯器裡：開發者自己停的，這一幀不算
+        gcFrame += surely(cleaning, start, began, from, began);
+        if (paused) { // 這一幀不算
             debugged = true;
             lastLook = lastBegan = now;
             return;
         }
-        long began = now;
-        if (!running(start)) return;
-        now = clock.getAsLong();
-        boolean due = now - lastDoing >= DOING, doing = due && nowSpot == null; // 時間到剛好在跑 Lua 就跳過這次，不順延：順延會偏向排在 Lua 後面的那段
-        boolean slow = nowSpot == null && engineLooks < 10 && now - lastEngine >= 8 * MS && now - start > Math.max(ENGINE_FROM, typical * 3 / 2);
-        StackTraceElement[] stack = doing || slow ? GameWindow.gameThread.getStackTrace() : null; // 要停住主執行緒一下，所以少拿
-        if (frameAt != start) return;
         long since = now - lastLook, gap = Math.min(since, now - start);
         boolean blind = now - lastBegan > HOLE; // 看兩眼的間隔，不是這一幀裡的那一段：跨兩幀的空窗，兩邊都算沒看到（另一半在 keep）
         lastLook = now;
@@ -300,9 +308,9 @@ final class MdcProfilerWatch implements Runnable {
         if (now - viewedAt < VIEWING && (latest == null || latest.clear != clear || now - latest.at >= 900 * MS)) published = new Published(now, clear, view(now));
     }
 
-    /** from 到 now 之間停了 paused，確定落在 start～end 裡的有多少：這一段以外放得下的都先當成是別幀的。 */
-    private static long surely(long paused, long start, long end, long from, long now) {
-        return Math.max(0, paused - (now - from) + Math.max(0, end - Math.max(start, from)));
+    /** from 到 to 之間停了 paused，確定落在 start～end 裡的有多少：這一段以外放得下的都先當成是別幀的。 */
+    private static long surely(long paused, long start, long end, long from, long to) {
+        return Math.max(0, paused - (to - from) + Math.max(0, Math.min(end, to) - Math.max(start, from)));
     }
 
     /** 最近一分鐘換到現在這一秒，過期的清掉。沒看到東西時也要換：不然一分鐘以前的會一直當成最近。 */
@@ -338,11 +346,11 @@ final class MdcProfilerWatch implements Runnable {
     }
 
     /**
-     * 現在跑到哪一行，寫進 nowSpot 與 nowEntry；看的當下換了一幀或換了協程就回 false。
+     * 現在跑到哪一行，寫進 nowSpot 與 nowEntry；看的當下換了協程就回 false。有沒有換一幀由 look 核對。
      * 主執行緒不會停下來等，所以讀完一層再核對一次還是不是同一支；不是就當沒看到那一層。
      * Lua 的尾呼叫（return f()）會用 f 蓋掉原本那支的框，這時看得到的只有 f：時間算 f 的，和錄製算在原本那支不同。
      */
-    private boolean running(long start) {
+    private boolean running() {
         Spot mod = null, vanilla = null, called = null;
         KahluaThread lua = LuaManager.thread;
         boolean elsewhere = lua == null || lua.debugOwnerThread != null && lua.debugOwnerThread != GameWindow.gameThread; // 別條執行緒在跑 Lua：主執行緒沒在跑
@@ -373,8 +381,8 @@ final class MdcProfilerWatch implements Runnable {
                 if (called == null && calledByGame(stack, i)) called = spot;
             }
         }
-        VarHandle.loadLoadFence();
-        if (frameAt != start || first != null && lua.currentCoroutine != first) return false;
+        VarHandle.loadLoadFence(); // 上面都讀完了才核對
+        if (first != null && lua.currentCoroutine != first) return false;
         nowSpot = mod != null ? mod : vanilla;
         nowEntry = called;
         return true;
@@ -450,13 +458,13 @@ final class MdcProfilerWatch implements Runnable {
         }
         if (gap > LONG && frame.hole * 2 > gap) return; // 停很久又幾乎沒看到：電腦睡著了、視窗被系統停住，不是遊戲卡
         Stall stall = stalls.peekLast();
-        if (stall == null || start - stall.end >= WAVE || stall.first < clearAt && start >= clearAt) { // 清空前後的不合在一起：下一眼要丟掉前面的
+        if (stall == null || start - stall.end >= WAVE) {
             stalls.addLast(stall = new Stall());
             stall.id = ++kept;
             stall.first = start;
             if (stalls.size() > KEEP) stalls.removeFirst();
         }
-        stall.at = System.currentTimeMillis() - (now - start) / MS;
+        stall.at = System.currentTimeMillis() - (clock.getAsLong() - start) / MS;
         stall.end = start + gap;
         stall.count++;
         stall.total += gap;
