@@ -265,8 +265,8 @@ TEXT = {
     "total_note": ("  這是實際經過的時間（含等待），不是 CPU 使用率；只含分析器量得到的 Lua，不是遊戲全部的 Lua。",
                    "  This is elapsed time including waits, not CPU usage. "
                    "It covers the Lua the profiler can measure, not all Lua in the game."),
-    "note_thrown": ("  有 %(count)d 次呼叫執行中出過錯（MOD 自己接住的也算），工作可能沒做完，數字可能偏低。",
-                    "  Calls that hit an error: %(count)d (including errors the mod caught itself). Their work may be "
+    "note_thrown": ("  有 %(count)d 次呼叫執行中出過錯（MOD 自己接住的多半也算），工作可能沒做完，數字可能偏低。",
+                    "  Calls that hit an error: %(count)d (including most errors the mod caught itself). Their work may be "
                     "unfinished, so the numbers can be too low."),
     "note_unattributed": ("  另有 %(count)s 次呼叫量不到（不是 Lua 函式，只計次、不計時，不影響下表）。",
                           "  Unattributed calls: %(count)s (not Lua functions; counted but not timed; "
