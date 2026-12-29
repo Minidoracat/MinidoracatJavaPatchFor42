@@ -528,6 +528,20 @@ public final class MdcProfilerWatchTest {
             frame(); calm(3, 16);
             require(stalls().isEmpty(), "stopped at a breakpoint in the middle of a look: " + stalls());
         }
+        // 看到一半停進斷點，這一眼又因為別的原因作廢（換了協程、拿不到引擎堆疊）：停過的還是要記得
+        for (String what : new String[] { "coroutine", "stack", "no stack" }) {
+            fresh(); call(bad, 40d);
+            Runnable stop = () -> {
+                UIManager.defaultthread = LuaManager.debugthread;
+                unseen(30);
+                if (what.equals("no stack")) throw new IllegalStateException("no stack today");
+            };
+            if (what.equals("coroutine")) switching(stop);
+            else { unseen(4); field(MdcProfilerWatch.class, "lastDoing").set(watch, 0L); lookWithStack(stop); }
+            UIManager.defaultthread = lua.thread;
+            frame(); calm(3, 16);
+            require(stalls().isEmpty(), "stopped at a breakpoint while reading (" + what + "): " + stalls());
+        }
         // 每一幀都停在同一個斷點，兩幀都是看到停住才被換下去
         fresh(); pass(4);
         UIManager.defaultthread = LuaManager.debugthread;
@@ -537,6 +551,31 @@ public final class MdcProfilerWatchTest {
         require(stalls().isEmpty() && ((java.util.Collection<?>) peek("debugged")).isEmpty(), "two frames in a row in the debugger, both forgotten afterwards: " + stalls());
         LuaManager.debugthread = null;
         UIManager.defaultthread = before;
+    }
+
+    /** 看的當下遊戲換了協程，同時發生這件事：這一眼不算。 */
+    private static void switching(Runnable also) throws Exception {
+        var labels = field(MdcProfilerWatch.class, "labels");
+        lua.env.rawset("lib", mod("LibMod", "return function(f, ms) f(ms) end"));
+        lua.env.rawset("switching", (JavaFunction) (frame, n) -> {
+            Coroutine routine = lua.thread.currentCoroutine;
+            try {
+                labels.set(watch, new java.util.IdentityHashMap<Prototype, String[]>() {
+                    @Override public String[] get(Object key) {
+                        if (lua.thread.currentCoroutine == routine) { lua.thread.currentCoroutine = routine.getParent(); also.run(); }
+                        return super.get(key);
+                    }
+                });
+                unseen(4);
+                long looked = (long) peek("lastLook");
+                watch.look();
+                require((long) peek("lastLook") == looked, "a look during a coroutine switch is thrown away");
+                labels.set(watch, new java.util.IdentityHashMap<Prototype, String[]>());
+            } catch (IllegalAccessException e) { throw new AssertionError(e); }
+            lua.thread.currentCoroutine = routine;
+            return 0;
+        });
+        call(mod("CoMod", "return function() local c = coroutine.create(lib) coroutine.resume(c, switching, 0) end"));
     }
 
     /** 清記憶體停住的時間只算發生在那一幀裡的。 */
@@ -614,24 +653,7 @@ public final class MdcProfilerWatchTest {
             view = minute(() -> call(halfway, 8d));
             require(rows(view, "mods").isEmpty() && decimal(view, "seconds") < 31, "a coroutine on its way out has no caller: " + rows(view, "mods") + " " + view.get("seconds"));
         }
-        // 看的當下換了協程：這一眼不算
-        var labels = field(MdcProfilerWatch.class, "labels");
-        lua.env.rawset("switching", (JavaFunction) (frame, n) -> {
-            Coroutine routine = lua.thread.currentCoroutine;
-            try {
-                labels.set(watch, new java.util.IdentityHashMap<Prototype, String[]>() {
-                    @Override public String[] get(Object key) { lua.thread.currentCoroutine = routine.getParent(); return super.get(key); }
-                });
-                unseen(4);
-                long looked = (long) peek("lastLook");
-                watch.look();
-                require((long) peek("lastLook") == looked, "a look during a coroutine switch is thrown away");
-                labels.set(watch, new java.util.IdentityHashMap<Prototype, String[]>());
-            } catch (IllegalAccessException e) { throw new AssertionError(e); }
-            lua.thread.currentCoroutine = routine;
-            return 0;
-        });
-        fresh(); call(mod("CoMod", "return function() local c = coroutine.create(lib) coroutine.resume(c, switching, 0) end"));
+        fresh(); switching(() -> { });
 
         // 協程一層包一層，包到找不到是誰叫的：說不出是誰，但也不是引擎
         LuaClosure deep = mod("DeepMod", "local function deep(n, ms) if n == 0 then spin(ms) else local c = coroutine.create(deep) coroutine.resume(c, n - 1, ms) end end return function(ms) deep(9, ms) end");
@@ -1173,26 +1195,28 @@ public final class MdcProfilerWatchTest {
         for (int i = 0; i < began.size(); i++)
             for (var each : found) if (clean.get(i) && each.get("kind").equals("mod") && Math.abs(number(each, "at") - began.get(i)) <= 60) good = each;
         for (var wrong : List.<Map<String, Object>>of(Map.of(), Map.of("at", began.getFirst() - 5_000), Map.of("count", 2), Map.of("mod", "WrongMod"), Map.of("seenMs", 40d))) {
-            List<Map<String, Object>> changed = new ArrayList<>(found);
-            if (!wrong.isEmpty() && !wrong.containsKey("at")) changed.remove(good);
-            changed.add(like(good, wrong));
-            require(!fits(changed, began, clean), "the comparison itself misses " + wrong);
+            require(!fits(instead(found, wrong.isEmpty() || wrong.containsKey("at") ? null : good, like(good, wrong)), began, clean), "the comparison itself misses " + wrong);
         }
-        // 剛好看到一半：說不出是誰才對，也不能還帶著名字；看到四分之三就該說得出來
-        for (double seen : new double[] { 60, 90 }) for (boolean named : new boolean[] { false, true }) {
-            Map<String, Object> half = like(good, Map.of("kind", "unknown", "ms", 120d, "seenMs", seen, "modMs", 60d));
-            if (!named) half.keySet().removeAll(NAMES);
-            List<Map<String, Object>> changed = new ArrayList<>(found);
-            changed.remove(good);
-            changed.add(half);
-            require(fits(changed, began, clean) == (seen == 60 && !named), "one half of it: " + half);
-        }
-        // 受干擾的那一段：幾筆都可以，提到沒在跑的不行
         List<Long> later = new ArrayList<>(began);
         List<Boolean> disturbed = new ArrayList<>(clean);
         later.add(began.getLast() + 60_000);
         disturbed.add(false);
         String running = began.size() % 2 == 0 ? "StallA" : "StallB";
+        // 剛好看到一半、那一半都是 MOD：說不出是誰才對。看到四分之三就該說得出來；MOD 也不可能比看到的還久
+        Map<String, Object> half = like(good, Map.of("kind", "unknown", "ms", 120d));
+        half.keySet().removeAll(NAMES);
+        for (double[] each : new double[][] { { 60, 60 }, { 90, 60 }, { 60, 61 }, { 40, 80 }, { 59, 60 } }) {
+            half.putAll(Map.of("seenMs", each[0], "modMs", each[1]));
+            require(fits(instead(found, good, half), began, clean) == (each[0] == each[1]), "one half of it: " + half);
+        }
+        // 無法判定的不能帶任何一個指名的欄位，受干擾的那一段也一樣
+        half.putAll(Map.of("seenMs", 60d, "modMs", 60d));
+        require(fits(instead(found, null, like(half, Map.of("at", later.getLast()))), later, disturbed), "could not tell while the computer was disturbed");
+        for (String key : NAMES) {
+            Map<String, Object> named = like(half, Map.of(key, key.equals("who") ? List.of() : running));
+            require(!fits(instead(found, good, named), began, clean) && !fits(instead(found, null, like(named, Map.of("at", later.getLast()))), later, disturbed), "could not tell, yet it has " + key);
+        }
+        // 受干擾的那一段：幾筆都可以，提到沒在跑的不行
         for (String name : new String[] { running, "QuietMod", "WrongMod" }) for (boolean several : new boolean[] { false, true }) {
             List<Map<String, Object>> changed = new ArrayList<>(found);
             for (int i = 0; i < 2; i++) {
@@ -1209,8 +1233,8 @@ public final class MdcProfilerWatchTest {
         await(() -> threads() == 0, "watcher thread exit");
     }
 
-    /** 指名的時候才會有的欄位。 */
-    private static final List<String> NAMES = List.of("mod", "file", "line", "name", "spotMs");
+    /** 指名的時候才會有的欄位；無法判定的一個都不能有。 */
+    private static final List<String> NAMES = List.of("mod", "file", "line", "name", "spotMs", "who");
     /** 這一筆提到的每一個 MOD。 */
     private static List<Object> named(Map<String, Object> stall) {
         List<Object> names = new ArrayList<>();
@@ -1223,6 +1247,12 @@ public final class MdcProfilerWatchTest {
         copy.putAll(changes);
         return copy;
     }
+    private static List<Map<String, Object>> instead(List<Map<String, Object>> found, Map<String, Object> gone, Map<String, Object> added) {
+        List<Map<String, Object>> changed = new ArrayList<>(found);
+        changed.remove(gone);
+        changed.add(added);
+        return changed;
+    }
     private static boolean fits(List<Map<String, Object>> found, List<Long> began, List<Boolean> clean) {
         try { match(found, began, clean); return true; } catch (AssertionError e) { return false; }
     }
@@ -1231,6 +1261,7 @@ public final class MdcProfilerWatchTest {
     private static Map<String, Integer> match(List<Map<String, Object>> found, List<Long> began, List<Boolean> clean) {
         List<Map<String, Object>> rest = new ArrayList<>(found);
         Map<String, Integer> verdicts = new java.util.TreeMap<>();
+        for (var each : found) require(!each.get("kind").equals("unknown") || java.util.Collections.disjoint(each.keySet(), NAMES), "could not tell, yet names somebody: " + each);
         for (int i = 0; i < began.size(); i++) {
             long at = began.get(i), next = i + 1 < began.size() ? began.get(i + 1) : Long.MAX_VALUE;
             String who = i % 2 == 0 ? "StallA" : "StallB";
@@ -1249,7 +1280,7 @@ public final class MdcProfilerWatchTest {
             verdicts.merge(kind, 1, Integer::sum);
             boolean seen = decimal(stall, "seenMs") * 2 > decimal(stall, "ms");
             if (seen && kind.equals("mod")) expect(stall, "mod", who);
-            else require(kind.equals("unknown") && named(stall).isEmpty() && (!seen || decimal(stall, "modMs") * 2 < decimal(stall, "ms")), "not seen well enough to name anyone, or seen well enough to: " + stall);
+            else require(kind.equals("unknown") && decimal(stall, "modMs") <= decimal(stall, "seenMs") && (!seen || decimal(stall, "modMs") * 2 < decimal(stall, "ms")), "not seen well enough to name anyone, or seen well enough to: " + stall);
         }
         require(rest.isEmpty(), "nothing else was listed: " + rest);
         return verdicts;

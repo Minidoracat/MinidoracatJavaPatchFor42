@@ -253,15 +253,14 @@ final class MdcProfilerWatch implements Runnable {
         StackTraceElement[] stack = null;
         long now = began;
         boolean due = false, doing = false, slow = false;
-        if (!paused) {
+        if (!paused) try {
             if (!running()) return;
             now = clock.getAsLong();
             due = now - lastDoing >= DOING;
             doing = due && nowSpot == null; // 時間到剛好在跑 Lua 就跳過這次，不順延：順延會偏向排在 Lua 後面的那段
             slow = nowSpot == null && (start != frameStart || engineLooks < 10) && now - lastEngine >= 8 * MS && now - start > Math.max(ENGINE_FROM, typical * 3 / 2);
             if (doing || slow) stack = GameWindow.gameThread.getStackTrace(); // 要停住主執行緒一下，所以少拿
-            paused = paused(start); // 看到一半才停進去的
-        }
+        } finally { paused = paused(start); } // 看到一半才停進去的；這一眼作廢也要記得
         if (frameAt != start) return;
         // 從這裡起這一眼算數。先收結束的幀：它們最後那一段和這一眼用同一個時間判斷隔了多久
         if (clear != cleared) {
