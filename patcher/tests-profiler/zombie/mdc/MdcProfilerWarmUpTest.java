@@ -20,8 +20,8 @@ public final class MdcProfilerWarmUpTest {
             return;
         }
         // 數字＝叫了暖機之後隔幾毫秒就按下錄製；暖到一半開錄也要正常
-        for (String mode : List.of("cold", "warm", "0", "20", "60", "120")) run(mode);
-        System.out.println("PASS profiler warm-up: no class is rewritten by the first capture afterwards, the same check sees the rewrite without it, and captures started 0/20/60/120 ms into the warm-up stay complete");
+        for (String mode : List.of("cold", "warm", "0", "20", "60", "120", "nodisk")) run(mode);
+        System.out.println("PASS profiler warm-up: no class is rewritten by the first capture afterwards, the same check sees the rewrite without it, captures started 0/20/60/120 ms into the warm-up stay complete, and an unusable temporary folder does not end the process");
     }
 
     private static void run(String mode) throws Exception {
@@ -39,7 +39,21 @@ public final class MdcProfilerWarmUpTest {
         } finally { Files.deleteIfExists(log); }
     }
 
+    /** 暫存資料夾開不了檔時，寫檔的錄製會讓 JFR 直接結束整個程式：暖機不能寫檔。 */
+    private static void unusableRepository() throws Exception {
+        Path folder = Files.createTempDirectory("mdc-warmup-");
+        System.setProperty("java.io.tmpdir", folder.toString());
+        jdk.jfr.FlightRecorder.getFlightRecorder(); // JFR 這時試過，資料夾還能用
+        Files.delete(folder);
+        Files.createFile(folder);
+        try { MdcProfiler.warmUp().join(); } finally { Files.delete(folder); }
+    }
+
     private static void child(String mode, Path log) throws Exception {
+        if (mode.equals("nodisk")) {
+            unusableRepository();
+            return;
+        }
         Path cache = cache();
         try {
             LuaContext lua = context();

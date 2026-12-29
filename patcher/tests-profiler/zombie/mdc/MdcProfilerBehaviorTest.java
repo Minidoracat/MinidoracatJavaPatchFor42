@@ -122,6 +122,20 @@ public final class MdcProfilerBehaviorTest {
         lua.call(wrapper);
         require(rows().size() == 1 && number(row("wrapper.lua"), "thrown") == 0, "a filtered child's error was charged to its caller: " + rows());
         stop();
+
+        // 引擎的錯誤計數是整個程式共用的：甲正常執行到一半，乙在別條執行緒出錯，不能算到甲頭上
+        LuaClosure waiting = lua.compile("/mods/Probe/42/media/lua/client/waiting.lua", "block(); return true");
+        CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        start(30, "Probe");
+        Thread innocent = blockedCallback(waiting, entered, release, failure);
+        require(entered.await(5, java.util.concurrent.TimeUnit.SECONDS), "the innocent callback did not start");
+        lua.call(caught);
+        release.countDown();
+        innocent.join();
+        if (failure.get() != null) throw new AssertionError(failure.get());
+        require(number(row("waiting.lua"), "calls") == 1 && number(row("waiting.lua"), "thrown") == 0, "another thread's error was charged to a clean call: " + row("waiting.lua"));
+        stop();
     }
 
     /**

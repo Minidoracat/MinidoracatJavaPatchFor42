@@ -150,7 +150,7 @@ public final class MdcProfilerJfrTest {
         }
         require(counted == samples, "the denominator is not this thread's samples: " + samples + " vs " + counted);
         // 只有用得到的事件：別的 MOD 登記的、環境變數與行程清單都不在檔案裡
-        kinds.removeAll(MdcProfiler.ENGINE_EVENTS);
+        kinds.removeAll(java.util.Set.of("jdk.ExecutionSample", "jdk.GarbageCollection", "jdk.GCPhasePause", "jdk.RetransformClasses", "jdk.SafepointBegin"));
         require(kinds.equals(java.util.Set.of("Minidoracat.LuaSourceAggregate")), "the recording holds events nobody reads: " + kinds);
         require(!Files.exists(directory.resolve("engine.csv.tmp")), "the temporary file was left behind");
         return directory;

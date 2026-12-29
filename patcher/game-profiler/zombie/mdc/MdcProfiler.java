@@ -215,13 +215,16 @@ public final class MdcProfiler {
     /**
      * Java 內建錄製器第一次啟動、自訂事件第一次登記，各要停住整個程式改寫一次類別：玩家端載入時先在背景做掉，按錄製就不會頓。
      * 做不成時遊戲照常，只是第一次按錄製還會頓。整個程式只叫一次，由 MdcPatchRuntime 決定；伺服器不做。
+     * 只錄在記憶體：JFR 開不了暫存檔會直接結束整個程式（Repository.newChunk 的 JVM.abort），不能讓沒按過錄製的人碰到。
      */
     static Thread warmUp() {
         Thread thread = new Thread(() -> {
             long begin = System.nanoTime();
             try (Recording recording = engineRecording()) {
+                recording.setToDisk(false);
                 recording.start();
-                FlightRecorder.register(SourceEvent.class);
+                // 第一次建立就會登記。不叫 FlightRecorder.register：它先拿 JFR 的鎖才初始化這個類別，和第一次匯出的順序相反，兩邊會互等
+                new SourceEvent();
                 recording.stop();
                 System.out.println("[MinidoracatDevProfiler] engine recorder ready in " + (System.nanoTime() - begin) / 1_000_000 + " ms");
             } catch (Exception | LinkageError e) {
@@ -264,8 +267,6 @@ public final class MdcProfiler {
         if (capture == null) return;
         // 回傳點先取時鐘：統計鎖的等待時間不能算成 Lua 的執行時間。
         long end = System.nanoTime();
-        // Kahlua 把多數錯誤變成回傳值，不往外丟：看引擎的錯誤計數有沒有增加，扣掉子入口的。一次錯誤可能加好幾次，所以只記有沒有
-        thrown |= KahluaThread.errorCount - frame.errors > frame.childErrors;
         try {
             close(frame, capture, end, thrown);
         } catch (RuntimeException e) {
@@ -333,12 +334,15 @@ public final class MdcProfiler {
             }
             long inclusive = Math.max(0, end - frame.startNs);
             long exclusive = Math.max(0, inclusive - frame.childNs);
+            // Kahlua 把多數錯誤變成回傳值，不往外丟：看引擎的錯誤計數有沒有增加，扣掉子入口的。一次錯誤可能加好幾次，所以只記有沒有。
+            // 計數是整個程式共用的：這一輪有第二條執行緒跑過 Lua 就分不出是誰的，之後只看有沒有往外丟，寧可少記也不算到別人頭上
+            int errors = capture.threadIds.size() == 1 ? KahluaThread.errorCount - frame.errors : 0;
             state.depth--;
             if (state.depth > 0) {
                 Frame parent = state.frames[state.depth - 1];
                 if (parent.capture == capture) {
                     parent.childNs += inclusive;
-                    parent.childErrors += KahluaThread.errorCount - frame.errors;
+                    parent.childErrors += errors;
                 }
             }
             if (frame.source != null) {
@@ -349,7 +353,7 @@ public final class MdcProfiler {
                     source.inclusiveNs += inclusive;
                     source.exclusiveNs += exclusive;
                     source.maxNs = Math.max(source.maxNs, inclusive);
-                    if (thrown) source.thrown++;
+                    if (thrown || errors > frame.childErrors) source.thrown++;
                     if (state.threadId == capture.engineThread) capture.frameLog.add(source, inclusive, exclusive);
                 }
             }
