@@ -5,6 +5,7 @@ import java.io.PrintStream;
 import java.lang.ref.WeakReference;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -13,6 +14,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import se.krka.kahlua.vm.LuaClosure;
@@ -100,7 +102,8 @@ public final class MdcProfilerRaceTest {
         Map<String, Integer> seen = new TreeMap<>();
         Set<String> allowed = named ? Set.of("0/0/0", "0/0/1", "0/0/2", "0/0/3", "1/0/2", "1/1/1") : Set.of("0/0/0", "0/0/1", "0/0/2", "1/0/1");
         try {
-            for (int round = 0; round < ROUNDS; round++) {
+            // 電腦很忙時寫的那條常停在同一個地方：還沒撞到各種樣子就多跑幾輪
+            for (int round = 0; round < ROUNDS || seen.size() < 3 && round < 10 * ROUNDS; round++) {
                 boolean itsOwn = round % 2 == 1;
                 if (!itsOwn) begin();
                 writer.begun = writer.done = 0;
@@ -170,26 +173,37 @@ public final class MdcProfilerRaceTest {
                 await(() -> !"saving".equals(snapshot().get("state")), "race writer completion");
                 for (Writer writer : writers) writer.pause();
                 if (starved(seen)) continue;
-                long least = 0, most = 0, least2 = 0, most2 = 0;
+                long[] outer = new long[writers.size()], inner = new long[writers.size()];
                 for (int i = 0; i < writers.size(); i++) {
-                    boolean named = writers.get(i).named;
-                    long outer = calls("outer" + i + ".lua"), inner = calls("inner" + i + ".lua"), half = inner - outer;
-                    require(done[i] <= outer && outer <= begun[i] && half >= 0 && half <= 1, "round " + round + " thread " + i + ": " + inner + "/" + outer
-                            + " outside [" + done[i] + ", " + begun[i] + "]: " + snapshot());
-                    // 內層寫完、外層還沒：剩外層，加上可能還沒寫完的區段；不然最多是全部都進去了
-                    least += half;
-                    most += half == 1 ? (named ? 2 : 1) : (named ? 3 : 2);
-                    if (named) { least2 += outer; most2 += inner; }
+                    outer[i] = calls("outer" + i + ".lua");
+                    inner[i] = calls("inner" + i + ".lua");
+                    require(done[i] <= outer[i] && outer[i] <= begun[i], "round " + round + " thread " + i + ": " + outer[i] + " outside [" + done[i] + ", " + begun[i] + "]: " + snapshot());
                 }
-                long unfinished = number(snapshot(), "unfinished"), regions = calls("<named>");
-                require("complete".equals(snapshot().get("state")) && number(snapshot(), "dropped") == unfinished && least <= unfinished && unfinished <= most
-                        && least2 <= regions && regions <= most2 && number(snapshot(), "threads") == writers.size(),
-                        "round " + round + ": unfinished outside [" + least + ", " + most + "], regions outside [" + least2 + ", " + most2 + "]: " + snapshot());
+                require("complete".equals(snapshot().get("state")) && number(snapshot(), "dropped") == number(snapshot(), "unfinished") && number(snapshot(), "threads") == writers.size()
+                        && possible(outer, inner, calls("<named>"), number(snapshot(), "unfinished")),
+                        "round " + round + ": four threads cannot stop like this, " + Arrays.toString(inner) + "/" + Arrays.toString(outer) + ": " + snapshot());
             }
+            require(possible(new long[] { 10, 10, 10, 10 }, new long[] { 10, 11, 10, 10 }, 20, 2) && !possible(new long[] { 10, 10, 10, 10 }, new long[] { 10, 11, 10, 10 }, 20, 1)
+                    && !possible(new long[] { 10, 10, 10, 10 }, new long[] { 10, 11, 10, 10 }, 20, 10), "the check itself lets a lost region through");
         } finally {
             for (Writer writer : writers) writer.quit = true;
             for (Writer writer : writers) writer.join();
         }
+    }
+
+    /** 每條執行緒在同一個時刻停下來會有的次數：單號的那幾條多包一層具名區段，只知道它們合計幾次。 */
+    private static boolean possible(long[] outer, long[] inner, long regions, long unfinished) {
+        long least = -regions, spare = 0, regionsLeast = 0, regionsMost = 0;
+        for (int i = 0; i < outer.length; i++) {
+            boolean named = i % 2 == 1;
+            long half = inner[i] - outer[i];
+            if (half < 0 || half > 1) return false;
+            least += half; // 內層寫完、外層還沒
+            if (half == 0) spare += named ? 3 : 2; // 剛進下一次：最多全部都進去了
+            if (named) { regionsLeast += outer[i]; regionsMost += inner[i]; }
+        }
+        least += regionsMost; // 內層寫完、區段還沒的
+        return regionsLeast <= regions && regions <= regionsMost && least <= unfinished && unfinished <= least + spare;
     }
 
     /**
@@ -199,7 +213,7 @@ public final class MdcProfilerRaceTest {
         LuaClosure outer = compile("unpaired.lua");
         Random random = new Random(726);
         Map<String, Integer> seen = new TreeMap<>();
-        for (int round = 0; round < 2 * ROUNDS; round++) {
+        for (int round = 0; round < 2 * ROUNDS || seen.size() < 2 && round < 20 * ROUNDS; round++) {
             begin();
             AtomicInteger step = new AtomicInteger();
             List<Thread> writer = together(1, i -> {
@@ -311,18 +325,26 @@ public final class MdcProfilerRaceTest {
     /** 等別條執行緒寫完的時間不算錄製：不然「每秒幾毫秒」的分母會變大，看起來比實際省。 */
     private static void waitingIsNotRecording() throws Exception {
         LuaClosure one = compile("slow-writer.lua");
-        long began = System.nanoTime();
         start(300, "Probe");
         MdcProfiler.exit(MdcProfiler.enter(one), false);
+        Object capture = field(MdcProfiler.class, "active").get(null);
+        var closed = field(capture.getClass(), "closed");
         AtomicInteger writing = writing();
         writing.set(1);
-        List<Thread> slow = together(1, i -> { Thread.sleep(600); writing.set(0); });
-        double pressed = (System.nanoTime() - began) / 1e9;
-        stop();
+        AtomicLong shut = new AtomicLong();
+        List<Thread> slow = together(1, i -> {
+            while (!closed.getBoolean(capture)) Thread.onSpinWait(); // 關了門才開始拖
+            shut.set(System.nanoTime());
+            Thread.sleep(600);
+            writing.set(0);
+        });
+        MdcProfiler.stop();
+        double waited = (System.nanoTime() - shut.get()) / 1e9, recorded = (shut.get() - field(capture.getClass(), "startNs").getLong(capture)) / 1e9;
         join(slow);
+        await(() -> !"saving".equals(snapshot().get("state")), "slow writer export");
         double seconds = metadata(output()).getDouble("durationSeconds");
-        require("complete".equals(snapshot().get("state")) && seconds < pressed + 0.3 && decimal(snapshot(), "elapsedSeconds") == seconds,
-                "waiting for the writer counted as recording: " + seconds + " s, pressed after " + pressed + " s: " + snapshot());
+        require("complete".equals(snapshot().get("state")) && waited > 0.5 && seconds < recorded + 0.3 && decimal(snapshot(), "elapsedSeconds") == seconds,
+                "waiting for the writer counted as recording: " + seconds + " s, the gate closed after " + recorded + " s, waited " + waited + " s: " + snapshot());
     }
 
     /** 上一輪進來、這一輪才返回：不舉這一輪的旗子。它裡面沒配對的區段開在這一輪，就是這一輪出錯，也不留給下一輪。 */
@@ -391,7 +413,8 @@ public final class MdcProfilerRaceTest {
         recordGone(old);
         alive.addAll(together(3, i -> { try { recordGone(old); } finally { recorded.countDown(); } release.await(); }));
         recorded.await();
-        require(rows().size() >= 8 && old.size() == 12, "nothing was recorded: " + rows());
+        Object capture = field(MdcProfiler.class, "active").get(null);
+        require(rows().size() == 8 && old.size() == 12 && ((Map<?, ?>) field(capture.getClass(), "skipped").get(capture)).size() == 4, "not what was meant to be recorded: " + rows());
         if (reset) MdcProfiler.onLuaReset();
         stop();
         require((reset ? "lua-reset" : "stop").equals(metadata(output()).getString("stopReason")), "ended for another reason: " + snapshot());
@@ -400,7 +423,7 @@ public final class MdcProfilerRaceTest {
     /** 兩支列出來的、一支不列的（別的 MOD，被篩掉）。 */
     private static void recordGone(List<WeakReference<Object>> old) {
         for (int i = 0; i < 3; i++) {
-            LuaClosure closure = compile((i == 2 ? "../../../../../Other/42/media/lua/" : "") + "gone" + i + ".lua");
+            LuaClosure closure = compile((i == 2 ? "/mods/Other/42/media/lua/" : "") + "gone" + i + ".lua");
             MdcProfiler.exit(MdcProfiler.enter(closure), false);
             old.add(new WeakReference<>(closure.prototype));
         }
@@ -430,7 +453,7 @@ public final class MdcProfilerRaceTest {
     }
 
     private static synchronized LuaClosure compile(String file) {
-        try { return lua.compile(DIR + file, "return 1"); } catch (Exception e) { throw new AssertionError(e); }
+        try { return lua.compile(file.startsWith("/") ? file : DIR + file, "return 1"); } catch (Exception e) { throw new AssertionError(e); }
     }
     private static long calls(String suffix) {
         return rows().stream().filter(row -> row.get("file").toString().endsWith(suffix)).mapToLong(row -> number(row, "calls")).sum();
