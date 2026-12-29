@@ -30,6 +30,7 @@ import jdk.jfr.Event;
 import jdk.jfr.EventType;
 import jdk.jfr.FlightRecorder;
 import jdk.jfr.Recording;
+import jdk.jfr.RecordingState;
 import org.json.JSONObject;
 import se.krka.kahlua.vm.KahluaThread;
 import se.krka.kahlua.vm.LuaClosure;
@@ -216,16 +217,18 @@ public final class MdcProfiler {
      * Java 內建錄製器第一次啟動、自訂事件第一次登記，各要停住整個程式改寫一次類別：玩家端載入時先在背景做掉，按錄製就不會頓。
      * 做不成時遊戲照常，只是第一次按錄製還會頓。整個程式只叫一次，由 MdcPatchRuntime 決定；伺服器不做。
      * 只錄在記憶體：JFR 開不了暫存檔會直接結束整個程式（Repository.newChunk 的 JVM.abort），不能讓沒按過錄製的人碰到。
+     * 已經有別份在錄時不再開一份：那會逼它換暫存檔，走到同一個地方；JFR 既然啟動過了，也不必再啟動。
      */
     static Thread warmUp() {
         Thread thread = new Thread(() -> {
             long begin = System.nanoTime();
             try (Recording recording = engineRecording()) {
                 recording.setToDisk(false);
-                recording.start();
+                boolean alone = FlightRecorder.getFlightRecorder().getRecordings().stream().noneMatch(r -> r.getState() == RecordingState.RUNNING);
+                if (alone) recording.start();
                 // 第一次建立就會登記。不叫 FlightRecorder.register：它先拿 JFR 的鎖才初始化這個類別，和第一次匯出的順序相反，兩邊會互等
                 new SourceEvent();
-                recording.stop();
+                if (alone) recording.stop();
                 System.out.println("[MinidoracatDevProfiler] engine recorder ready in " + (System.nanoTime() - begin) / 1_000_000 + " ms");
             } catch (Exception | LinkageError e) {
                 System.err.println("[MinidoracatDevProfiler] engine recorder not ready, the first capture may stutter: " + brief(e));

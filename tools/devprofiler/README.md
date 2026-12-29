@@ -190,7 +190,7 @@ The names are the same as in the in-game window.
 
 **Do not publish a `capture.jfr`.** One recorded by Java core 0.3.19 or older holds your environment variables, launch arguments, running programs and local paths besides the performance data.
 Newer cores ask Java only for the five kinds of performance events this tool reads, plus the Lua totals. If another Java recording runs at the same time, what that one asked for ends up in the file too.
-Whatever the version, the file shows where the game is installed and the names of regions mods mark. This tool never prints any of that, but it is all still in the raw file.
+Whatever the version, the file shows where the game is installed and the names of regions mods mark. This tool prints no environment variables, launch arguments or running programs and masks local paths; region names do appear in its reports, so look a report over before you post it.
 
 `summary.csv` lists base game files with their full path, which shows where the game is installed.
 The report contains no local paths, so share the report instead.

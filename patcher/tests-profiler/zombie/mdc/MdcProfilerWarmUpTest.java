@@ -6,6 +6,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
+import jdk.jfr.FlightRecorder;
+import jdk.jfr.Recording;
+import jdk.jfr.consumer.RecordingFile;
 import se.krka.kahlua.vm.LuaClosure;
 import static zombie.mdc.ProfilerTestSupport.*;
 
@@ -20,8 +23,8 @@ public final class MdcProfilerWarmUpTest {
             return;
         }
         // 數字＝叫了暖機之後隔幾毫秒就按下錄製；暖到一半開錄也要正常
-        for (String mode : List.of("cold", "warm", "0", "20", "60", "120", "nodisk")) run(mode);
-        System.out.println("PASS profiler warm-up: no class is rewritten by the first capture afterwards, the same check sees the rewrite without it, captures started 0/20/60/120 ms into the warm-up stay complete, and an unusable temporary folder does not end the process");
+        for (String mode : List.of("cold", "warm", "0", "20", "60", "120", "nodisk", "beside")) run(mode);
+        System.out.println("PASS profiler warm-up: no class is rewritten by the first capture afterwards, the same check sees the rewrite without it, captures started 0/20/60/120 ms into the warm-up stay complete, an unusable temporary folder does not end the process, and another recording keeps its file");
     }
 
     private static void run(String mode) throws Exception {
@@ -43,15 +46,35 @@ public final class MdcProfilerWarmUpTest {
     private static void unusableRepository() throws Exception {
         Path folder = Files.createTempDirectory("mdc-warmup-");
         System.setProperty("java.io.tmpdir", folder.toString());
-        jdk.jfr.FlightRecorder.getFlightRecorder(); // JFR 這時試過，資料夾還能用
+        FlightRecorder.getFlightRecorder(); // JFR 這時試過，資料夾還能用
         Files.delete(folder);
         Files.createFile(folder);
         try { MdcProfiler.warmUp().join(); } finally { Files.delete(folder); }
     }
 
+    /** 別份錄製正寫著磁碟：暖機不能逼它換暫存檔，換不成一樣會結束整個程式。 */
+    private static void besideAnotherRecording() throws Exception {
+        Path folder = Files.createTempDirectory("mdc-warmup-");
+        System.setProperty("java.io.tmpdir", folder.toString());
+        try (Recording other = new Recording()) {
+            other.start();
+            List<Path> before = chunks(folder);
+            MdcProfiler.warmUp().join();
+            require(before.size() == 1 && chunks(folder).equals(before), "the warm-up made another recording switch files: " + before + " -> " + chunks(folder));
+        } finally { clean(folder); }
+    }
+
+    private static List<Path> chunks(Path folder) throws Exception {
+        try (var files = Files.walk(folder)) { return files.filter(f -> f.toString().endsWith(".jfr")).sorted().toList(); }
+    }
+
     private static void child(String mode, Path log) throws Exception {
         if (mode.equals("nodisk")) {
             unusableRepository();
+            return;
+        }
+        if (mode.equals("beside")) {
+            besideAnotherRecording();
             return;
         }
         Path cache = cache();
@@ -81,6 +104,10 @@ public final class MdcProfilerWarmUpTest {
         var meta = metadata(directory);
         require(meta.getBoolean("complete") && number(row("probe.lua"), "calls") == 1
                 && !"error".equals(meta.getString("engineStatus")), "the capture is not complete: " + meta);
+        long totals = RecordingFile.readAllEvents(directory.resolve("capture.jfr")).stream()
+                .filter(e -> e.getEventType().getName().equals("Minidoracat.LuaSourceAggregate")
+                        && e.getString("captureId").equals(meta.getString("captureId")) && e.getLong("calls") == 1).count();
+        require(totals == 1, "capture.jfr holds " + totals + " Lua totals for this capture");
     }
 
     private static long rewrites(Path log) throws Exception {

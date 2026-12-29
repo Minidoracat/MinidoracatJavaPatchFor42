@@ -129,10 +129,10 @@ public final class MdcProfilerBehaviorTest {
         AtomicReference<Throwable> failure = new AtomicReference<>();
         start(30, "Probe");
         Thread innocent = blockedCallback(waiting, entered, release, failure);
-        require(entered.await(5, java.util.concurrent.TimeUnit.SECONDS), "the innocent callback did not start");
-        lua.call(caught);
-        release.countDown();
-        innocent.join();
+        try {
+            require(entered.await(5, java.util.concurrent.TimeUnit.SECONDS), "the innocent callback did not start");
+            lua.call(caught);
+        } finally { release.countDown(); innocent.join(); }
         if (failure.get() != null) throw new AssertionError(failure.get());
         require(number(row("waiting.lua"), "calls") == 1 && number(row("waiting.lua"), "thrown") == 0, "another thread's error was charged to a clean call: " + row("waiting.lua"));
         stop();
