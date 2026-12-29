@@ -48,7 +48,7 @@ import zombie.network.GameServer;
 /**
  * 有界的 Java→Lua 入口採樣；每個 capture 獨立擁有統計，不共用舊時間桶。
  * 關閉時不查時鐘、不配樣本。開啟時 Frame 在各執行緒重用，每條執行緒記自己的帳（Lane），認得的來源不上鎖；
- * 新來源、新執行緒、具名區段的開頭與收尾才拿 capture.lock。這不是零成本 profiler，實際負擔須量測。只保留 Prototype，不保留 closure/env/args。
+ * 新來源、新執行緒、具名區段的開頭（與沒有配對時的回收）才拿 capture.lock。這不是零成本 profiler，實際負擔須量測。只保留 Prototype，不保留 closure/env/args。
  */
 public final class MdcProfiler {
     public static final int API_VERSION = 1;
@@ -342,8 +342,12 @@ public final class MdcProfiler {
         }
         ThreadState state = frame.owner;
         if (!frame.live) return;
-        boolean unbalanced = state.depth - 1 != frame.slot;
-        if (unbalanced && !unwind(frame, state, capture)) return;
+        if (state.depth - 1 == frame.slot) record(frame, state, capture, end, thrown);
+        else closeUnpaired(frame, state, capture, end, thrown);
+    }
+
+    /** 這支就在最上面：退一層，記進自己的帳。正常返回不上鎖。 */
+    private static void record(Frame frame, ThreadState state, Capture capture, long end, boolean thrown) {
         long inclusive = Math.max(0, end - frame.startNs);
         long exclusive = Math.max(0, inclusive - frame.childNs);
         // Kahlua 把多數錯誤變成回傳值，不往外丟：看引擎的錯誤計數有沒有增加，扣掉子入口的。一次錯誤可能加好幾次，所以只記有沒有。
@@ -362,7 +366,8 @@ public final class MdcProfiler {
             }
         }
         Tally tally = frame.tally;
-        if (tally != null) {
+        // 上一輪進來、這一輪才返回的不記，也不能舉這一輪的旗子（lane 已經換成這一輪的）
+        if (tally != null && state.registeredCapture == capture.sequence) {
             // 先舉旗再看收尾了沒，finish 反過來先關門再看旗子：兩邊至少有一邊看得到對方，這一筆不是整筆記完就是整筆不記
             Lane lane = state.lane;
             lane.writing.set(1);
@@ -379,24 +384,36 @@ public final class MdcProfiler {
             } finally { lane.writing.setRelease(0); }
         }
         frame.clear();
-        if (unbalanced) finish(capture, "named-unbalanced", "A named region was not paired before its Lua callback returned.");
     }
 
-    /** 只回收疊在上面、尚未配對的具名 Frame；不碰 Kahlua 自己的 stack。回 false＝疊著的不是具名區段，對不起來。 */
-    private static boolean unwind(Frame frame, ThreadState state, Capture capture) {
+    /**
+     * 上面還疊著沒配對的具名區段：只回收那些，不碰 Kahlua 自己的 stack。
+     * 回收、記這一筆、寫下錯誤在同一把鎖裡做完：停錄只能落在整件事之前或之後（拿著鎖舉旗不會互等，等旗子的人要先拿到這把鎖）。
+     */
+    private static void closeUnpaired(Frame frame, ThreadState state, Capture capture, long end, boolean thrown) {
+        String error = "A named region was not paired before its Lua callback returned.";
+        Capture later = null;
         synchronized (capture.lock) {
             while (state.depth - 1 > frame.slot && state.frames[state.depth - 1].named) {
                 Frame abandoned = state.frames[--state.depth];
-                if (abandoned.capture == capture && abandoned.tally != null && !capture.closed) {
+                if (abandoned.capture != capture) {
+                    if (later == null) later = abandoned.capture;
+                } else if (abandoned.tally != null && !capture.closed) {
                     state.lane.open.setPlain(state.lane.open.getPlain() - 1);
                     capture.dropped++;
                 }
                 abandoned.clear();
             }
-            if (state.depth - 1 == frame.slot) return true;
-            capture.error = "profiler-stack-mismatch";
-            return false;
+            if (state.depth - 1 != frame.slot) {
+                capture.error = "profiler-stack-mismatch";
+                return;
+            }
+            if (!capture.closed && capture.error == null) capture.error = error;
+            record(frame, state, capture, end, thrown);
         }
+        finish(capture, "named-unbalanced", error);
+        // 這支是上一輪進來的，沒配對的區段開在現在這一輪：出錯的是現在這一輪，那個區段算沒返回
+        if (later != null) finish(later, "named-unbalanced", error);
     }
 
     public static long beginNamed(String label) {
@@ -613,10 +630,10 @@ public final class MdcProfiler {
      * 記一筆是奈秒級的事；那條執行緒剛好被系統換下去才等得到。等過一秒就照樣收尾並寫明：這裡可能是遊戲主執行緒，不能跟著卡住。
      */
     private static long settleLocked(Capture capture, ThreadState excused) {
-        long open = 0, giveUp = System.nanoTime() + 1_000_000_000L;
+        long open = 0;
         for (Lane lane : capture.lanes) {
             while (lane.writing.get() != 0) {
-                if (System.nanoTime() > giveUp) {
+                if (System.nanoTime() - capture.endNs > 1_000_000_000L) {
                     if (capture.error == null) capture.error = "sampler-error: a thread was still writing its last call.";
                     break;
                 }
@@ -635,8 +652,8 @@ public final class MdcProfiler {
                 if (capture.closed) return;
                 // 關門這一下就是收尾的那一刻：入口與返回點都先看門，每條執行緒門前的全算、門後的全不算
                 capture.closed = true;
+                capture.endNs = System.nanoTime(); // 等別條執行緒寫完的時間不是錄製
                 capture.unfinished = settleLocked(capture, excused);
-                capture.endNs = System.nanoTime();
                 // 由單調時鐘推：錄製中系統校時的話，兩次 Instant.now() 之間不是實際錄製長度，引擎樣本的時間窗會跟著錯
                 capture.endUtc = Instant.parse(capture.startUtc).plusNanos(capture.endNs - capture.startNs).toString();
                 capture.stopReason = reason;
@@ -665,8 +682,8 @@ public final class MdcProfiler {
                 capture.skipped.clear();
                 capture.named.clear();
                 capture.sources.clear();
-                // 帳本身留在各執行緒身上直到下一輪：Lua 程式的參照要在這裡放掉
-                for (Lane lane : capture.lanes) lane.tallies.clear();
+                // 帳本身留在各執行緒身上直到下一輪：Lua 程式的參照要在這裡放掉。換掉而不是清空：剛過門口的那條可能正在查那張表
+                for (Lane lane : capture.lanes) lane.tallies = Lane.NONE;
                 capture.lanes.clear();
             }
             try (BufferedWriter csv = Files.newBufferedWriter(capture.output.resolve("summary.csv"), StandardCharsets.UTF_8)) {
@@ -824,9 +841,10 @@ public final class MdcProfiler {
 
     /** 一條執行緒在一輪裡的帳。只有它自己寫，別條執行緒要等 finish 關門、writing 歸零之後才讀得準。 */
     private static final class Lane {
+        static final IdentityHashMap<Object, Tally> NONE = new IdentityHashMap<>(0); // 收尾之後大家共用，永遠是空的
         final ThreadState owner;
         final FrameLog log; // 只有遊戲主執行緒那本有
-        final IdentityHashMap<Object, Tally> tallies = new IdentityHashMap<>(); // 鍵是 Prototype；具名區段是它的 Source
+        IdentityHashMap<Object, Tally> tallies = new IdentityHashMap<>(); // 鍵是 Prototype；具名區段是它的 Source
         final AtomicInteger writing = new AtomicInteger(); // 1＝正在記一筆
         final AtomicInteger open = new AtomicInteger();    // 還沒返回的入口
         Lane(ThreadState owner, FrameLog log) { this.owner = owner; this.log = log; }

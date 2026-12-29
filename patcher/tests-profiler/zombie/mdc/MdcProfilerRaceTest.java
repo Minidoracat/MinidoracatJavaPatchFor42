@@ -5,15 +5,18 @@ import java.io.PrintStream;
 import java.lang.ref.WeakReference;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import se.krka.kahlua.vm.LuaClosure;
+import zombie.GameWindow;
 import static zombie.mdc.ProfilerTestSupport.*;
 
 /**
@@ -32,25 +35,36 @@ public final class MdcProfilerRaceTest {
         try {
             lua = context();
             System.setOut(new PrintStream(OutputStream.nullOutputStream())); // 每輪一行「saved …」，幾百輪太吵
-            Map<String, Integer> plain = stopWhileWriting(false), named = stopWhileWriting(true);
+            Map<String, Integer> plain = stopWhileWriting(false), named = stopWhileWriting(true), unpaired = stopWhileUnpaired();
+            stopWhileManyAreWriting();
             manyThreadsLoseNothing();
             limitsCountEveryCall();
             stuckWriterDoesNotHangTheStop();
+            waitingIsNotRecording();
+            lateReturnsKeepOut();
+            shortcutIsForTheGameThreadOnly();
             unloadedLuaIsCollected();
             System.setOut(out);
             System.out.println("PASS profiler race: " + ROUNDS + " stops while another thread is recording " + plain + " " + named
-                    + ", threads, thread and source limits to the last call, a stuck writer does not hang the stop, finished captures keep no Lua program");
+                    + ", while a forgotten named region is being closed " + unpaired + ", and while four threads are recording; threads, thread and source limits to the last call,"
+                    + " a stuck writer does not hang the stop, waiting is not recording, late returns stay out of the next capture, finished captures keep no Lua program");
         } finally { System.setOut(out); clean(cache); }
     }
 
     /** 不停地「外層 → （具名區段）→ 內層」。begun／done 是外層開始與寫完的次數，給停止的那一邊夾上下限。 */
     private static final class Writer extends Thread {
-        final LuaClosure outer = compile("outer.lua"), inner = compile("inner.lua");
+        final LuaClosure outer, inner;
         final boolean named;
         volatile boolean starts, run, idle = true, quit;
         volatile long begun, done;
         volatile Throwable failure;
-        Writer(boolean named) { this.named = named; setDaemon(true); start(); }
+        Writer(boolean named, String tag) {
+            this.named = named;
+            outer = compile("outer" + tag + ".lua");
+            inner = compile("inner" + tag + ".lua");
+            setDaemon(true);
+            start();
+        }
 
         @Override public void run() {
             try {
@@ -81,7 +95,7 @@ public final class MdcProfilerRaceTest {
      * 停的那一刻只可能是這幾種樣子：都沒進去、進了外層、進了區段、進了內層、內層寫完、區段也寫完。
      */
     private static Map<String, Integer> stopWhileWriting(boolean named) throws Exception {
-        Writer writer = new Writer(named);
+        Writer writer = new Writer(named, "");
         Random random = new Random(724);
         Map<String, Integer> seen = new TreeMap<>();
         Set<String> allowed = named ? Set.of("0/0/0", "0/0/1", "0/0/2", "0/0/3", "1/0/2", "1/1/1") : Set.of("0/0/0", "0/0/1", "0/0/2", "1/0/1");
@@ -94,21 +108,17 @@ public final class MdcProfilerRaceTest {
                 writer.run = true;
                 long until = random.nextInt(400) + 1;
                 while (writer.done < until && writer.failure == null) Thread.onSpinWait();
+                if (round == 0) flagGoesUp();
                 for (int spin = random.nextInt(200); spin > 0; spin--) Thread.onSpinWait();
                 long done = writer.done;
                 if (itsOwn) expire(); else MdcProfiler.stop();
                 long begun = writer.begun;
                 await(() -> !"saving".equals(snapshot().get("state")), "race writer completion");
-                List<Map<String, Object>> rows = rows();
                 writer.pause();
                 String what = "round " + round + (itsOwn ? " (deadline) " : " (stop) ") + snapshot();
-                require(rows.equals(rows()), "calls after the stop changed the result: " + what);
                 long outer = calls("outer.lua"), inner = calls("inner.lua"), region = named ? calls("<named>") : outer;
                 long unfinished = number(snapshot(), "unfinished");
-                if (snapshot().get("error").toString().contains("still writing")) { // 電腦太忙：寫的那條正在記一筆時被系統換下去超過一秒，照設計寫明後收尾
-                    require(seen.merge("starved", 1, Integer::sum) <= Math.max(2, ROUNDS / 50), "too many stops gave up on the writer: " + seen);
-                    continue;
-                }
+                if (starved(seen)) continue;
                 require("complete".equals(snapshot().get("state")), "state: " + what);
                 require(done <= outer && outer <= begun, "outer calls outside [" + done + ", " + begun + "]: " + what);
                 require(number(snapshot(), "dropped") == unfinished && number(snapshot(), "threads") == 1, "dropped or threads: " + what);
@@ -118,12 +128,101 @@ public final class MdcProfilerRaceTest {
                 if (!itsOwn) seen.merge(state, 1, Integer::sum);
                 if (inner == outer) {
                     // 子入口的時間一奈秒不差地從外層扣掉
-                    long children = ns("outer.lua", "inclusiveMs") - ns("outer.lua", "exclusiveMs");
-                    require(children == (named ? ns("<named>", "inclusiveMs") : ns("inner.lua", "inclusiveMs")), "time does not add up: " + what);
+                    long children = ns("outer.lua", "inclusiveMs") - ns("outer.lua", "exclusiveMs"), innermost = ns("inner.lua", "inclusiveMs");
+                    require(children == (named ? ns("<named>", "inclusiveMs") : innermost), "time does not add up: " + what);
+                    if (named) require(ns("<named>", "inclusiveMs") - ns("<named>", "exclusiveMs") == innermost, "the region's time does not add up: " + what);
                 }
             }
+            require(seen.size() >= 3, "the stops never landed in the middle of a call: " + seen);
             return seen;
         } finally { writer.quit = true; writer.join(); }
+    }
+
+    /** 記帳途中旗子真的舉著：按停止的那一邊只看得到它。 */
+    private static void flagGoesUp() throws Exception {
+        AtomicInteger writing = writing();
+        long end = System.nanoTime() + 20_000_000_000L;
+        while (writing.get() == 0) require(System.nanoTime() - end < 0, "nothing shows that a call is being written");
+    }
+
+    /** 電腦太忙：寫的那條正在記一筆時被系統換下去超過一秒，照設計寫明後收尾。偶爾一次可以。 */
+    private static boolean starved(Map<String, Integer> seen) {
+        if (!snapshot().get("error").toString().contains("still writing")) return false;
+        require(seen.merge("starved", 1, Integer::sum) <= Math.max(2, ROUNDS / 50), "too many stops gave up on the writer: " + seen);
+        return true;
+    }
+
+    /** 四條都正在寫時按停止：每一條的次數各自對得上，沒返回的合計也對得上。 */
+    private static void stopWhileManyAreWriting() throws Exception {
+        List<Writer> writers = new ArrayList<>();
+        for (int i = 0; i < 4; i++) writers.add(new Writer(i % 2 == 1, String.valueOf(i)));
+        Random random = new Random(725);
+        Map<String, Integer> seen = new TreeMap<>();
+        try {
+            for (int round = 0; round < ROUNDS; round++) {
+                begin();
+                for (Writer writer : writers) { writer.begun = writer.done = 0; writer.run = true; }
+                long until = random.nextInt(400) + 1;
+                for (Writer writer : writers) while (writer.done < until && writer.failure == null) Thread.onSpinWait();
+                long[] done = writers.stream().mapToLong(writer -> writer.done).toArray();
+                if (round % 2 == 0) MdcProfiler.stop(); else expire();
+                long[] begun = writers.stream().mapToLong(writer -> writer.begun).toArray();
+                await(() -> !"saving".equals(snapshot().get("state")), "race writer completion");
+                for (Writer writer : writers) writer.pause();
+                if (starved(seen)) continue;
+                long least = 0, most = 0, least2 = 0, most2 = 0;
+                for (int i = 0; i < writers.size(); i++) {
+                    boolean named = writers.get(i).named;
+                    long outer = calls("outer" + i + ".lua"), inner = calls("inner" + i + ".lua"), half = inner - outer;
+                    require(done[i] <= outer && outer <= begun[i] && half >= 0 && half <= 1, "round " + round + " thread " + i + ": " + inner + "/" + outer
+                            + " outside [" + done[i] + ", " + begun[i] + "]: " + snapshot());
+                    // 內層寫完、外層還沒：剩外層，加上可能還沒寫完的區段；不然最多是全部都進去了
+                    least += half;
+                    most += half == 1 ? (named ? 2 : 1) : (named ? 3 : 2);
+                    if (named) { least2 += outer; most2 += inner; }
+                }
+                long unfinished = number(snapshot(), "unfinished"), regions = calls("<named>");
+                require("complete".equals(snapshot().get("state")) && number(snapshot(), "dropped") == unfinished && least <= unfinished && unfinished <= most
+                        && least2 <= regions && regions <= most2 && number(snapshot(), "threads") == writers.size(),
+                        "round " + round + ": unfinished outside [" + least + ", " + most + "], regions outside [" + least2 + ", " + most2 + "]: " + snapshot());
+            }
+        } finally {
+            for (Writer writer : writers) writer.quit = true;
+            for (Writer writer : writers) writer.join();
+        }
+    }
+
+    /**
+     * 忘了配對的具名區段，外層返回的同時有人按停止：整件事在停止之前（外層記進去、寫下沒配對、丟掉一個區段）或之後（兩個都算沒返回），不會各算一半。
+     */
+    private static Map<String, Integer> stopWhileUnpaired() throws Exception {
+        LuaClosure outer = compile("unpaired.lua");
+        Random random = new Random(726);
+        Map<String, Integer> seen = new TreeMap<>();
+        for (int round = 0; round < 2 * ROUNDS; round++) {
+            begin();
+            AtomicInteger step = new AtomicInteger();
+            List<Thread> writer = together(1, i -> {
+                MdcProfiler.Frame frame = MdcProfiler.enter(outer);
+                MdcProfiler.beginNamed("Probe:forgotten");
+                step.set(1);
+                while (step.get() != 2) Thread.onSpinWait();
+                MdcProfiler.exit(frame, false);
+            });
+            while (step.get() != 1 && FAILURE.get() == null) Thread.onSpinWait();
+            step.set(2);
+            for (int spin = random.nextInt(60); spin > 0; spin--) Thread.onSpinWait();
+            MdcProfiler.stop();
+            join(writer);
+            await(() -> !"saving".equals(snapshot().get("state")), "race writer completion");
+            Map<String, Object> now = snapshot();
+            String state = calls("unpaired.lua") + "/" + number(now, "unfinished") + "/" + number(now, "dropped") + "/" + now.get("state");
+            require(state.equals("1/0/1/error") && now.get("error").toString().contains("not paired") || state.equals("0/2/2/complete") && "".equals(now.get("error")),
+                    "half of it was recorded, " + state + ": " + now);
+            seen.merge(state, 1, Integer::sum);
+        }
+        require(seen.size() == 2, "the stops all landed on the same side: " + seen);
+        return seen;
     }
 
     private static void begin() { start(300, ""); }
@@ -143,12 +242,13 @@ public final class MdcProfilerRaceTest {
         start(300, "Probe");
         AtomicInteger running = new AtomicInteger(threads);
         List<Thread> all = together(threads, i -> {
-            for (int n = 0; n < each; n++) {
-                MdcProfiler.Frame a = MdcProfiler.enter(outer), b = MdcProfiler.enter(inner);
-                MdcProfiler.exit(b, false);
-                MdcProfiler.exit(a, n % 100 == 0);
-            }
-            running.decrementAndGet();
+            try {
+                for (int n = 0; n < each; n++) {
+                    MdcProfiler.Frame a = MdcProfiler.enter(outer), b = MdcProfiler.enter(inner);
+                    MdcProfiler.exit(b, false);
+                    MdcProfiler.exit(a, n % 100 == 0);
+                }
+            } finally { running.decrementAndGet(); }
         });
         while (running.get() > 0) {
             for (Map<String, Object> row : rows()) require(number(row, "calls") <= (long) threads * each, "a snapshot invented calls: " + row);
@@ -194,12 +294,13 @@ public final class MdcProfilerRaceTest {
         LuaClosure one = compile("stuck.lua");
         start(300, "Probe");
         MdcProfiler.exit(MdcProfiler.enter(one), false);
-        Object capture = field(MdcProfiler.class, "active").get(null), lane = ((List<?>) field(capture.getClass(), "lanes").get(capture)).getFirst();
-        ((AtomicInteger) field(lane.getClass(), "writing").get(lane)).set(1);
+        writing().set(1);
         long began = System.nanoTime();
         stop();
         require("error".equals(snapshot().get("state")) && snapshot().get("error").toString().contains("still writing") && calls("stuck.lua") == 1,
                 "a stuck writer was not reported: " + snapshot());
+        var meta = metadata(output());
+        require(!meta.getBoolean("complete") && meta.getString("error").contains("still writing"), "a stuck writer was exported as complete: " + meta);
         require(System.nanoTime() - began > 900_000_000L, "the stop did not wait for the writer");
         start(300, "Probe");
         MdcProfiler.exit(MdcProfiler.enter(one), false);
@@ -207,22 +308,108 @@ public final class MdcProfilerRaceTest {
         require("complete".equals(snapshot().get("state")) && calls("stuck.lua") == 1, "the next capture inherited the stuck writer: " + snapshot());
     }
 
-    /** 帳本身留在執行緒身上直到下一輪；停錄之後不能還抓著 Lua 程式，不然重載 Lua、換存檔都清不掉舊的。 */
-    private static void unloadedLuaIsCollected() throws Exception {
-        List<WeakReference<Object>> old = recordAndForget();
-        await(() -> { System.gc(); return old.stream().allMatch(each -> each.get() == null); }, "finished captures to let go of the Lua programs");
-    }
-    private static List<WeakReference<Object>> recordAndForget() throws Exception {
-        List<WeakReference<Object>> old = new ArrayList<>();
+    /** 等別條執行緒寫完的時間不算錄製：不然「每秒幾毫秒」的分母會變大，看起來比實際省。 */
+    private static void waitingIsNotRecording() throws Exception {
+        LuaClosure one = compile("slow-writer.lua");
+        long began = System.nanoTime();
         start(300, "Probe");
+        MdcProfiler.exit(MdcProfiler.enter(one), false);
+        AtomicInteger writing = writing();
+        writing.set(1);
+        List<Thread> slow = together(1, i -> { Thread.sleep(600); writing.set(0); });
+        double pressed = (System.nanoTime() - began) / 1e9;
+        stop();
+        join(slow);
+        double seconds = metadata(output()).getDouble("durationSeconds");
+        require("complete".equals(snapshot().get("state")) && seconds < pressed + 0.3 && decimal(snapshot(), "elapsedSeconds") == seconds,
+                "waiting for the writer counted as recording: " + seconds + " s, pressed after " + pressed + " s: " + snapshot());
+    }
+
+    /** 上一輪進來、這一輪才返回：不舉這一輪的旗子。它裡面沒配對的區段開在這一輪，就是這一輪出錯，也不留給下一輪。 */
+    private static void lateReturnsKeepOut() throws Exception {
+        LuaClosure outer = compile("late-outer.lua"), inner = compile("late-inner.lua");
+        begin();
+        MdcProfiler.Frame late = MdcProfiler.enter(outer);
+        stop();
+        begin();
+        MdcProfiler.exit(MdcProfiler.enter(inner), false);
+        AtomicInteger writing = writing();
+        writing.set(7);
+        MdcProfiler.exit(late, false);
+        require(writing.get() == 7, "a call from the previous capture raised this capture's flag");
+        writing.set(0);
+        stop();
+        require("complete".equals(snapshot().get("state")) && calls("late-inner.lua") == 1 && calls("late-outer.lua") == 0 && number(snapshot(), "dropped") == 0,
+                "a call from the previous capture was recorded: " + snapshot());
+
+        begin();
+        late = MdcProfiler.enter(outer);
+        stop();
+        begin();
+        MdcProfiler.beginNamed("Probe:forgotten");
+        MdcProfiler.exit(late, false);
+        require(!MdcProfiler.isRecording(), "an unpaired region did not end its capture");
+        await(() -> !"saving".equals(snapshot().get("state")), "unpaired region export");
+        require("error".equals(snapshot().get("state")) && snapshot().get("error").toString().contains("not paired") && number(snapshot(), "unfinished") == 1
+                && number(snapshot(), "dropped") == 1, "an unpaired region left from the previous capture's call was not reported: " + snapshot());
+        begin();
+        MdcProfiler.exit(MdcProfiler.enter(inner), false);
+        stop();
+        require("complete".equals(snapshot().get("state")) && calls("late-inner.lua") == 1, "the next capture inherited the unpaired region: " + snapshot());
+    }
+
+    /** 遊戲主執行緒的狀態另外記著，別條執行緒不能借到它的。 */
+    private static void shortcutIsForTheGameThreadOnly() throws Exception {
+        LuaClosure one = compile("shortcut.lua");
+        Thread before = GameWindow.gameThread;
+        GameWindow.gameThread = Thread.currentThread();
+        try {
+            start(300, "Probe");
+            for (int i = 0; i < 2; i++) MdcProfiler.exit(MdcProfiler.enter(one), false);
+            join(together(1, i -> MdcProfiler.exit(MdcProfiler.enter(one), false)));
+            stop();
+        } finally { GameWindow.gameThread = before; }
+        require("complete".equals(snapshot().get("state")) && calls("shortcut.lua") == 3 && number(snapshot(), "threads") == 2, "another thread used the game thread's state: " + snapshot());
+    }
+
+    /** 帳本身留在執行緒身上直到下一輪；停錄或 Lua 重載之後不能還抓著 Lua 程式，不然換存檔時清不掉舊的。那幾條執行緒都還活著。 */
+    private static void unloadedLuaIsCollected() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        List<Thread> alive = new ArrayList<>();
+        try {
+            for (boolean reset : new boolean[] { false, true }) {
+                List<WeakReference<Object>> old = recordAndForget(reset, alive, release);
+                await(() -> { System.gc(); return old.stream().allMatch(each -> each.get() == null); }, "finished captures to let go of the Lua programs");
+            }
+        } finally { release.countDown(); }
+        join(alive);
+    }
+    private static List<WeakReference<Object>> recordAndForget(boolean reset, List<Thread> alive, CountDownLatch release) throws Exception {
+        List<WeakReference<Object>> old = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch recorded = new CountDownLatch(3);
+        start(300, "Probe");
+        recordGone(old);
+        alive.addAll(together(3, i -> { try { recordGone(old); } finally { recorded.countDown(); } release.await(); }));
+        recorded.await();
+        require(rows().size() >= 8 && old.size() == 12, "nothing was recorded: " + rows());
+        if (reset) MdcProfiler.onLuaReset();
+        stop();
+        require((reset ? "lua-reset" : "stop").equals(metadata(output()).getString("stopReason")), "ended for another reason: " + snapshot());
+        return old;
+    }
+    /** 兩支列出來的、一支不列的（別的 MOD，被篩掉）。 */
+    private static void recordGone(List<WeakReference<Object>> old) {
         for (int i = 0; i < 3; i++) {
             LuaClosure closure = compile((i == 2 ? "../../../../../Other/42/media/lua/" : "") + "gone" + i + ".lua");
             MdcProfiler.exit(MdcProfiler.enter(closure), false);
             old.add(new WeakReference<>(closure.prototype));
         }
-        require(rows().size() >= 2, "nothing was recorded: " + rows());
-        stop();
-        return old;
+    }
+
+    /** 正在錄的這一輪裡第一條執行緒的旗子。 */
+    private static AtomicInteger writing() throws Exception {
+        Object capture = field(MdcProfiler.class, "active").get(null), lane = ((List<?>) field(capture.getClass(), "lanes").get(capture)).getFirst();
+        return (AtomicInteger) field(lane.getClass(), "writing").get(lane);
     }
 
     private interface Job { void run(int i) throws Exception; }
@@ -242,7 +429,7 @@ public final class MdcProfilerRaceTest {
         if (FAILURE.get() != null) throw new AssertionError(FAILURE.get());
     }
 
-    private static LuaClosure compile(String file) {
+    private static synchronized LuaClosure compile(String file) {
         try { return lua.compile(DIR + file, "return 1"); } catch (Exception e) { throw new AssertionError(e); }
     }
     private static long calls(String suffix) {
