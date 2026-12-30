@@ -563,6 +563,8 @@ final class MdcProfilerWatch implements Runnable {
     private void lastMinute(Map<String, Object> result) {
         long total = seen.sum, all = 0, vanilla = 0, self = 0;
         List<Map<String, Object>> mods = new ArrayList<>(owners.size());
+        Map<String, Map<Spot, Minute>> own = new HashMap<>(); // 先分好：MOD 多的時候一個一個從頭找，要好幾毫秒
+        lines.forEach((spot, each) -> own.computeIfAbsent(spot.mod, x -> new HashMap<>()).put(spot, each));
         for (var each : owners.entrySet()) {
             long ns = each.getValue().sum;
             if (each.getKey().equals(SELF)) self = ns;
@@ -570,7 +572,7 @@ final class MdcProfilerWatch implements Runnable {
             else {
                 all += ns;
                 Minute gone = lost.get(each.getKey());
-                Spot spot = busiest(lines, each.getKey(), gone == null ? 0 : gone.sum, line -> line.sum);
+                Spot spot = busiest(own.getOrDefault(each.getKey(), Map.of()), each.getKey(), gone == null ? 0 : gone.sum, line -> line.sum);
                 Map<String, Object> mod = new LinkedHashMap<>();
                 mod.put("mod", each.getKey());
                 mod.put("ms", ns * 1000d / total);
