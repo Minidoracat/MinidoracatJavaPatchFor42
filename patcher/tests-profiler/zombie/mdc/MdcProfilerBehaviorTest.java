@@ -4,7 +4,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -38,10 +40,11 @@ public final class MdcProfilerBehaviorTest {
             deadlineSeenInsideGameThreadCallbackIsComplete();
             overdueEntriesLeaveNoTrace();
             oldCaptureCannotConsumeNewSamples();
+            unpairedRegionIsAlwaysReported();
             failedStartLeavesNoFolder(cache);
             require(!Boolean.TRUE.equals(MdcProfiler.start(Double.NaN, "").get("ok")), "NaN duration accepted");
             require(!Boolean.TRUE.equals(MdcProfiler.start(301, "").get("ok")), "unbounded duration accepted");
-            System.out.println("PASS profiler behavior: real Kahlua return/failure/nesting, errors counted once on the innermost call, identity/filter quotas, source limit and single-row snapshot, event names for Add callbacks, thread/token ownership, autonomous deadline, game-thread deadline excuse, overdue entries, incomplete and next-capture isolation");
+            System.out.println("PASS profiler behavior: real Kahlua return/failure/nesting, errors counted once on the innermost call, identity/filter quotas, source limit and single-row snapshot, event names for Add callbacks, thread/token ownership, autonomous deadline, game-thread deadline excuse, overdue entries, incomplete and next-capture isolation, unpaired regions reported by the capture they belong to");
         } finally { clean(cache); }
     }
 
@@ -276,10 +279,7 @@ public final class MdcProfilerBehaviorTest {
         require(((Number) snapshot().get("dropped")).longValue() == 2, "the 2049th source was not reported as dropped");
         // 全部同分：和完整排行的穩定排序一樣，取先出現的
         Object capture = field(MdcProfiler.class, "active").get(null);
-        for (Object source : (List<?>) field(capture.getClass(), "sources").get(capture)) {
-            Object tally = field(source.getClass(), "first").get(source);
-            field(tally.getClass(), "inclusiveNs").setLong(tally, 5);
-        }
+        for (Object source : (List<?>) field(capture.getClass(), "sources").get(capture)) field(source.getClass(), "inclusiveNs").setLong(source, 5);
         singleRowMatchesFullRanking(MdcProfiler.MAX_SOURCES);
         require(row("early.lua").equals(rows().getFirst()), "equal sources lost their order");
         Path directory = output();
@@ -674,5 +674,66 @@ public final class MdcProfilerBehaviorTest {
         var oldRows = (java.util.List<Map<String, Object>>) oldSnapshot.get("rows");
         require(oldRows.size() == 1 && oldRows.getFirst().get("file").toString().endsWith("old.lua"), "old snapshot mutated into next capture");
         stop();
+    }
+
+    /** 忘了配對的具名區段算在它開的那一輪；外層返回時那一輪剛好停掉，也不能漏寫或只算一半。 */
+    private static void unpairedRegionIsAlwaysReported() throws Exception {
+        LuaClosure outer = context().compile("/mods/Probe/42/media/lua/client/outer.lua", "return 1");
+        Callable<MdcProfiler.Frame> fromPrevious = () -> {
+            start(30, "Probe");
+            MdcProfiler.Frame frame = MdcProfiler.enter(outer);
+            stop();
+            start(30, "Probe");
+            MdcProfiler.beginNamed("Probe:one");
+            MdcProfiler.beginNamed("Probe:two");
+            return frame;
+        };
+        MdcProfiler.exit(fromPrevious.call(), false);
+        require(!MdcProfiler.isRecording(), "forgotten regions under a call from the previous capture did not end their capture");
+        requireEnded("error/2/2", "under a call from the previous capture");
+
+        // 同時到期：開錄的就是這條執行緒，還開著的兩個區段都免計
+        endWhileReturning(fromPrevious, () -> {
+            Object capture = field(MdcProfiler.class, "active").get(null), starter = field(capture.getClass(), "starter").get(capture);
+            var finish = MdcProfiler.class.getDeclaredMethod("finish", capture.getClass(), String.class, String.class, starter.getClass());
+            finish.setAccessible(true);
+            return finish.invoke(null, capture, "timeout", null, starter);
+        });
+        requireEnded("complete/0/0", "at the deadline");
+
+        start(30, "Probe");
+        endWhileReturning(() -> {
+            MdcProfiler.Frame frame = MdcProfiler.enter(outer);
+            MdcProfiler.beginNamed("Probe:one");
+            return frame;
+        }, MdcProfiler::stop);
+        requireEnded("error/0/1", "while stopping");
+    }
+    /** 另一條執行緒準備好就返回；它卡在收尾要的鎖上時，這邊先把那一輪停掉。 */
+    private static void endWhileReturning(Callable<MdcProfiler.Frame> prepare, Callable<?> end) throws Exception {
+        CountDownLatch ready = new CountDownLatch(1), go = new CountDownLatch(1);
+        var returning = new FutureTask<>(() -> {
+            MdcProfiler.Frame frame;
+            try { frame = prepare.call(); } finally { ready.countDown(); }
+            go.await();
+            MdcProfiler.exit(frame, false);
+            return null;
+        });
+        Thread thread = new Thread(returning);
+        thread.start();
+        ready.await();
+        synchronized (field(MdcProfiler.class, "LIFECYCLE").get(null)) {
+            go.countDown();
+            await(() -> thread.getState() == Thread.State.BLOCKED || returning.isDone(), "the returning call to reach the end of its capture");
+            end.call();
+        }
+        returning.get();
+    }
+    private static void requireEnded(String expected, String when) throws Exception {
+        await(() -> !"saving".equals(snapshot().get("state")), "unpaired region export");
+        Map<String, Object> now = snapshot();
+        String got = now.get("state") + "/" + number(now, "unfinished") + "/" + number(now, "dropped");
+        require(expected.equals(got) && expected.startsWith("error") == now.get("error").toString().contains("not paired"),
+                "forgotten regions " + when + " ended as " + got + " instead of " + expected + ": " + now);
     }
 }
