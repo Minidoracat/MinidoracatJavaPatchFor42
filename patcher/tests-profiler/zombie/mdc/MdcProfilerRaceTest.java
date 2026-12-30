@@ -35,6 +35,7 @@ public final class MdcProfilerRaceTest {
         PrintStream out = System.out;
         Thread.currentThread().setPriority(Thread.MAX_PRIORITY); // 寫的那幾條會繼承：建置機上有別的工作時也排得到
         try {
+            if (Boolean.getBoolean("mdc.fineTicks") && !warmClock()) return; // 平常不暖：走伺服器那條，直接讀 nanoTime
             lua = context();
             System.setOut(new PrintStream(OutputStream.nullOutputStream())); // 每輪一行「saved …」，幾百輪太吵
             Map<String, Integer> plain = stopWhileWriting(false), named = stopWhileWriting(true), unpaired = stopWhileUnpaired();
@@ -139,10 +140,10 @@ public final class MdcProfilerRaceTest {
                 }
                 if (!itsOwn) seen.merge(state, 1, Integer::sum);
                 if (inner == outer) {
-                    // 子入口的時間一奈秒不差地從外層扣掉
+                    // 子入口的時間從外層扣掉（各自捨入到奈秒，最多差 1）
                     long children = ns("outer.lua", "inclusiveMs") - ns("outer.lua", "exclusiveMs"), innermost = ns("inner.lua", "inclusiveMs");
-                    require(children == (named ? ns("<named>", "inclusiveMs") : innermost), "time does not add up: " + what);
-                    if (named) require(ns("<named>", "inclusiveMs") - ns("<named>", "exclusiveMs") == innermost, "the region's time does not add up: " + what);
+                    require(Math.abs(children - (named ? ns("<named>", "inclusiveMs") : innermost)) <= 1, "time does not add up: " + what);
+                    if (named) require(Math.abs(ns("<named>", "inclusiveMs") - ns("<named>", "exclusiveMs") - innermost) <= 1, "the region's time does not add up: " + what);
                 }
             }
             require(seen.size() >= 3, "the stops never landed in the middle of a call: " + seen);
@@ -307,7 +308,7 @@ public final class MdcProfilerRaceTest {
         require(calls("shared-outer.lua") == (long) threads * each && calls("shared-inner.lua") == (long) threads * each
                 && number(row("shared-outer.lua"), "thrown") == (long) threads * each / 100 && number(row("shared-inner.lua"), "thrown") == 0
                 && number(snapshot(), "threads") == threads && number(snapshot(), "dropped") == 0, "threads lost calls: " + snapshot());
-        require(ns("shared-outer.lua", "inclusiveMs") - ns("shared-outer.lua", "exclusiveMs") == ns("shared-inner.lua", "inclusiveMs")
+        require(Math.abs(ns("shared-outer.lua", "inclusiveMs") - ns("shared-outer.lua", "exclusiveMs") - ns("shared-inner.lua", "inclusiveMs")) <= 1
                 && ns("shared-outer.lua", "maxMs") >= ns("shared-inner.lua", "maxMs"), "threads do not add up: " + rows());
     }
 

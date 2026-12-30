@@ -77,6 +77,19 @@ final class ProfilerTestSupport {
     }
     static long number(Map<String, Object> row, String key) { return ((Number) row.get(key)).longValue(); }
     static double decimal(Map<String, Object> row, String key) { return ((Number) row.get(key)).doubleValue(); }
+    /** 幾個毫秒數加減起來該相等時的容許差：每個都各自捨入到奈秒，一格不是整數奈秒的電腦上最多各差半奈秒。 */
+    static double rounding(int numbers) { return numbers * 5e-7 + 1e-9; }
+    /**
+     * 和玩家端一樣，用暖好的時鐘。Java 讀得到處理器自己的計數器時，一格多半不是整數奈秒；建置腳本加旗標換成那種再跑一次。
+     * 回 false＝這台電腦換不過去：印出來就好，不擋建置（換算本身 MdcProfilerBehaviorTest 每次都驗）。
+     */
+    static boolean warmClock() throws Exception {
+        MdcProfiler.warmUp().join();
+        double ns = field(Class.forName("zombie.mdc.MdcProfiler$Clock"), "NS").getDouble(null);
+        if (!Boolean.getBoolean("mdc.fineTicks") || ns != Math.rint(ns)) return true;
+        System.out.println("SKIP a clock with fractional ticks is NOT covered on this PC: one tick is " + ns + " ns");
+        return false;
+    }
     static Path output() { return Path.of(snapshot().get("outputDir").toString()); }
     static java.lang.reflect.Field field(Class<?> owner, String name) throws Exception {
         java.lang.reflect.Field field = owner.getDeclaredField(name);

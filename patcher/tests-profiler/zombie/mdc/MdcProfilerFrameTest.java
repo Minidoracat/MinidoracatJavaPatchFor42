@@ -39,7 +39,7 @@ public final class MdcProfilerFrameTest {
                 System.out.println("PASS profiler frames vanilla: jar 原版的 GameWindow 跑兩幀，沒有幀欄位（負對照）");
                 return;
             }
-            MdcProfiler.warmUp().join(); // 和玩家端一樣，用暖好的那個時鐘記
+            if (!warmClock()) return;
             captureWithoutHookHasNoFrameData();
             realGameWindowMarksEachFrame();
             helperKeepsTheOriginalCall();
@@ -195,8 +195,8 @@ public final class MdcProfilerFrameTest {
             all += Double.parseDouble(row[6]);
             if (!List.of("other.lua", "heavy.lua", "wrapper.lua").contains(row[1].substring(row[1].lastIndexOf('/') + 1))) busyLua += Double.parseDouble(row[6]);
         }
-        require(Math.abs(all - stalls.stream().mapToDouble(stall -> stall.getDouble("luaMs")).sum()) <= 0.000001, "the frames do not add up to the recorded sources: " + all + " vs " + stalls);
-        require(Math.abs(busyLua - again.getDouble("luaMs") - busy.getDouble("luaMs")) <= 0.000001, "luaMs is not the sum of the recorded sources: " + busyLua + " vs " + busy);
+        require(Math.abs(all - stalls.stream().mapToDouble(stall -> stall.getDouble("luaMs")).sum()) <= rounding(done.csv.size() + 4), "the frames do not add up to the recorded sources: " + all + " vs " + stalls);
+        require(Math.abs(busyLua - again.getDouble("luaMs") - busy.getDouble("luaMs")) <= rounding(done.csv.size() + 2), "luaMs is not the sum of the recorded sources: " + busyLua + " vs " + busy);
         // 遞迴的來源前後兩幀都有：第二次只算自己那一幀的三次
         require(done.csv.get(again.getInt("sourceRow") - 1)[1].endsWith("recursive.lua") && again.getLong("calls") == 3
                 && again.getDouble("selfMs") == again.getDouble("luaMs"), "a source kept its total from an earlier frame: " + again);
@@ -211,7 +211,7 @@ public final class MdcProfilerFrameTest {
         require(longest[1].endsWith("once.lua") && Double.parseDouble(longest[7]) == busy.getDouble("maxMs"),
                 "the longest single call is wrong: " + String.join(",", longest) + " / " + busy);
         // 記的時候用自己的單位，寫出來要是毫秒：裡面至少空轉了 30 毫秒，外面另外量的一定比較長
-        require(busy.getDouble("maxMs") >= 29.99 && busy.getDouble("maxMs") <= outside + 0.001, "a call of at least 30 ms, " + outside + " ms seen from outside, was recorded as " + busy.getDouble("maxMs"));
+        require(busy.getDouble("maxMs") >= 29.99 && busy.getDouble("maxMs") <= outside * 1.0001 + 0.001, "a call of at least 30 ms, " + outside + " ms seen from outside, was recorded as " + busy.getDouble("maxMs"));
         String[] only = done.csv.get(quiet.getInt("sourceRow") - 1);
         require(only[1].endsWith("other.lua") && quiet.getInt("maxRow") == quiet.getInt("sourceRow") && quiet.getLong("calls") == 1
                 && quiet.getDouble("luaMs") == Double.parseDouble(only[6]), "the next frame inherited the previous one's Lua: " + quiet);

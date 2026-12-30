@@ -23,7 +23,7 @@ public final class MdcProfilerBehaviorTest {
     public static void main(String[] args) throws Exception {
         Path cache = cache();
         try {
-            MdcProfiler.warmUp().join(); // 和玩家端一樣，用暖好的時鐘；沒暖的那條路由收尾競賽那支（MdcProfilerRaceTest）走
+            if (!warmClock()) return; // 沒暖的那條路由收尾競賽那支（MdcProfilerRaceTest）走
             idleStopAnswersCompletely();
             passthroughAndSingleBoundary();
             failedCallbackKeepsItsOwnFailure();
@@ -204,7 +204,7 @@ public final class MdcProfilerBehaviorTest {
         lua.call(outer);
         Map<String, Object> a = row("outer.lua"), b = row("inner.lua");
         require(number(a, "calls") == 1 && number(b, "calls") == 1, "nested call counts incorrect");
-        require(Math.abs(decimal(a, "exclusiveMs") + decimal(b, "inclusiveMs") - decimal(a, "inclusiveMs")) < 0.000001,
+        require(Math.abs(decimal(a, "exclusiveMs") + decimal(b, "inclusiveMs") - decimal(a, "inclusiveMs")) <= rounding(3),
                 "parent exclusive did not subtract child");
         stop();
 
@@ -219,7 +219,7 @@ public final class MdcProfilerBehaviorTest {
         lua.call(recursive);
         Map<String, Object> recursiveRow = row("recursive.lua");
         require(number(recursiveRow, "calls") == 3, "real reentry count incorrect");
-        require(Math.abs(decimal(recursiveRow, "exclusiveMs") - decimal(recursiveRow, "maxMs")) < 0.000001,
+        require(Math.abs(decimal(recursiveRow, "exclusiveMs") - decimal(recursiveRow, "maxMs")) <= rounding(3),
                 "recursive exclusive was double counted");
         stop();
     }
@@ -289,14 +289,36 @@ public final class MdcProfilerBehaviorTest {
             spent(sources.getLast(), ticks + 1);
             singleRowMatchesFullRanking(MdcProfiler.MAX_SOURCES);
         }
+        everyTickLengthGivesAGoodRow(sources.getFirst());
         Path directory = output();
         stop();
         singleRowMatchesFullRanking(MdcProfiler.MAX_SOURCES);
         var meta = metadata(directory);
         require(meta.getInt("rowsWritten") == MdcProfiler.MAX_SOURCES && meta.getInt("sourceLimit") == 2048
                 && meta.getLong("dropped") == 2 && !meta.getBoolean("complete"), "a full capture was exported wrong: " + meta);
-        try (var lines = Files.lines(directory.resolve("summary.csv"))) {
-            require(lines.count() == MdcProfiler.MAX_SOURCES + 1, "summary.csv lost rows");
+        List<String> lines = Files.readAllLines(directory.resolve("summary.csv"));
+        require(lines.size() == MdcProfiler.MAX_SOURCES + 1, "summary.csv lost rows");
+        List<Map<String, Object>> shown = rows(); // 介面拿檔案的前幾列和完成的快照核對，數字要一樣
+        for (int i = 0; i < shown.size(); i++) {
+            String[] cells = lines.get(i + 1).replace("\"", "").split(",");
+            require(Double.parseDouble(cells[5]) == decimal(shown.get(i), "inclusiveMs") && Double.parseDouble(cells[6]) == decimal(shown.get(i), "exclusiveMs")
+                    && Double.parseDouble(cells[7]) == decimal(shown.get(i), "maxMs"), "summary.csv and the snapshot differ: " + lines.get(i + 1) + " / " + shown.get(i));
+        }
+    }
+
+    /** 不管一格幾奈秒，每一列都要過得了介面（View.lua 的 goodRow）和比較工具的檢查：最久 ≤ 總計 ≤ 次數 × 最久。每次一樣久時最緊。 */
+    private static void everyTickLengthGivesAGoodRow(Object source) throws Exception {
+        Object tally = field(source.getClass(), "first").get(source);
+        var convert = Class.forName("zombie.mdc.MdcProfiler$Row").getDeclaredConstructor(source.getClass(), double.class);
+        convert.setAccessible(true);
+        for (double ns : new double[] { 0.2, 0.3125, 1 / 3d, 0.500001, 1, 100 }) for (long ticks = 1; ticks <= 2048; ticks++) for (long calls = 1; calls <= 3; calls++) {
+            spent(source, calls * ticks);
+            field(tally.getClass(), "calls").setLong(tally, calls);
+            field(tally.getClass(), "max").setLong(tally, ticks);
+            Object row = convert.newInstance(source, ns);
+            long total = field(row.getClass(), "inclusiveNs").getLong(row), longest = field(row.getClass(), "maxNs").getLong(row);
+            require(longest <= total && total <= calls * longest,
+                    "readers would reject " + calls + " call(s) of " + ticks + " ticks at " + ns + " ns: total " + total + ", longest " + longest);
         }
     }
 

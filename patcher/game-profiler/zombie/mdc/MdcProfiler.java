@@ -1077,7 +1077,9 @@ public final class MdcProfiler {
         final String mod, file, name;
         final int line;
         final long calls, inclusiveNs, exclusiveNs, maxNs, thrown;
-        Row(Source source) {
+        Row(Source source) { this(source, Clock.NS); }
+        /** ns＝一格幾奈秒：測試傳各種長度，不必剛好在那種電腦上跑。 */
+        Row(Source source, double ns) {
             this.source = source;
             mod = source.mod; file = source.file; line = source.line; name = source.name;
             long calls = 0, inclusive = 0, exclusive = 0, max = 0, thrown = 0;
@@ -1085,7 +1087,9 @@ public final class MdcProfiler {
                 calls += tally.calls; inclusive += tally.inclusive; exclusive += tally.exclusive; thrown += tally.thrown;
                 max = Math.max(max, tally.max);
             }
-            this.calls = calls; inclusiveNs = Clock.ns(inclusive); exclusiveNs = Clock.ns(exclusive); maxNs = Clock.ns(max); this.thrown = thrown;
+            this.calls = calls; inclusiveNs = Math.round(inclusive * ns); exclusiveNs = Math.round(exclusive * ns); this.thrown = thrown;
+            // 往上取整、不超過總計：一格不是整數奈秒時，四捨五入會讓「次數 × 最久」比總計還小，介面和比較工具就當成壞資料
+            maxNs = Math.min(inclusiveNs, (long) Math.ceil(max * ns));
         }
         Map<String, Object> values() {
             Map<String, Object> row = new LinkedHashMap<>();

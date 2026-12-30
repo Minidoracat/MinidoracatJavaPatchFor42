@@ -371,6 +371,12 @@ foreach ($test in $profilerTests) {
     & $JAVA --enable-native-access=ALL-UNNAMED "-Dmdc.baseJar=$JAR" -cp "$OUT;$DIST\checks\profiler;$TJ" $className
     Assert-Ok $className
 }
+# 玩家的電腦上，錄製用的時鐘常常直接讀處理器的計數器，一格不是整數奈秒；建置機多半讀作業系統的，用旗標換成那種再跑一次。
+# 換不過去的電腦會印 SKIP，不算失敗
+foreach ($className in 'zombie.mdc.MdcProfilerBehaviorTest', 'zombie.mdc.MdcProfilerFrameTest', 'zombie.mdc.MdcProfilerRaceTest') {
+    & $JAVA --enable-native-access=ALL-UNNAMED '-XX:+UnlockExperimentalVMOptions' '-XX:+UseFastUnorderedTimeStamps' '-Dmdc.fineTicks=true' -cp "$OUT;$DIST\checks\profiler;$TJ" $className
+    Assert-Ok "$className（處理器計數器）"
+}
 
 Write-Host "[6/8] 打包 agent jar（$AGENT_JAR_NAME，五個模組）並在官方簽章 jar 下驗證載入路徑"
 $spec = Join-Path $DIST 'agent-modules.tsv'
