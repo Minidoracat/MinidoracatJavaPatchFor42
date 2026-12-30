@@ -23,6 +23,7 @@ public final class MdcProfilerBehaviorTest {
     public static void main(String[] args) throws Exception {
         Path cache = cache();
         try {
+            MdcProfiler.warmUp().join(); // 和玩家端一樣，用暖好的時鐘；沒暖的那條路由收尾競賽那支（MdcProfilerRaceTest）走
             idleStopAnswersCompletely();
             passthroughAndSingleBoundary();
             failedCallbackKeepsItsOwnFailure();
@@ -279,9 +280,15 @@ public final class MdcProfilerBehaviorTest {
         require(((Number) snapshot().get("dropped")).longValue() == 2, "the 2049th source was not reported as dropped");
         // 全部同分：和完整排行的穩定排序一樣，取先出現的
         Object capture = field(MdcProfiler.class, "active").get(null);
-        for (Object source : (List<?>) field(capture.getClass(), "sources").get(capture)) field(source.getClass(), "inclusiveNs").setLong(source, 5);
+        List<?> sources = (List<?>) field(capture.getClass(), "sources").get(capture);
+        for (Object source : sources) spent(source, 5);
         singleRowMatchesFullRanking(MdcProfiler.MAX_SOURCES);
         require(row("early.lua").equals(rows().getFirst()), "equal sources lost their order");
+        for (long ticks = 1000; ticks < 1002; ticks++) { // 一格約半奈秒的時鐘上，其中一組換算後才同分
+            spent(sources.getFirst(), ticks);
+            spent(sources.getLast(), ticks + 1);
+            singleRowMatchesFullRanking(MdcProfiler.MAX_SOURCES);
+        }
         Path directory = output();
         stop();
         singleRowMatchesFullRanking(MdcProfiler.MAX_SOURCES);
@@ -291,6 +298,11 @@ public final class MdcProfilerBehaviorTest {
         try (var lines = Files.lines(directory.resolve("summary.csv"))) {
             require(lines.count() == MdcProfiler.MAX_SOURCES + 1, "summary.csv lost rows");
         }
+    }
+
+    private static void spent(Object source, long ticks) throws Exception {
+        Object tally = field(source.getClass(), "first").get(source);
+        field(tally.getClass(), "inclusive").setLong(tally, ticks);
     }
 
     private static void singleRowMatchesFullRanking(int total) {

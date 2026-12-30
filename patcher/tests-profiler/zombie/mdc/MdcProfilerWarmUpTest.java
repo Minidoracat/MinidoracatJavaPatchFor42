@@ -93,6 +93,9 @@ public final class MdcProfilerWarmUpTest {
             require(rewrites(log) == after, mode + ": a later capture rewrote classes again");
             if (mode.equals("cold")) require(first > 0, "the control saw no rewrite: this test cannot fail");
             if (mode.equals("warm")) require(before > 0 && first == 0, "the first capture rewrote classes " + first + " time(s) after a warm-up with " + before);
+            // 便宜的時鐘要登記過事件才拿得到：暖好的有，沒暖的退回 nanoTime，兩種都要記得準（前面的 capture 都錄完整了）
+            boolean cheap = field(Class.forName("zombie.mdc.MdcProfiler$Clock"), "TICKS").get(null) != null;
+            if (mode.equals("cold") || mode.equals("warm")) require(cheap == mode.equals("warm"), mode + ": the cheap clock is " + (cheap ? "" : "not ") + "in use");
         } finally { clean(cache); }
     }
 

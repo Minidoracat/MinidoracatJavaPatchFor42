@@ -39,6 +39,7 @@ public final class MdcProfilerFrameTest {
                 System.out.println("PASS profiler frames vanilla: jar 原版的 GameWindow 跑兩幀，沒有幀欄位（負對照）");
                 return;
             }
+            MdcProfiler.warmUp().join(); // 和玩家端一樣，用暖好的那個時鐘記
             captureWithoutHookHasNoFrameData();
             realGameWindowMarksEachFrame();
             helperKeepsTheOriginalCall();
@@ -175,7 +176,8 @@ public final class MdcProfilerFrameTest {
         MdcProfiler.endNamed(token);
         long before = System.nanoTime();
         lua.call(once);
-        int times = (int) (ms(System.nanoTime() - before) * 3); // 每次至少 0.5 ms：累計一定超過 once 那一次
+        double outside = ms(System.nanoTime() - before);
+        int times = (int) (outside * 3); // 每次至少 0.5 ms：累計一定超過 once 那一次
         for (int i = 0; i < times; i++) lua.call(many);
         tick();
         lua.call(other);
@@ -208,6 +210,8 @@ public final class MdcProfilerFrameTest {
                 "the largest accumulated source is wrong: " + String.join(",", most) + " / " + busy);
         require(longest[1].endsWith("once.lua") && Double.parseDouble(longest[7]) == busy.getDouble("maxMs"),
                 "the longest single call is wrong: " + String.join(",", longest) + " / " + busy);
+        // 記的時候用自己的單位，寫出來要是毫秒：裡面至少空轉了 30 毫秒，外面另外量的一定比較長
+        require(busy.getDouble("maxMs") >= 29.99 && busy.getDouble("maxMs") <= outside + 0.001, "a call of at least 30 ms, " + outside + " ms seen from outside, was recorded as " + busy.getDouble("maxMs"));
         String[] only = done.csv.get(quiet.getInt("sourceRow") - 1);
         require(only[1].endsWith("other.lua") && quiet.getInt("maxRow") == quiet.getInt("sourceRow") && quiet.getLong("calls") == 1
                 && quiet.getDouble("luaMs") == Double.parseDouble(only[6]), "the next frame inherited the previous one's Lua: " + quiet);
