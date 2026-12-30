@@ -1690,6 +1690,16 @@ public final class PatchConfig {
                 "startPacket", "()Lzombie/core/network/ByteBufferWriter;", corpseResend, "reply"));
         chunkLoadedParse.expectedHits = 3;
         patches.add(chunkLoaded);
+        // ---- W144 地圖檔被刷新掉的區塊，第一次載入時也讀回停在那裡的車（docs/patches.md 2fa）----
+        // loadVehicles 只替有存檔的區塊到 vehicles.db 找車。它唯一的 isNewChunk（javap offset 33，前 aload_3，後 ifeq 42）同形改道：
+        // 沒有地圖檔、但開服時資料庫登記過或這次開服走過的區塊回 false，照原版的路去找；生新車的規則（doLoadGridsquare）不動。
+        // -Dmdc.refreshedChunkVehicles=0|off 照原版。
+        Patcher.ClassPatch serverCell = new Patcher.ClassPatch("zombie/network/ServerMap$ServerCell");
+        Patcher.MethodOps cellVehicles = serverCell.method("loadVehicles", "()V");
+        cellVehicles.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "zombie/iso/IsoChunk",
+                "isNewChunk", "()Z", "zombie/mdc/RefreshedChunkVehicles", "isNewChunk"));
+        cellVehicles.expectedHits = 1;
+        patches.add(serverCell);
         Patcher.ClassPatch trough = new Patcher.ClassPatch("zombie/iso/objects/IsoFeedingTrough");
         Patcher.MethodOps troughAdded = trough.method("addToWorld", "()V");
         troughAdded.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,

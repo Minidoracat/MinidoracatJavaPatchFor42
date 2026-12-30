@@ -219,6 +219,7 @@ $helperEntries = @(
     'zombie/mdc/FarAnimalThrottle.class',
     'zombie/mdc/AnimalCorpseNotify.class',
     'zombie/mdc/AwayCorpseResend.class',
+    'zombie/mdc/RefreshedChunkVehicles.class',
     'zombie/mdc/PatchInfo.class'
 )
 $manifestLines = foreach ($entry in $helperEntries) {
@@ -1399,6 +1400,19 @@ java -Xverify:all "-Dmdc.awayCorpseResend=off" -cp $acrCp zombie.mdc.AwayCorpseR
 Assert-Ok "AwayCorpseResendTest（off，kill switch）"
 java -Xverify:all -cp "$R\work\out;$TJ" zombie.mdc.AwayCorpseResendTest vanilla
 Assert-Ok "AwayCorpseResendTest（vanilla，jar 原版負對照）"
+
+Write-Host "[9zzzn/10] 地圖檔被刷新掉的區塊，第一次載入時也讀回停在那裡的車（W144）：真 ServerCell.loadVehicles、真 VehiclesDB2.init 讀暫存目錄的 vehicles.db；登記過車的區塊沒有地圖檔時恰排一次查詢、相鄰兩個載入格各排到自己的，沒登記過、第一次走到的不排（含開服後第一格），X 是負數、開服時有車的那一欄每格排 8 個，有存檔的照原版；同一次開服地圖檔又不見也排；off、讀不到原版紀錄與 jar 原版都不排（負對照）..."
+$rcvCp = "$R\work\out;$R\dist\java;$TJ"
+java -Xverify:all "-Dmdc.mainLoopWatchdog=0" -cp $rcvCp zombie.mdc.RefreshedChunkVehiclesTest on
+Assert-Ok "RefreshedChunkVehiclesTest（on，出貨組態；看門狗關掉也要抄紀錄）"
+java -Xverify:all -cp $rcvCp zombie.mdc.RefreshedChunkVehiclesTest logthrow
+Assert-Ok "RefreshedChunkVehiclesTest（logthrow，日誌一寫就拋例外）"
+java -Xverify:all -cp $rcvCp zombie.mdc.RefreshedChunkVehiclesTest broken
+Assert-Ok "RefreshedChunkVehiclesTest（broken，讀不到原版紀錄就照原版）"
+java -Xverify:all "-Dmdc.refreshedChunkVehicles=off" -cp $rcvCp zombie.mdc.RefreshedChunkVehiclesTest off
+Assert-Ok "RefreshedChunkVehiclesTest（off，kill switch）"
+java -Xverify:all -cp "$R\work\out;$TJ" zombie.mdc.RefreshedChunkVehiclesTest vanilla
+Assert-Ok "RefreshedChunkVehiclesTest（vanilla，jar 原版負對照）"
 
 Write-Host "[10/10] entity removal 尺度 benchmark（時間只報告，不設機器相依閾值）..."
 java -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.FastIdentityArrayRemovalBenchmark
