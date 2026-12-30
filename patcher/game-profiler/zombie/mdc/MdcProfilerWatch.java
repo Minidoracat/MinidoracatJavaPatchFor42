@@ -5,6 +5,7 @@ import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -73,6 +74,8 @@ final class MdcProfilerWatch implements Runnable {
     private Spot entry;                          // 上一眼：被遊戲叫到的那支是誰的，和它自己最裡面的一行
     private Spot nowSpot, nowEntry;              // 正在看的這一眼；整眼都算數才換上去
     private final Spot[] chain = new Spot[16];   // 這一眼：每個來源最裡面的一行，由裡到外
+    private int sources;                         // 這一眼看到幾個來源
+    private Layer[] layers = {};                 // 這一眼抄下來的呼叫堆疊，由裡到外
 
     // 最近一分鐘：看到多久、每個 MOD 多久、各行多久、引擎在做什麼（幾次）
     private final Minute seen = new Minute();
@@ -84,6 +87,23 @@ final class MdcProfilerWatch implements Runnable {
 
     /** 一支 Lua 函式跑到的那一行。原版檔案只留檔名：它的路徑是玩家電腦上的資料夾。 */
     record Spot(String mod, String file, int line, String name) {}
+    /** 抄下來的一層：哪支函式、跑到哪、是不是被遊戲叫到的。 */
+    private static final class Layer {
+        private LuaClosure closure;
+        private JavaFunction by;
+        private Prototype prototype;
+        private int pc;
+        private boolean entered;
+
+        /** 抄完才判斷：被遊戲叫到的（Lua 自己的 pcall 之類不算）。函式不留著：它抓著的東西會跟著放不掉。 */
+        void settle() {
+            prototype = closure.prototype;
+            entered = by != null && !by.getClass().getName().startsWith("se.krka.kahlua.stdlib.");
+            closure = null;
+            by = null;
+        }
+    }
+    private static final JavaFunction GAME = (frame, n) -> 0; // 最底下那支：就是遊戲叫的
     /** clear＝整理時認的是哪一次清空：和現在的不同就不能交出去。 */
     private record Published(long at, long clear, Map<String, Object> view) {}
 
@@ -166,6 +186,7 @@ final class MdcProfilerWatch implements Runnable {
             try {
                 Thread thread = new Thread(watch, "MdcProfiler-watch");
                 thread.setDaemon(true);
+                thread.setPriority(Thread.MAX_PRIORITY); // 核心被占滿時也要準時醒：晚醒的話，醒來多半是主執行緒閒下來的時候，忙的那段就會少算
                 thread.start();
             } catch (Throwable e) { watch.fail(e); }
         }
@@ -357,54 +378,84 @@ final class MdcProfilerWatch implements Runnable {
 
     /**
      * 現在跑到哪一行，寫進 nowSpot 與 nowEntry；看的當下換了協程就回 false。有沒有換一幀由 look 核對。
-     * 主執行緒不會停下來等，所以讀完一層再核對一次還是不是同一支；不是就當沒看到那一層。
+     * 「現在」是讀到最底下那一格的那一刻：在跑哪支（或沒在跑 Lua）只看那一次。很多 MOD 函式只跑幾微秒，全部讀完才認的話，短的那時已經跑完，會被當成沒在跑。
+     * 接著由上往下把整疊抄下來，抄完才判斷、才查名字（都慢得多）。主執行緒不會停下來等，所以每一層抄完再核對一次：那一層換了人就跳過；最底下那支跑完了就不再抄，再抄可能是下一支的。
      * Lua 的尾呼叫（return f()）會用 f 蓋掉原本那支的框，這時看得到的只有 f：時間算 f 的，和錄製算在原本那支不同。
      */
     private boolean running() {
-        Spot mod = null, vanilla = null, called = null;
+        nowSpot = nowEntry = null;
         KahluaThread lua = LuaManager.thread;
-        boolean elsewhere = lua == null || lua.debugOwnerThread != null && lua.debugOwnerThread != GameWindow.gameThread; // 別條執行緒在跑 Lua：主執行緒沒在跑
-        int sources = 0;
-        Coroutine first = elsewhere ? null : lua.currentCoroutine, routine = first;
-        for (int hop = 0; routine != null && hop < MAX_HOPS && (mod == null || called == null); hop++, routine = routine.getParent()) { // 協程裡找不到就往叫它的那一層找
+        if (lua == null || lua.debugOwnerThread != null && lua.debugOwnerThread != GameWindow.gameThread) return true; // 別條執行緒在跑 Lua：主執行緒沒在跑
+        Coroutine first = lua.currentCoroutine, routine = first;
+        LuaCallFrame bottom = first == null ? null : first.getCallframeStack()[0];
+        LuaClosure root = bottom == null ? null : bottom.closure; // 跑完就清成 null
+        int rootPc = 0, depth = 0;
+        boolean byGame = false; // 最底下就是被遊戲叫到的；不是的話（協程、Java 函式）照一般的抄
+        if (root != null) {
+            rootPc = bottom.pc;
+            byGame = !bottom.canYield;
+            VarHandle.loadLoadFence();
+            if (bottom.closure != root) return false; // 讀這幾樣的當下剛好換人：行號可能是下一支的
+        } else if (first == null || first.getParent() == null && (bottom == null || bottom.javaFunction == null)) routine = null; // 沒在跑 Lua：不用往上讀，後來才開始的不算
+        copying:
+        for (int hop = 0; routine != null && hop < MAX_HOPS; hop++, routine = routine.getParent()) { // 協程抄完接著抄叫它的那一層
             LuaCallFrame[] stack = routine.getCallframeStack();
-            for (int i = Math.min(routine.getCallframeTop(), stack.length) - 1; i >= 0 && (mod == null || called == null); i--) {
-                LuaCallFrame at = stack[i];
+            for (int i = Math.min(routine.getCallframeTop(), stack.length) - 1; i >= (byGame ? 1 : 0); i--) {
+                LuaCallFrame at = stack[i], below = i == 0 ? null : stack[i - 1];
                 LuaClosure closure = at == null ? null : at.closure;
-                Prototype prototype = closure == null ? null : closure.prototype;
-                if (prototype == null) continue;
+                if (closure == null) continue;
                 int pc = at.pc;
+                // 底下是 Java 就是它叫的；協程最底下那支（可以讓出的）要往叫它的那一層找，它正在讓出、和那一層斷開時就找不到
+                JavaFunction by = i == 0 ? at.canYield ? null : GAME : below == null ? null : below.javaFunction;
                 VarHandle.loadLoadFence(); // 沒有這道，編譯後會拿剛才讀過的值來比，等於沒核對
-                if (at.closure != closure || routine.getCallframeTop() <= i) continue;
-                int[] numbers = prototype.lines;
-                int line = numbers == null || numbers.length == 0 ? 0 : pc < 1 ? numbers[0] : pc <= numbers.length ? numbers[pc - 1] : -1;
-                if (line < 0) continue; // 行號超出這支函式：讀到一半換了人
-                String[] label = label(prototype);
-                Spot spot = null;
-                for (int k = 0; k < sources && spot == null; k++) if (chain[k].mod.equals(label[0])) spot = chain[k];
-                if (spot == null) {
-                    spot = new Spot(label[0], label[1], line, label[2]);
-                    if (sources < chain.length) chain[sources++] = spot;
-                    if (spot.mod.equals(VANILLA)) vanilla = spot;
-                    else if (mod == null) mod = spot;
-                }
-                if (called == null && calledByGame(stack, i)) called = spot;
+                if (byGame && bottom.closure != root) break copying;
+                if (at.closure == closure && routine.getCallframeTop() > i) copy(depth++, closure, pc, by);
             }
         }
+        if (byGame) copy(depth++, root, line(root.prototype, rootPc) < 0 ? 0 : rootPc, GAME); // 行號超出這支函式＝剛進去，還是上一支的
+        for (int k = 0; k < depth; k++) layers[k].settle();
+        Spot mod = null, vanilla = null, called = null;
+        sources = 0;
+        for (int k = 0; k < depth && (mod == null || called == null); k++) {
+            Layer at = layers[k];
+            int line = line(at.prototype, at.pc);
+            if (line < 0) continue; // 行號超出這支函式：抄到一半換了人
+            Spot spot = spot(at.prototype, line);
+            if (spot.mod.equals(VANILLA)) { if (vanilla == null) vanilla = spot; }
+            else if (mod == null) mod = spot;
+            if (called == null && at.entered) called = spot;
+        }
         VarHandle.loadLoadFence(); // 上面都讀完了才核對
-        if (first != null && lua.currentCoroutine != first) return false;
+        if (lua.currentCoroutine != first) return false;
         nowSpot = mod != null ? mod : vanilla;
         nowEntry = called;
         return true;
     }
 
-    /** 底下是 Java 就是被遊戲叫到的那支（Lua 自己的 pcall 之類不算）；協程最底下那支（可以讓出的）要往叫它的那一層找，它正在讓出、和那一層斷開時就找不到。 */
-    private static boolean calledByGame(LuaCallFrame[] stack, int i) {
-        if (i == 0) return !stack[0].canYield;
-        LuaCallFrame below = stack[i - 1];
-        if (below == null || below.closure != null) return false;
-        JavaFunction by = below.javaFunction;
-        return by != null && !by.getClass().getName().startsWith("se.krka.kahlua.stdlib.");
+    private void copy(int k, LuaClosure closure, int pc, JavaFunction by) {
+        if (k == layers.length) {
+            layers = Arrays.copyOf(layers, k + 32);
+            for (int i = k; i < layers.length; i++) layers[i] = new Layer();
+        }
+        Layer at = layers[k];
+        at.closure = closure;
+        at.pc = pc;
+        at.by = by;
+    }
+
+    /** 這一眼裡同一個來源只留一筆：最裡面的那一行。 */
+    private Spot spot(Prototype prototype, int line) {
+        String[] label = label(prototype);
+        for (int k = 0; k < sources; k++) if (chain[k].mod.equals(label[0])) return chain[k];
+        Spot spot = new Spot(label[0], label[1], line, label[2]);
+        if (sources < chain.length) chain[sources++] = spot;
+        return spot;
+    }
+
+    /** 跑到第幾行；超出這支函式回 -1。 */
+    private static int line(Prototype prototype, int pc) {
+        int[] numbers = prototype.lines;
+        return numbers == null || numbers.length == 0 ? 0 : pc < 1 ? numbers[0] : pc <= numbers.length ? numbers[pc - 1] : -1;
     }
 
     /** {MOD 資料夾名或 vanilla, 檔案, 函式}。 */

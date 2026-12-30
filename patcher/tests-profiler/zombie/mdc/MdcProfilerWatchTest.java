@@ -3,9 +3,11 @@ package zombie.mdc;
 import java.lang.ref.WeakReference;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.Random;
 
 import se.krka.kahlua.j2se.J2SEPlatform;
@@ -13,6 +15,7 @@ import se.krka.kahlua.stdlib.CoroutineLib;
 import se.krka.kahlua.vm.Coroutine;
 import se.krka.kahlua.vm.JavaFunction;
 import se.krka.kahlua.vm.KahluaThread;
+import se.krka.kahlua.vm.LuaCallFrame;
 import se.krka.kahlua.vm.LuaClosure;
 import se.krka.kahlua.vm.Prototype;
 import zombie.GameWindow;
@@ -39,7 +42,7 @@ public final class MdcProfilerWatchTest {
 
     public static void main(String[] args) throws Exception {
         Path cache = cache();
-        Thread.currentThread().setPriority(Thread.MAX_PRIORITY); // 旁觀的執行緒會繼承：建置機上有別的工作時，真執行緒那幾段也排得到
+        Thread.currentThread().setPriority(Thread.MAX_PRIORITY); // 建置機上有別的工作時，真執行緒那幾段也排得到；旁觀的那條自己設了最高
         try {
             GameWindow.gameThread = Thread.currentThread();
             lua = context();
@@ -69,6 +72,8 @@ public final class MdcProfilerWatchTest {
             engineNames();
             lastMinute();
             smallOnesStaySmall();
+            endsWhileReading();
+            racing();
             phases();
             lifecycle();
             failureStaysInside();
@@ -946,6 +951,138 @@ public final class MdcProfilerWatchTest {
         Map<String, Object> view = minute(() -> { call(bad, 1d); call(other, 0.25); });
         loose = false;
         require(Math.abs(perSecond(view, "BadMod") - 62.5) < 6 && Math.abs(perSecond(view, "OtherMod") - 15.6) < 4, "random looks add up to the real time: " + rows(view, "mods"));
+    }
+
+    /**
+     * 只跑幾微秒的函式：旁觀還在查名字，它就跑完了，最底下那一格換成下一支。時間照樣算它的。
+     * 在記名字的那張表動手腳：那一眼第一次問名字時，遊戲那邊整疊都跑完。
+     */
+    private static void endsWhileReading() throws Exception {
+        LuaCallFrame[] frames = lua.thread.currentCoroutine.getCallframeStack();
+        boolean[] ending = { false };
+        lua.env.rawset("ending", (JavaFunction) (frame, n) -> {
+            int top = lua.thread.currentCoroutine.getCallframeTop();
+            LuaClosure[] closures = new LuaClosure[top];
+            JavaFunction[] functions = new JavaFunction[top];
+            for (int i = 0; i < top; i++) { closures[i] = frames[i].closure; functions[i] = frames[i].javaFunction; }
+            for (long end = clock + (long) ((Double) frame.get(0) * MS); clock < end; ) {
+                clock = Math.min(end, clock + 4 * MS);
+                ending[0] = true;
+                watch.look();
+                for (int i = 0; i < top; i++) { frames[i].closure = closures[i]; frames[i].javaFunction = functions[i]; }
+            }
+            return 0;
+        });
+        Runnable over = () -> {
+            if (!ending[0]) return;
+            ending[0] = false;
+            for (int i = 0; i < lua.thread.currentCoroutine.getCallframeTop(); i++) { frames[i].closure = i == 0 ? other : null; frames[i].javaFunction = null; }
+        };
+        lua.env.rawset("brief", mod("BriefMod", "return function(ms)\n ending(ms) end"));
+        lua.env.rawset("util", load("C:/pz/media/lua/shared/Util.lua", "return function(ms) ending(ms) end"));
+        LuaClosure one = mod("OneMod", "local function inner(ms) ending(ms) end\nreturn function(ms) inner(ms) end");
+        lua.env.rawset("one", one);
+        LuaClosure[] calls = {
+            one,
+            load("C:/pz/media/lua/client/ISUI/ISButton.lua", "return function(ms) util(ms) end"),  // 只有原版
+            mod("WrapMod", "return function(ms) util(ms) end"),                                      // MOD 裡面叫原版：算 MOD 的
+            load("C:/pz/media/lua/client/ISUI/ISButton.lua", "return function(ms) brief(ms) end"), // 原版裡面叫 MOD：卡的是 MOD，時間算原版這個入口的
+            mod("OuterMod", "return function(ms) brief(ms) end"),
+            mod("EventMod", "return function(ms) trigger(brief, ms) end"),                           // 經過遊戲叫到的：算那個 MOD 的
+            mod("EventMod", "return function(ms) trigger(one, ms) end"),
+            mod("EventMod", "return function(ms) trigger(util, ms) end"),                            // 叫到的是原版：時間算原版的，卡的是發起的 MOD
+        };
+        String[] pays = { "OneMod", null, "WrapMod", null, "OuterMod", "BriefMod", "OneMod", null }; // null＝原版
+        String[] stops = { "OneMod", null, "WrapMod", "BriefMod", "BriefMod", "BriefMod", "OneMod", "EventMod" };
+        for (int i = 0; i < calls.length; i++) {
+            LuaClosure called = calls[i];
+            Map<String, Object> view = minute(() -> {
+                try { if (!(peek("labels") instanceof Rigged)) field(MdcProfilerWatch.class, "labels").set(watch, new Rigged(over)); }
+                catch (Exception e) { throw new AssertionError(e); }
+                call(called, 8d);
+            });
+            String what = "call " + i + " ends while it is being read, still counts, and nobody else pays: " + rows(view, "mods");
+            if (pays[i] == null) near(share(view, "vanilla"), 0.5, what);
+            else near(perSecond(view, pays[i]), 500, what);
+            require(rows(view, "mods").size() == (pays[i] == null ? 0 : 1), what);
+            call(called, 90d); frame();
+            expect(only(), stops[i] == null ? "vanilla" : "mod", stops[i]);
+        }
+        // 看的當下已經收掉最底下那一格、上面的還沒清完：沒在跑了，不是看不出是誰
+        lua.env.rawset("leaving", (JavaFunction) (frame, n) -> {
+            LuaClosure closure = frames[0].closure;
+            frames[0].closure = null;
+            pass((Double) frame.get(0));
+            frames[0].closure = closure;
+            return 0;
+        });
+        LuaClosure leaving = mod("LeaveMod", "local function inner(ms) leaving(ms) end\nreturn function(ms) inner(ms) end");
+        Map<String, Object> idle = minute(() -> call(leaving, 8d));
+        require(rows(idle, "mods").isEmpty() && decimal(idle, "seconds") > 58, "its call is over: " + rows(idle, "mods") + " " + idle.get("seconds"));
+        // 剛進去、行號還是上一支的：認得出是哪支，算在它的第一行
+        LuaClosure entering = mod("EnterMod", "\nreturn function(ms)\n skewed(ms) end");
+        near(perSecond(minute(() -> call(entering, 8d)), "EnterMod"), 500, "a call that has just begun counts");
+        call(entering, 90d); frame();
+        Map<String, Object> stall = only();
+        expect(stall, "mod", "EnterMod");
+        require(number(stall, "line") == 3, "its first line: " + stall);
+    }
+
+    /**
+     * 真的搶著讀：兩個 MOD 的函式各只跑兩三微秒、輪流被叫，中間空一段；另一條執行緒睡 1 毫秒看一眼（剛睡醒讀得慢，才像真的；一直看不睡就測不出來）。
+     * 看到誰的次數要和各自真的跑多久相符：讀完才認的寫法只有兩三成。入口和停在哪要是同一個 MOD 的：兩次呼叫不能混成一次。
+     */
+    private static void racing() throws Exception {
+        String text = "local function a(n) local x = 0 for i = 1, n do x = x + i end return x end\n"
+                + "local function b(n) local x = a(n) return x end\nlocal function c(n) local x = b(n) return x end\nreturn function(n) local x = c(n) return x end";
+        LuaClosure[] calls = { mod("LeftMod", text), mod("RightMod", text) };
+        create();
+        var running = MdcProfilerWatch.class.getDeclaredMethod("running");
+        running.setAccessible(true);
+        AtomicInteger[] seen = { new AtomicInteger(), new AtomicInteger(), new AtomicInteger(), new AtomicInteger() }; // 左、右、沒在跑、混在一起
+        AtomicReference<Throwable> broke = new AtomicReference<>();
+        Thread looking = new Thread(() -> {
+            try {
+                while (true) {
+                    Thread.sleep(1);
+                    if (!(boolean) running.invoke(watch)) continue;
+                    var who = (MdcProfilerWatch.Spot) peek("nowEntry");
+                    var at = (MdcProfilerWatch.Spot) peek("nowSpot");
+                    seen[who == null ? at == null ? 2 : 3 : !who.mod().equals(at.mod()) ? 3 : who.mod().equals("LeftMod") ? 0 : 1].incrementAndGet();
+                }
+            } catch (InterruptedException e) { // 看夠了
+            } catch (Throwable e) { broke.set(e); }
+        }, "looking");
+        double[] spent = new double[3];
+        looking.start();
+        try {
+            for (long from = System.nanoTime(), at = from; at - from < 3_000 * MS; ) {
+                for (int i = 0; i < 3; i++) {
+                    if (i < 2) call(calls[i], 100d);
+                    else while (System.nanoTime() - at < 4_000) Thread.onSpinWait();
+                    long now = System.nanoTime();
+                    spent[i] += now - at;
+                    at = now;
+                }
+            }
+        } finally {
+            looking.interrupt();
+            looking.join();
+        }
+        if (broke.get() != null) throw new AssertionError("the looking thread failed", broke.get());
+        double looks = 0, time = spent[0] + spent[1] + spent[2];
+        for (AtomicInteger each : seen) looks += each.get();
+        String what = "short calls while another thread looks: seen " + java.util.Arrays.toString(seen) + ", spent " + java.util.Arrays.toString(spent);
+        for (int i = 0; i < 2; i++) require(seen[i].get() / looks > spent[i] / time * 0.65, what); // 真的比例約 0.8～1：進出函式的那段也算在 spent 裡
+        require(looks > 500 && seen[3].get() <= 2, what);
+        for (Object layer : (Object[]) peek("layers")) require(field(layer.getClass(), "closure").get(layer) == null, "nothing holds on to the functions it saw");
+    }
+
+    private static final class Rigged extends IdentityHashMap<Prototype, String[]> {
+        private static final long serialVersionUID = 1;
+        private final transient Runnable first;
+        Rigged(Runnable first) { this.first = first; }
+        @Override public String[] get(Object key) { first.run(); return super.get(key); }
     }
 
     private static double share(Map<String, Object> view, String what) {
