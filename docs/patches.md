@@ -7335,7 +7335,7 @@ W137 on 和原版比：走路、跑步穿過母雞和兔子、衝刺撞上去跌
 <a id="2ey"></a>
 ## 2ey. 動物屍體爛光被清掉時也通知玩家端（W142，server，預設 on）
 
-**症狀**（[issue #16](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/16)）：多人遊戲裡，動物屍體放到腐爛時間到，伺服器把牠清掉，附近玩家的畫面上卻還躺著。之後死在同一格的動物也跟著出問題：玩家看得到牠倒在地上，但是撿不起來、不能屠宰，重新登入或走遠再回來才恢復。適用專用伺服器，42.23.0。
+**症狀**（[issue #16](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/16)）：多人遊戲裡，動物屍體放到腐爛時間到，伺服器把牠清掉，附近玩家的畫面上卻還躺著。之後死在同一格的動物也跟著出問題：玩家看得到牠倒在地上，但是撿不起來、不能屠宰，重新登入或走遠再回來才恢復。適用專用伺服器，42.23.0。已回報官方：[#104527](https://theindiestone.com/forums/topic/104527-42230-mp-dedicated-rotted-animal-corpses-stay-on-players-screens-and-animals-that-die-there-later-cannot-be-picked-up-or-butchered/)。
 
 **根因**：`IsoDeadBody.updateBodies` 清人類屍體時先對所有玩家送 `RemoveCorpseFromMap`，再把屍體移出世界。動物屍體改走 `updateAnimalRotting`，到期時直接 `removeFromWorld()`（javap offset 173）＋`removeFromSquare()`，沒有通知。玩家端留著那具屍體，那一格的移動物件比伺服器多一個；之後死在同一格的動物要等「格子裡的數目和伺服器說的序號相同」才會變成屍體，數目永遠多一，就一直停在「死掉的動物」。
 
