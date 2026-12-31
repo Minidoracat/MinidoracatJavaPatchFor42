@@ -371,8 +371,8 @@ foreach ($test in $profilerTests) {
     & $JAVA --enable-native-access=ALL-UNNAMED "-Dmdc.baseJar=$JAR" -cp "$OUT;$DIST\checks\profiler;$TJ" $className
     Assert-Ok $className
 }
-# 有些玩家的電腦（名稱裡寫著 GHz 的 Intel、沒開虛擬化）錄製用的時鐘直接讀處理器的計數器，一格不是整數奈秒；建置機多半讀作業系統的，用旗標換成那種再跑一次。
-# 換不過去的電腦會印 SKIP，不算失敗
+# 有些電腦錄製用的時鐘直接讀處理器的計數器，一格不是整數奈秒（條件見 docs/patches.md「每次呼叫讀的時鐘」）；這裡加旗標試著換成那種，再跑一次這三支。
+# 換不換得過去看處理器和 Java，換不過去會印 SKIP，不算失敗
 foreach ($className in 'zombie.mdc.MdcProfilerBehaviorTest', 'zombie.mdc.MdcProfilerFrameTest', 'zombie.mdc.MdcProfilerRaceTest') {
     & $JAVA --enable-native-access=ALL-UNNAMED '-XX:+UnlockExperimentalVMOptions' '-XX:+UseFastUnorderedTimeStamps' '-Dmdc.fineTicks=true' -cp "$OUT;$DIST\checks\profiler;$TJ" $className
     Assert-Ok "$className（處理器計數器）"
