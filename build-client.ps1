@@ -223,12 +223,18 @@ foreach ($key in @('mapsym-digest', 'mapsym-mut', 'mapsym-after')) {
 # W120：在沒有手術的測試 jar 上跑一次原版（20,000 通過、20,001 拋 BufferOverflowException）
 & $JAVA --enable-native-access=ALL-UNNAMED -Xverify:all -cp "$OUT;$TJ" zombie.mdc.CorpseItemBufferTest vanilla
 Assert-Ok 'CorpseItemBufferTest vanilla'
+# W150：combine(ArrayList) 換成測試替身的 TextureCombiner（只在這幾個 JVM 的 classpath 最前面，不進任何包），先在沒有手術的 class 上跑一次原版
+$smartFixture = Join-Path $R 'work/w150-fixture'
+& $JAVA -cp "$OUT;$ASM_CP;$TJ" zombie.mdc.SmartTextureReturnBehaviorTest fixture $smartFixture
+Assert-Ok 'SmartTextureReturnBehaviorTest fixture'
+& $JAVA --enable-native-access=ALL-UNNAMED -cp "$smartFixture;$OUT;$TJ;$ASM_CP" zombie.mdc.SmartTextureReturnBehaviorTest vanilla
+Assert-Ok 'SmartTextureReturnBehaviorTest vanilla'
 # W135：在沒有手術的測試 jar 上跑一次原版（收養後照明清單全是舊零件）
 & $JAVA --enable-native-access=ALL-UNNAMED -cp "$OUT;$TJ" zombie.mdc.VehicleLightRebindBehaviorTest vanilla
 Assert-Ok 'VehicleLightRebindBehaviorTest vanilla'
 foreach ($id in @('client-fixes-standard', 'client-fixes-lowmem', 'client-fixes-compat')) {
     $cp = "$OUT;$DIST\checks\$id;$TJ"
-    # 相容版只有車輛、W117 與 W120 的修補；貼圖、串流、W55、W57、W68、W84、W100、W116、W124、W126 的 class 不在它的 view 裡，只在完整版測
+    # 相容版只有車輛、W117 與 W120 的修補；貼圖、串流、W55、W57、W68、W84、W100、W116、W124、W126、W150 的 class 不在它的 view 裡，只在完整版測
     $full = $id -ne 'client-fixes-compat'
     $simpleTests = if ($full) { @('zombie.mdc.TexturePipelineGuardBehaviorTest', 'zombie.core.textures.MinidoracatTextureLeakGuardBehaviorTest', 'zombie.mdc.ChunkStreamObserverBehaviorTest') } else { @() }
     foreach ($test in $simpleTests) {
@@ -325,6 +331,12 @@ foreach ($id in @('client-fixes-standard', 'client-fixes-lowmem', 'client-fixes-
             $jvmArgs = @($run[1])
             & $JAVA --enable-native-access=ALL-UNNAMED -Xverify:all @jvmArgs -cp $cp zombie.mdc.HeldItemEquipGuardBehaviorTest $run[0]
             Assert-Ok "HeldItemEquipGuardBehaviorTest $($run[0]) $id"
+        }
+        # W150：on、verify、off 各跑一次（off＝kill switch 實跑，每次重新合成都多一張舊圖沒人還＝原版負對照）
+        foreach ($run in @(@('on', @()), @('verify', @('-Dmdc.smartTextureReturn=verify')), @('off', @('-Dmdc.smartTextureReturn=off')))) {
+            $jvmArgs = @($run[1])
+            & $JAVA --enable-native-access=ALL-UNNAMED @jvmArgs -cp "$smartFixture;$cp;$ASM_CP" zombie.mdc.SmartTextureReturnBehaviorTest $run[0]
+            Assert-Ok "SmartTextureReturnBehaviorTest $($run[0]) $id"
         }
         # W84：on、verify、off 各跑一次（手術後的 FBORenderCell 與 jar 原版在同一組替身下逐筆比對；off＝kill switch 實跑），
         # 三次的 blood-digest 必須相同（原版跑在包過與沒包過的清單上結果一樣）
@@ -534,6 +546,10 @@ $fixListEn = @"
   hand may go back into your inventory. The game sends an equip packet for the zombie that
   carries leftover data from an earlier packet, and the server may apply it to you. That
   packet is no longer sent (standard and low-memory variants).
+- Every time a character near you gets more blood, dirt or a hole on its clothes, or the
+  weapon in its hand gets bloodier, the game redraws that character's combined texture and
+  never frees the previous one, so video memory keeps growing until you restart the game.
+  The previous texture is now reused (standard and low-memory variants).
 If you have never seen these problems, you do not need this package.
 "@
 $modulesEn = @"
@@ -572,18 +588,22 @@ $modulesEn = @"
   over 64 KB behave as before). Both also include the leftover equip fix: when a zombie
   your game controls climbs through a window, the game no longer sends an equip packet for
   it (vanilla sends one with leftover data, and the server may move your weapon back into
-  your inventory); your own equip packets are unchanged.
+  your inventory); your own equip packets are unchanged. Both also include the blood
+  texture leak fix: when a character's combined texture is redrawn (blood, dirt, holes),
+  the previous one goes back to the game's own texture pool, the same way the game already
+  returns them when a character's model is removed. The picture is unchanged.
   JVM flags -Dmdc.staleRoomHeal=off, -Dmdc.vehAnimSkip=off,
   -Dmdc.boneReparentFast=off, -Dmdc.vehicleClampGuard=off,
   -Dmdc.metaGridLock=off, -Dmdc.bloodSplatIndex=off,
   -Dmdc.itemModelNullGuard=off, -Dmdc.heldModelNullGuard=off,
-  -Dmdc.surfaceOffsetGuard=off, -Dmdc.mapSymbolMemo=off, -Dmdc.corpseItemBuffer=off and -Dmdc.heldItemEquipGuard=off turn them off; -Dmdc.agent=off turns the whole package off (add them to vmArgs in
+  -Dmdc.surfaceOffsetGuard=off, -Dmdc.mapSymbolMemo=off, -Dmdc.corpseItemBuffer=off,
+  -Dmdc.heldItemEquipGuard=off and -Dmdc.smartTextureReturn=off turn them off; -Dmdc.agent=off turns the whole package off (add them to vmArgs in
   ProjectZomboid64.json).
 - Client fixes, compatible version: fewer fixes in fewer game classes, so it is less
   likely to clash with a mod that replaces game classes: the vehicle fixes (unchanged pose skip, teleport, vehicle
   under the floor), the
   shared map marker speed-up and the loaded-corpse fix. The texture, room-disconnect,
-  room-table, floor blood, item-without-model, stacked furniture, leftover equip and chunk-streaming fixes are not in it. Choose it only when
+  room-table, floor blood, item-without-model, stacked furniture, leftover equip, blood texture leak and chunk-streaming fixes are not in it. Choose it only when
   a full version clashes with such a mod; the installer checks and tells you.
 - DevProfiler: performance tool for mod developers; its interface is the separate mod
   MinidoracatDevProfilerFor42. "installed" means the files verified; "hook observed" means
@@ -611,6 +631,8 @@ $fixListZh = @"
   自己開主機也算（遊戲另外啟動的伺服器行程不載入這個修補包）。超過 64 KB 的照舊。
 - 連線時，你的遊戲控制的殭屍爬窗後，手上的武器可能突然收回背包：遊戲替殭屍送出一包帶著先前殘留資料的裝備封包，
   伺服器可能把它套到你身上；改成不送這包（標準版與省記憶體版）。
+- 附近的角色衣服每多沾一次血、髒污或多一個破洞，或手上的武器血變多，遊戲就重畫一張合成貼圖，舊的那張卻不還，
+  顯示記憶體一直漲到重開遊戲為止；改成舊的那張拿回來重用（標準版與省記憶體版）。
 沒遇過這些問題的人可以不用裝。
 "@
 $modulesZh = @"
@@ -634,13 +656,16 @@ $modulesZh = @"
   單機把這種屍體放進車廂或容器不再失敗；連線時這一步由伺服器執行，伺服器也要有同一個修補；超過 64 KB 的照舊）。
   兩版也含殘留裝備封包的修補：你的遊戲控制的殭屍爬窗時，不再替它送裝備封包（原版會送出一包殘留資料，
   伺服器可能把你的武器收回背包）；你自己的裝備封包照原版。
+  兩版也含沾血貼圖不歸還的修補：角色的合成貼圖（血、髒污、破洞）重畫後，舊的那張還進遊戲自己的貼圖池，
+  做法和遊戲移除角色模型時本來就會做的歸還相同，畫面不變。
   JVM 參數 -Dmdc.staleRoomHeal=off、-Dmdc.vehAnimSkip=off、-Dmdc.boneReparentFast=off、
   -Dmdc.vehicleClampGuard=off、
   -Dmdc.metaGridLock=off、-Dmdc.bloodSplatIndex=off、
-  -Dmdc.itemModelNullGuard=off、-Dmdc.heldModelNullGuard=off、-Dmdc.surfaceOffsetGuard=off、-Dmdc.mapSymbolMemo=off、-Dmdc.corpseItemBuffer=off、-Dmdc.heldItemEquipGuard=off 可分別關閉；-Dmdc.agent=off 關掉整包
+  -Dmdc.itemModelNullGuard=off、-Dmdc.heldModelNullGuard=off、-Dmdc.surfaceOffsetGuard=off、-Dmdc.mapSymbolMemo=off、-Dmdc.corpseItemBuffer=off、-Dmdc.heldItemEquipGuard=off、
+  -Dmdc.smartTextureReturn=off 可分別關閉；-Dmdc.agent=off 關掉整包
   （加在 ProjectZomboid64.json 的 vmArgs）。
 - 客戶端修復・相容版：修補比較少、改的遊戲 class 也比較少，和替換遊戲 class 的 MOD 撞到的機會較低：車輛修補
-  （靜止姿勢跳過、開車瞬移、車掉到地板下）、分享地圖標記加速與屍體物品緩衝的修補；沒有貼圖、自建房斷線、房間表、地上血跡、沒有模型的物品、疊高家具、殘留裝備封包與串流紀錄這幾項。
+  （靜止姿勢跳過、開車瞬移、車掉到地板下）、分享地圖標記加速與屍體物品緩衝的修補；沒有貼圖、自建房斷線、房間表、地上血跡、沒有模型的物品、疊高家具、殘留裝備封包、沾血貼圖不歸還與串流紀錄這幾項。
   完整版和這類 MOD 撞到時才選它；安裝器會核對並告訴你。
 - DevProfiler：效能分析工具，介面需另在遊戲 MOD 管理器啟用 MinidoracatDevProfilerFor42。
   installed 只代表檔案驗證通過；hook observed 才代表本次 JVM 走到該掛點。

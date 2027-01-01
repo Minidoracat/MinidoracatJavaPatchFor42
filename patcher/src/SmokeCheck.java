@@ -4350,6 +4350,7 @@ public final class SmokeCheck {
             failed += surfaceOffsetChecks(distJava, jar, true);
             failed += heldItemEquipChecks(distJava, jar);
             failed += vehicleLightIdChecks(distJava, jar);
+            failed += smartTextureReturnChecks(distJava, jar);
         }
         return failed;
     }
@@ -11664,6 +11665,178 @@ public final class SmokeCheck {
         // 第一台車 id=7 的第 12 顆燈（序號 11）與下一台車 id=8 的第一顆燈；最大編號不溢位
         failed += check("W126 編號：12 顆燈的車與下一台車，原版重疊、手術後不重疊；最大編號 " + (4096 + Short.MAX_VALUE * 100 + 99) + " 不溢位",
                 7 * vStride + 11 >= 8 * vStride && 7 * pStride + 11 < 8 * pStride && 4096L + Short.MAX_VALUE * (long) pStride + 99 <= Integer.MAX_VALUE);
+        return failed;
+    }
+
+    /**
+     * W150 的前提（去 debug 的 methodText SHA-256）：新圖什麼時候寫進 result、池子怎麼收怎麼發、模型圖在哪裡重用、哪裡銷毀。
+     * 轉紅＝官方動了這條路：先看是不是已經自己還舊圖（是就撤刀，否則同一張會還兩次），不得只換 SHA 讓它變綠。
+     */
+    static final String[][] SMART_TEXTURE_LOCKED = {
+            {"zombie/core/textures/SmartTexture", "calculate", "()V", "1d69a73134cb24b06e29e6c146a48deb7130f21e5ee01473e3177a40e224b7f8"},
+            {"zombie/core/textures/SmartTexture", "destroy", "()V", "a13e71b4d20b6d179fa75956b59b2d810e8a804681e284edcf01d61f10a0cb46"},
+            {"zombie/core/textures/SmartTexture", "clear", "()V", "fd2ba08aeb0dcdea2236bb5ac17eb7f23bd480a7f39dfc5e82253b1b036b32f1"},
+            {"zombie/core/textures/SmartTexture", "addHole",
+                    "(Lzombie/characterTextures/BloodBodyPartType;)Lzombie/core/textures/Texture;", "cdd000cce417d16db26a820117cf1a406dafb2db7b0b93dc4144261d2c027b7f"},
+            {"zombie/core/textures/TextureCombiner", "combine", "(Ljava/util/ArrayList;)Lzombie/core/textures/Texture;", "fa504fbe96489df8658724bdb45e8cead1c5fa84f4abc6a0a2161d0ae611b2c4"},
+            {"zombie/core/textures/TextureCombiner", "createTexture", "(II)Lzombie/core/textures/Texture;", "1f188bfdc0406fda602246eb08f4101aec08ab1799a3ef75e531bd259940bf1a"},
+            {"zombie/core/textures/TextureCombiner", "releaseTexture", "(Lzombie/core/textures/Texture;)V", "abb5167140aa6c8ce75c030df4e5a7ba85c3e3aab97f4e5afc5147606a8304e1"},
+            {"zombie/core/skinnedmodel/model/ModelInstance", "reset", "()V", "0864cb7d5efdb3cc52c2c544cbbb0a0aa90a76ecda7eb5a936a8090bfdc41bf5"},
+            {"zombie/core/skinnedmodel/model/ModelInstance", "destroySmartTextures", "()V", "60d0a883f418723d480d2af193d8d80325b37cc0ef98e862d2df1b0df7148df6"},
+            {"zombie/core/skinnedmodel/model/ModelInstanceTextureCreator", "render", "()V", "32c90eda7484d0deab0d9aceaf59c17ce0e395bd2e6390282c375edeeab66a31"},
+            {"zombie/characters/EquippedTextureCreator", "updateTexture", "(Lzombie/core/skinnedmodel/model/ModelInstance;F)V", "03116cb0dc36d81b07bbf1e4a32d397337120050dcf48894ea896f97e801d998"},
+    };
+
+    /**
+     * 全 jar 讀寫 SmartTexture.result（含寫成子類別的 owner）、重新合成、歸還與銷毀的地方，「種類 類別.方法 ×次數」。
+     * 多一個地方歸還 result 就可能和 W150 還兩次，多一個地方留著 raw result 就可能畫到已經重用的圖。
+     */
+    static final List<String> SMART_TEXTURE_CENSUS = List.of(
+            "addHole ModelInstanceTextureCreator.createFullItemTexture ×1",
+            "calculate EquippedTextureCreator.updateTexture ×1",
+            "calculate ItemModelRenderer.checkSmartTexture ×1",
+            "calculate ModelInstanceTextureCreator.createFullCharacterTexture ×1",
+            "calculate ModelInstanceTextureCreator.createFullItemTexture ×1",
+            "calculate ModelInstanceTextureCreator.render ×2",
+            "calculate SmartTexture.addHole ×1",
+            "calculate SmartTexture.bind ×1",
+            "calculate SmartTexture.getData ×1",
+            "calculate SmartTexture.getID ×1",
+            "calculate SmartTexture.saveOnRenderThread ×1",
+            "calculate WorldItemAtlas$RenderJob.checkSmartTexture ×1",
+            "combine SmartTexture.calculate ×1",
+            "destroySmartTextures ModelInstance.destroySmartTextures ×1",
+            "destroySmartTextures ModelManager.Add ×1",
+            "get ItemModelRenderer.renderModel ×2",
+            "get ModelInstanceTextureCreator.createFullItemTexture ×1",
+            "get ModelInstanceTextureCreator.render ×4",
+            "get RenderList$BaseDrawList.PushData ×1",
+            "get Shader.startCharacter ×1",
+            "get SmartTexture.addHole ×1",
+            "get SmartTexture.bind ×1",
+            "get SmartTexture.calculate ×2",
+            "get SmartTexture.destroy ×2",
+            "get SmartTexture.getData ×1",
+            "get SmartTexture.getID ×1",
+            "get SmartTexture.isEmpty ×2",
+            "get SmartTexture.isFailure ×2",
+            "get SmartTexture.isReady ×2",
+            "get SmartTexture.saveOnRenderThread ×1",
+            "get WorldItemAtlas$RenderJob.renderModel ×2",
+            "put ItemModelRenderer.renderModel ×1",
+            "put ModelInstanceTextureCreator.render ×2",
+            "put SmartTexture.addHole ×1",
+            "put SmartTexture.calculate ×1",
+            "put WorldItemAtlas$RenderJob.renderModel ×1",
+            "releaseTexture ItemModelRenderer.renderModel ×1",
+            "releaseTexture ModelInstanceTextureCreator.render ×1",
+            "releaseTexture SmartTexture.destroy ×1",
+            "releaseTexture WorldItemAtlas$RenderJob.renderModel ×1");
+
+    static List<String> smartTextureTouches(JarIndex idx, java.util.Collection<ClassNode> classes) {
+        String smart = "zombie/core/textures/SmartTexture";
+        Map<String, Integer> out = new java.util.TreeMap<>();
+        for (ClassNode cn : classes) {
+            for (MethodNode m : cn.methods) {
+                String at = " " + cn.name.substring(cn.name.lastIndexOf('/') + 1) + "." + m.name;
+                for (AbstractInsnNode in : m.instructions) {
+                    if (in instanceof FieldInsnNode f && f.name.equals("result") && isSubtype(idx, f.owner, smart)) {
+                        out.merge((f.getOpcode() == Opcodes.PUTFIELD ? "put" : "get") + at, 1, Integer::sum);
+                    }
+                    Object[] consts = in instanceof InvokeDynamicInsnNode indy ? indy.bsmArgs
+                            : in instanceof LdcInsnNode ldc ? new Object[]{ldc.cst}
+                            : in instanceof MethodInsnNode c ? new Object[]{new Handle(Opcodes.H_INVOKEVIRTUAL, c.owner, c.name, c.desc, false)}
+                            : new Object[0];
+                    for (Object c : consts) {
+                        if (!(c instanceof Handle h)) {
+                            continue;
+                        }
+                        String call = h.getName() + h.getDesc();
+                        boolean onSmart = (call.equals("calculate()V") || h.getName().equals("addHole")) && isSubtype(idx, h.getOwner(), smart);
+                        boolean onPool = h.getOwner().equals("zombie/core/textures/TextureCombiner")
+                                && (h.getName().equals("releaseTexture") || call.startsWith("combine(Ljava/util/ArrayList;)"));
+                        boolean onModel = call.equals("destroySmartTextures()V");
+                        if (onSmart || onPool || onModel || h.getName().equals("result") && isSubtype(idx, h.getOwner(), smart)) {
+                            out.merge(h.getName() + at, 1, Integer::sum);
+                        }
+                    }
+                }
+            }
+        }
+        return out.entrySet().stream().map(e -> e.getKey() + " ×" + e.getValue()).toList();
+    }
+
+    /** W150 合成貼圖換新時歸還舊的那張（docs/patches.md 2fg，client，相容版不裝）。 */
+    static int smartTextureReturnChecks(Path distJava, Path jar) throws Exception {
+        int failed = shaLocks(jar, "W150", SMART_TEXTURE_LOCKED);
+        String smart = "zombie/core/textures/SmartTexture";
+        String texDesc = "Lzombie/core/textures/Texture;";
+        String combiner = "zombie/core/textures/TextureCombiner";
+        String helper = "zombie/mdc/SmartTextureReturn";
+        ClassNode vCls = classNodeFromJar(jar, smart);
+        ClassNode pCls = classNode(distJava, smart);
+        MethodNode vCalc = declaredMethod(vCls, "calculate", "()V");
+        // 存在理由：combine 的回傳值直接寫進 result，前後都沒有人還舊的那張
+        AbstractInsnNode put = null;
+        int puts = 0;
+        for (AbstractInsnNode in : vCalc.instructions) {
+            if (in instanceof FieldInsnNode f && f.getOpcode() == Opcodes.PUTFIELD && f.owner.equals(smart) && f.name.equals("result")) {
+                put = in;
+                puts++;
+            }
+        }
+        failed += check("W150 vanilla 前提：calculate 恰一處寫 result、前一條就是 TextureCombiner.combine 的回傳值，方法內沒有 releaseTexture",
+                puts == 1 && isCall(prevReal(put), Opcodes.INVOKEVIRTUAL, combiner, "combine", "(Ljava/util/ArrayList;)" + texDesc)
+                        && countExactCalls(vCalc, Opcodes.INVOKEVIRTUAL, combiner, "releaseTexture", "(" + texDesc + ")V") == 0);
+        String putText = "PUTFIELD " + smart + ".result : " + texDesc;
+        String replaceText = "INVOKESTATIC " + helper + ".replace (L" + smart + ";" + texDesc + ")V";
+        String vCalcText = methodText(vCalc);
+        failed += check("W150 calculate 手術後只有寫 result 那條改道 SmartTextureReturn.replace，其餘指令、try 範圍與 frames 不變",
+                vCalcText.contains(putText) && vCalcText.replace(putText, replaceText).equals(methodText(declaredMethod(pCls, "calculate", "()V"))));
+        MethodNode vDestroy = declaredMethod(vCls, "destroy", "()V");
+        String clearText = "INVOKEVIRTUAL " + smart + ".clear ()V";
+        String vDestroyText = methodText(vDestroy);
+        failed += check("W150 destroy 手術後只有 clear() 改道 SmartTextureReturn.clearAfterDestroy，其餘指令與 frames 不變",
+                countExactCalls(vDestroy, Opcodes.INVOKEVIRTUAL, smart, "clear", "()V") == 1
+                        && vDestroyText.replace(clearText, "INVOKESTATIC " + helper + ".clearAfterDestroy (L" + smart + ";)V")
+                                .equals(methodText(declaredMethod(pCls, "destroy", "()V"))));
+        failed += check("W150 負對照：SmartTexture 其餘方法不變",
+                otherMethodsSame(jar, distJava, smart, "calculate", "()V", "destroy", "()V") && pCls.methods.size() == vCls.methods.size());
+
+        JarIndex idx = JarIndex.load(jar);
+        List<String> touches = smartTextureTouches(idx, idx.classes().values());
+        if (!touches.equals(SMART_TEXTURE_CENSUS)) {
+            touches.forEach(t -> System.out.println("  實際 " + t));
+        }
+        failed += check("W150 普查：全 jar 讀寫 result、重新合成、歸還與銷毀的地方和盤點過的相同（" + touches.size() + " 筆）",
+                touches.equals(SMART_TEXTURE_CENSUS));
+        boolean probes = true;
+        String item = "zombie/characterTextures/ItemSmartTexture";
+        for (AbstractInsnNode in : new AbstractInsnNode[]{
+                new FieldInsnNode(Opcodes.GETFIELD, item, "result", texDesc),
+                new FieldInsnNode(Opcodes.PUTFIELD, item, "result", texDesc),
+                new MethodInsnNode(Opcodes.INVOKEVIRTUAL, item, "calculate", "()V", false),
+                new LdcInsnNode(new Handle(Opcodes.H_INVOKEVIRTUAL, smart, "calculate", "()V", false)),
+                new LdcInsnNode(new Handle(Opcodes.H_GETFIELD, smart, "result", texDesc, false)),
+                new MethodInsnNode(Opcodes.INVOKEVIRTUAL, combiner, "releaseTexture", "(" + texDesc + ")V", false) }) {
+            ClassNode host = new ClassNode();
+            host.name = "probe";
+            MethodNode m = new MethodNode(Opcodes.ACC_PRIVATE, "probe", "()V", null, null);
+            m.instructions.add(in);
+            host.methods.add(m);
+            probes &= smartTextureTouches(idx, List.of(host)).size() == 1;
+        }
+        failed += check("W150 普查負對照：多一個讀、寫、合成、歸還或 method handle（owner 寫子類別也算）都看得到", probes);
+
+        ClassNode hCls = classNode(distJava, helper);
+        MethodNode replace = declaredMethod(hCls, "replace", "(L" + smart + ";" + texDesc + ")V");
+        String logViolations = logHandlerViolations(hCls);
+        failed += check("W150 helper 契約：result 在歸還之前寫入，唯一的 releaseTexture 在 try 內、只接 RuntimeException＋LinkageError" + logViolations,
+                logViolations.isEmpty()
+                        && countExactCalls(replace, Opcodes.INVOKEVIRTUAL, combiner, "releaseTexture", "(" + texDesc + ")V") == 1
+                        && callsInTry(replace, Opcodes.INVOKEVIRTUAL, combiner, "releaseTexture", "(" + texDesc + ")V") == 1
+                        && methodText(replace).indexOf(putText) >= 0
+                        && methodText(replace).indexOf(putText) < methodText(replace).indexOf("releaseTexture"));
         return failed;
     }
 

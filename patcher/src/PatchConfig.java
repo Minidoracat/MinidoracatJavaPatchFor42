@@ -2664,6 +2664,24 @@ public final class PatchConfig {
         checkLights.expectedHits = 1;
         patches.add(lighting);
 
+        // ---- W150 角色沾血後重新合成貼圖，舊的那張沒還（docs/patches.md 2fg）----
+        // SmartTexture.calculate() 把 TextureCombiner.combine 的新圖直接寫進 result（javap offset 17 → 20，方法內唯一的 PUTFIELD），
+        // 舊圖沒有人還，每重新合成一次就多占一張。PUTFIELD 同形改道 SmartTextureReturn.replace：先寫新圖，再把舊圖還給
+        // TextureCombiner 的池子（combine 已經返回，池子不會把它拿去畫這一張）。destroy() 還完圖後 result 照樣指著那張，
+        // 同一個物件再合成就會再還一次，所以它唯一的 clear()（offset 18）改道 clearAfterDestroy：先把 result 設成 null 再清命令。
+        // PZ_Optimization 整個換掉 TextureCombiner（圖要還進去的池子），相容版不裝。-Dmdc.smartTextureReturn=on|verify|off。
+        String smartCls = "zombie/core/textures/SmartTexture";
+        String smartReturn = "zombie/mdc/SmartTextureReturn";
+        Patcher.ClassPatch smartTexture = new Patcher.ClassPatch(smartCls);
+        Patcher.MethodOps calculate = smartTexture.method("calculate", "()V");
+        calculate.fieldPutRedirects.add(new Patcher.FieldPutRedirect(smartCls, "result", "Lzombie/core/textures/Texture;",
+                smartReturn, "replace"));
+        calculate.expectedHits = 1;
+        Patcher.MethodOps smartDestroy = smartTexture.method("destroy", "()V");
+        smartDestroy.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, smartCls, "clear", "()V", smartReturn, "clearAfterDestroy"));
+        smartDestroy.expectedHits = 1;
+        patches.add(smartTexture);
+
         return patches;
     }
 
@@ -2671,7 +2689,7 @@ public final class PatchConfig {
      * client-fixes-compat：client() 裡不碰 42.22 版 PZ_Optimization 所換 class 的幾刀——BaseVehicle（W54、W61、W65）、VirtualVehicle（W135）、
      * SymbolsRenderData 與 WorldMapBaseSymbol（W117）、InventoryItem（W120）。2026-12-18 起的 PZ_Optimization 也換 BaseVehicle、
      * InventoryItem 與 clientCore 的 Core，那些版本裝不上相容版，由安裝器核對後拒裝。它也換的貼圖三個 class、WorldStreamer、AnimationPlayer（W55）、
-     * IsoChunk、RoomDef、FBORenderCutaways（W57、W68）、FBORenderCell（W84，另含 IsoChunk 建構子）、IsoGridSquare（W116）、IsoGameCharacter（W124）與 LightingJNI（W126）不裝；W68 要鎖住全部呼叫點，所以 IsoBuilding、DataRoot、MetaGridPacket
+     * IsoChunk、RoomDef、FBORenderCutaways（W57、W68）、FBORenderCell（W84，另含 IsoChunk 建構子）、IsoGridSquare（W116）、IsoGameCharacter（W124）與 LightingJNI（W126）不裝；SmartTexture（W150）它沒換，但換了圖要還進去的 TextureCombiner，也不裝；W68 要鎖住全部呼叫點，所以 IsoBuilding、DataRoot、MetaGridPacket
      * 也不裝。ClassPatch 直接取自 client(false)，手術與完整版逐位相同。
      */
     public static List<Patcher.ClassPatch> clientCompat() {

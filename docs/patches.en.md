@@ -705,7 +705,7 @@ replaces `FBORenderCell`; the 42.22.2 build on GitHub, read on 2026-12-06, also 
 `client-fixes-compat` (`PatchConfig.clientCompat()`; the Patcher/LoadCheck/SmokeCheck mode is `client-compat`),
 carries only the BaseVehicle, VirtualVehicle (client package 0.3.19 on), SymbolsRenderData, WorldMapBaseSymbol and InventoryItem surgery (W54, W61, W65, W117, W120, W135; W62, W63 and W108 were retired because 42.23.0 fixed them, and the XL tree room fix was retired on
 42.22.2, see [§2bl](#2bl)). Its ClassPatches are taken from `client(false)`, so the surgery is byte-identical to the
-full variants. The texture, streaming, W55, W57, W84, W100, W101, W116, W124 and W126 patches are not in it, and because W68 must lock every call
+full variants. The texture, streaming, W55, W57, W84, W100, W101, W116, W124, W126 and W150 patches are not in it, and because W68 must lock every call
 site, IsoBuilding, DataRoot and MetaGridPacket are left out too. The agent only transforms classes loaded from the
 official jar: when someone else's class family files (`X.class` or `X$*.class`) in the game folder shadow a class we
 patch, that surgery would not apply, so the installer refuses with code 7. When a full variant conflicts and the
@@ -8396,6 +8396,46 @@ Console (one line in the first pass of the main loop after startup; the first 20
 **Deployment**: the manifest gains `zombie/mdc/RefreshedChunkVehicles.class` and `zombie/network/ServerMap$ServerCell.class` (105 patched classes, 357 patch sites, 144 helpers). Server package only.
 
 **Retirement**: re-evaluate when TIS looks for cars in marked chunks as well, that is, when the reason to exist or a SHA lock in SmokeCheck turns red. To remove: delete `patcher/game/zombie/mdc/RefreshedChunkVehicles.java` and `patcher/tests/refreshed-chunk-vehicles`; the `ServerMap$ServerCell` ClassPatch in `PatchConfig`; one entry in the helper list and [9zzzn/10] in `build.ps1`; `checkRefreshedChunkVehicles` (with its call), `skipsWhenNew`, `refreshedChunkViolations` and `REFRESHED_CHUNK_LOCKED` in SmokeCheck; one line each in `MainLoopWatchdog.tick` and `patcher/tests-listing/run.ps1`; the README files, `docs/catalog*.md` (the row and the three numbers at the top) and this section.
+
+---
+
+<a id="2fg"></a>
+## 2fg. When blood makes the game redraw a character's combined texture, the old one is never returned (W150, client, on by default; from the client package after 0.3.20, standard and low-memory variants only)
+
+**Symptom**: every time a character's clothes get more blood, the game takes up one more copy in video memory and does not give it back until you close the game. Dirt, holes and more blood on the weapon in hand do the same. The more you fight and the longer you play, the more it takes. It happens on the client in both single player and multiplayer, 42.23.0.
+
+**Root cause** (javap on the 42.23.0 jar): a character's body, each piece of clothing and the weapon in hand each have a `SmartTexture` that layers fabric, blood, dirt and holes into one texture and keeps it in `result`. More blood marks it for a redraw, and the next time it is used `SmartTexture.calculate()V` calls `TextureCombiner.combine` (offset 17) for a new texture and offset 20 writes it straight into `result`. The old texture still occupies video memory, but nothing in the game points to it any more, so nothing can return it. `TextureCombiner` already has a pool for reuse (up to 100 textures of the same size; `combine` takes from it first), and `SmartTexture.destroy()V` returns the last texture when the whole character model is removed. Only the ones replaced by a redraw are missed.
+
+**Surgery** (1 class, 2 hits, `expectedHits` 1 each; instruction length, stack shape and frames unchanged):
+- The only `PUTFIELD` that writes `result` in `calculate()V` is redirected to `SmartTextureReturn.replace(SmartTexture, Texture)`: it writes the new texture first, then returns the old one to the pool with vanilla `TextureCombiner.releaseTexture`, and the next redraw uses it. `combine` has finished drawing the new texture when it returns, so the old one cannot be used for this redraw; everything else in the game reads the current `result` through the `SmartTexture` and does not keep the old texture.
+- `clear()` in `destroy()V` is redirected to `SmartTextureReturn.clearAfterDestroy`: it calls `clear()` as vanilla does and also sets `result` to `null`. In vanilla `result` still points at the texture that was just returned; if the same `SmartTexture` were destroyed or redrawn once more, it would return a texture someone else is using. The other two places in the game that return a `SmartTexture`'s texture (`ItemModelRenderer`, `WorldItemAtlas`) already set it to `null` afterwards.
+
+Textures are returned on the render thread only (the pool is not thread-safe); nothing happens when the new and old textures are the same or there is no old one. How blood, dirt and holes are layered, and when a redraw happens, is unchanged.
+
+**Exceptions and fallback**: vanilla treats any exception inside `calculate` as a failed redraw, so `replace` never throws: if returning a texture throws `RuntimeException`/`LinkageError`, it prints one line and returns no more textures until restart, otherwise as vanilla (the new texture stays valid). `Error` propagates.
+
+Console:
+
+```text
+[MinidoracatJavaPatch][SmartTextureReturn] active: the old copy of a re-combined clothing, body or weapon texture goes back to the pool
+[MinidoracatJavaPatch][SmartTextureReturn] could not return an old texture, off until restart: <exception>
+```
+
+**Switch**: `-Dmdc.smartTextureReturn=on|off|verify` (`0` is also off), on by default, needs a game restart. `verify` works like on and also checks every returned texture for "already in the pool" and "still shown by another character"; if so it prints `VIOLATION` and does not return it. It prints a running total every 100 textures. It is for testing only.
+
+**Not in the compatible variant**: PZ_Optimization replaces the whole `TextureCombiner`, and how its pool behaves has not been checked.
+
+**Not covered** (the same kind of leak on other paths, read in the vanilla code and not measured): when drawing an icon for an item on the ground (`WorldItemAtlas`) stops early, or combining throws halfway, that texture is not returned either; the last one when the corpse icons are cleared may be lost too (assumed).
+
+**Gates and verification**:
+- SmokeCheck (standard and low-memory): SHA locks on 11 vanilla method bodies, each with a negative control: `calculate`, `destroy`, `clear` and `addHole` of `SmartTexture`; `combine`, `createTexture` and `releaseTexture` of `TextureCombiner`; and the callers `ModelInstance.reset`, `destroySmartTextures`, `ModelInstanceTextureCreator.render` and `EquippedTextureCreator.updateTexture`. `calculate` writes `result` exactly once, right after `combine` returns, and has no `releaseTexture` (this turns red once upstream returns it itself); a jar-wide census of everything that reads or writes `result`, redraws, returns or destroys (40 entries, with a negative control); each patched method differs in that one instruction only and every other method is unchanged; the helper writes the new texture before returning the old one, and returns in exactly one place, inside the try. LoadCheck checks the helper signatures.
+- `SmartTextureReturnBehaviorTest` (`build-client.ps1`; on, verify and off in separate JVMs for the standard and low-memory variants, plus one run on the vanilla jar, `-Xverify:all`): the real `SmartTexture` and the real `TextureCombiner` pool, with only the drawing step of `combine` replaced by one that needs no graphics card. After 20 redraws in a row vanilla has allocated 20 textures and the pool is empty, while the patched version alternates between two. Also covered: `result` is already the new texture when the old one is returned; a redraw that throws keeps the old texture; destroying twice returns once (vanilla returns twice); redrawing after a destroy does not return a texture another character is using; a full pool deletes the texture; nothing is returned outside the render thread; an exception while returning switches it off.
+
+**In game**: being measured; the results will be added here.
+
+**Deployment**: the standard and low-memory variants from the client package after 0.3.20. +1 patched class (`SmartTexture`), +2 hits, +1 helper (`zombie/mdc/SmartTextureReturn.class` and its nested class).
+
+**Retirement**: `-Dmdc.smartTextureReturn=off` returns to vanilla. Reassess when upstream returns the old texture in `calculate`, or when the SmokeCheck SHA locks or census turn red. To remove: the `SmartTexture` ClassPatch in `PatchConfig.client` and W150 in the `clientCompat` note; SmokeCheck's `smartTextureReturnChecks`, `smartTextureTouches`, `SMART_TEXTURE_LOCKED`, `SMART_TEXTURE_CENSUS` and the registration; the LoadCheck signature checks; the W150 test in `build-client.ps1`; `SmartTextureReturn.java` and `SmartTextureReturnBehaviorTest.java`; and `FieldPutRedirect` in `Patcher` if nothing else uses it.
 
 ---
 

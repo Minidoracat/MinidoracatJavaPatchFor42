@@ -420,7 +420,7 @@ delegate fatal 均不進 sink/sink nonfatal 不改結果/sink fatal precedence),
 
 **Linux 一行指令（client 包 0.3.9 起）**：Linux 原生 Steam 客戶端的啟動器讀遊戲資料夾（`…/ProjectZomboid/projectzomboid`）的 `ProjectZomboid64.json`，`-javaagent` 直接可用（PR #2 的手動安裝步驟以 0.3.8 在 x86-64 Linux 實測）。同一次建置另出 `MinidoracatClientPatches-<遊戲>-<包>-Linux.tar.gz`（精簡安裝的發行版不一定有 `unzip`）與 `install-linux.sh`，後者由 `deploy-client/linux/install-online.sh` 填入版本、檔名與 SHA-256 產生（沒有 `curl` 才用 `wget`，沒有 `sha256sum` 才用 `shasum -a 256`）。包裡的啟動腳本 `deploy-client/linux/Install-Patches.sh` 依序從 `PZ_DIR`、各 Steam 根（含 Flatpak、Snap）與它們 `libraryfolders.vdf` 列的資料庫找遊戲，找不到再請玩家貼路徑；只找到 Windows（Proton）版、以 root 執行、遊戲自帶的 `jre64/bin/java` 跑不動時都拒絕，否則用那個 JRE 帶 `--game-dir` 跑和 Mac 包同一顆 `mdc-installer.jar`。安裝器由參數決定平台（`--app` 是 Mac、`--game-dir` 是 Linux，不看 `os.name`）。`LauncherJson` 只插入或移除自家那一條、玩家同意時改 `-Xmx`，其他位元組原樣保留，寫回前重新解析驗證；巢狀區段的 `vmArgs` 只讀不改。Linux 的安裝前提看 json 的 `classpath`（`projectzomboid.jar` 前面只允許 `.` 和確定沒有遊戲 class 的 jar），不看遊戲資料夾裡有沒有其他 jar。行程檢查（0.3.10 起）不管別的使用者的行程：執行檔在遊戲資料夾底下的一律算；檔名是 `ProjectZomboid64` 或命令列帶遊戲主類別、但執行檔在別處的，再看它的工作目錄（直接走 `/proc/<pid>/cwd`，比的是檔案本身，不是路徑字串）：那裡有 `projectzomboid.jar`（專用伺服器是 `java/projectzomboid.jar`）而且不是這份遊戲的那一顆，就當成另一份安裝略過；讀不到、沒有 jar 或同一顆照擋。0.3.9 不分使用者與資料夾，另外跑專用伺服器或第二份遊戲時會被擋（PR #2 回報）。啟動器把命令列 `--` 之前的參數接在 json 的 `vmArgs` 後面交給 JVM、其餘交給遊戲：Steam 啟動選項的 `-Xmx… --` 會蓋過 json（JVM 取最後一條），同一個 agent 也可能因此被指定兩次（見文件開頭的「同一個 agent 給兩次」）。
 
-**和其他替換遊戲 class 的 MOD 並存（client 包 0.2.10 起；0.3.0 改為 agent）**：PZ_Optimization（Workshop 3805285544）也替換 `AnimationPlayer`、`ImageData`、`TextureID`、`TextureIDAssetManager`、`WorldStreamer`、`IsoChunk`、`RoomDef`、`FBORenderCutaways`（2026-10-29 本機訂閱的版本另換 `FBORenderCell`；2026-12-06 讀 GitHub 上的 42.22.2 版另有 `IsoGridSquare`；2026-12-14 核對 release `b42.22.2-20261128-1554-52286a9f` 另有 `IsoGameCharacter`，2026-12-22 再核對同一版也有 `LightingJNI`），同一個 class 只能載入一份。第三個互斥變體 `client-fixes-compat`（`PatchConfig.clientCompat()`，Patcher／LoadCheck／SmokeCheck 的 mode 是 `client-compat`）只含 BaseVehicle、VirtualVehicle（client 包 0.3.19 起）、SymbolsRenderData、WorldMapBaseSymbol、InventoryItem 五個 class 的手術（W54、W61、W65、W117、W120、W135；W62、W63、W108 因 42.23.0 官方修好而退役，自建房間 XL 樹已在 42.22.2 退役，見 [§2bl](#2bl)），ClassPatch 直接取自 `client(false)`，手術與完整版逐位相同；貼圖、串流、W55、W57、W84、W100、W101、W116、W124、W126 不在內，W68 要鎖住全部呼叫點，所以 IsoBuilding、DataRoot、MetaGridPacket 也不裝。agent 只換從官方 jar 載入的 class：遊戲資料夾裡別人的 class 家族檔案（`X.class` 或 `X$*.class`）蓋掉本包要修補的 class 時，那個 class 的手術不會生效，安裝器以 code 7 拒絕；完整版衝突、相容版不衝突時，互動選單建議相容版，code 7 訊息也指向它，並要求玩家不要只刪列出的檔案。[issue #1](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/1) 的玩家只刪了外層 class，留下的 PZ_Optimization `AnimationPlayer$L_*` 把暫存欄位改成每個實例一份，原版與本包的 `AnimationPlayer` 仍用 `getstatic` 讀，第一次更新角色動畫就丟 `IncompatibleClassChangeError`，主執行緒結束、遊戲直接關閉。其他落在官方 jar package 裡的外來 loose class 只警告：42.22 起它們本身就會 `SecurityException`（Zulu 25 實測）。`ProjectZomboid64.json` 的 classpath 上，`projectzomboid.jar` 前面只准有 `.` 和確定沒有遊戲 class 的 jar（0.3.19 以前只准 `.`，所以先裝了 PZO（Workshop 3787481250，classpath 多一個自己的 `PZOptimEngine.jar`）就裝不進本包，還誤報成 PZ_Optimization 的快取）：要讀得開、沒有 `zombie/`、`se/krka/` 的 class（含多版本 jar 的 `META-INF/versions/`）、manifest 沒有 `Class-Path`；資料夾、萬用字元、不存在或讀不到的一律擋。`pzopt/` 底下的 jar 不看內容、照舊擋：PZ_Optimization 的 AOT 快取（預設開）把 classpath 換成 `pzopt/aot/pzopt.jar` 並把 loose class 打包進去，安裝會拒絕並說明怎麼關；卸載只要 `vmArgs` 可編輯就照常拿掉自己那一條。`MdcPatchRuntime` 只認 state `schemaVersion` 2：agent jar 路徑與 SHA、helper 所在的 jar、已安裝模組集合要和 `MdcAgent.status()` 回報的 `modules=` 相同，任一不符就 `compatible=false`。
+**和其他替換遊戲 class 的 MOD 並存（client 包 0.2.10 起；0.3.0 改為 agent）**：PZ_Optimization（Workshop 3805285544）也替換 `AnimationPlayer`、`ImageData`、`TextureID`、`TextureIDAssetManager`、`WorldStreamer`、`IsoChunk`、`RoomDef`、`FBORenderCutaways`（2026-10-29 本機訂閱的版本另換 `FBORenderCell`；2026-12-06 讀 GitHub 上的 42.22.2 版另有 `IsoGridSquare`；2026-12-14 核對 release `b42.22.2-20261128-1554-52286a9f` 另有 `IsoGameCharacter`，2026-12-22 再核對同一版也有 `LightingJNI`），同一個 class 只能載入一份。第三個互斥變體 `client-fixes-compat`（`PatchConfig.clientCompat()`，Patcher／LoadCheck／SmokeCheck 的 mode 是 `client-compat`）只含 BaseVehicle、VirtualVehicle（client 包 0.3.19 起）、SymbolsRenderData、WorldMapBaseSymbol、InventoryItem 五個 class 的手術（W54、W61、W65、W117、W120、W135；W62、W63、W108 因 42.23.0 官方修好而退役，自建房間 XL 樹已在 42.22.2 退役，見 [§2bl](#2bl)），ClassPatch 直接取自 `client(false)`，手術與完整版逐位相同；貼圖、串流、W55、W57、W84、W100、W101、W116、W124、W126、W150 不在內，W68 要鎖住全部呼叫點，所以 IsoBuilding、DataRoot、MetaGridPacket 也不裝。agent 只換從官方 jar 載入的 class：遊戲資料夾裡別人的 class 家族檔案（`X.class` 或 `X$*.class`）蓋掉本包要修補的 class 時，那個 class 的手術不會生效，安裝器以 code 7 拒絕；完整版衝突、相容版不衝突時，互動選單建議相容版，code 7 訊息也指向它，並要求玩家不要只刪列出的檔案。[issue #1](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/1) 的玩家只刪了外層 class，留下的 PZ_Optimization `AnimationPlayer$L_*` 把暫存欄位改成每個實例一份，原版與本包的 `AnimationPlayer` 仍用 `getstatic` 讀，第一次更新角色動畫就丟 `IncompatibleClassChangeError`，主執行緒結束、遊戲直接關閉。其他落在官方 jar package 裡的外來 loose class 只警告：42.22 起它們本身就會 `SecurityException`（Zulu 25 實測）。`ProjectZomboid64.json` 的 classpath 上，`projectzomboid.jar` 前面只准有 `.` 和確定沒有遊戲 class 的 jar（0.3.19 以前只准 `.`，所以先裝了 PZO（Workshop 3787481250，classpath 多一個自己的 `PZOptimEngine.jar`）就裝不進本包，還誤報成 PZ_Optimization 的快取）：要讀得開、沒有 `zombie/`、`se/krka/` 的 class（含多版本 jar 的 `META-INF/versions/`）、manifest 沒有 `Class-Path`；資料夾、萬用字元、不存在或讀不到的一律擋。`pzopt/` 底下的 jar 不看內容、照舊擋：PZ_Optimization 的 AOT 快取（預設開）把 classpath 換成 `pzopt/aot/pzopt.jar` 並把 loose class 打包進去，安裝會拒絕並說明怎麼關；卸載只要 `vmArgs` 可編輯就照常拿掉自己那一條。`MdcPatchRuntime` 只認 state `schemaVersion` 2：agent jar 路徑與 SHA、helper 所在的 jar、已安裝模組集合要和 `MdcAgent.status()` 回報的 `modules=` 相同，任一不符就 `compatible=false`。
 
 **相容版不保證能和每一版 PZ_Optimization 一起用（0.3.18 起安裝器與說明照這個寫，[issue #9](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/9)）**：相容版是照 42.22 版 PZ_Optimization 沒換的 class 選的。它的 42.23.0 版 `b42.23.0-20261217-1945-2f1dd6da` 還能並存（Java 載入層，相容版 0.3.15，兩種啟動順序都是 `patched=6 applied=6`）；`b42.23.0-20261218-1530-4ac50dc2` 起也換 `BaseVehicle` 與每個模組都要用的 `Core`，並改寫 `InventoryItem`：本包排前面時 `applied=3 mismatched=3`，排後面時整包 `DISARMED`。2026-12-21 的 `b42.23.0-20261221-1804-2585ec6a` 核對檔案清單，`Core`、`BaseVehicle`、`LuaCaller` 在 `pzopt/overrides/`、`InventoryItem` 只在 `pzopt/branches/`，所以本包任何模組都裝不上。`pzopt/branches/` 不是整個替換：它的 agent 在載入時把裡面的改寫併進官方 class，由它的 `branches` 設定控制（預設 `checked`＝套用它核對過的那一組，`off`＝不套）。安裝器不讀那個設定，資料夾裡有檔案就當它會換。
 
@@ -7507,6 +7507,46 @@ console（開服後主迴圈第一圈印一行；前 20 個找車的區塊逐個
 **部署**：manifest 新增 `zombie/mdc/RefreshedChunkVehicles.class` 與 `zombie/network/ServerMap$ServerCell.class`（105 個 patched class、357 個命中點、144 個 helper）。只進伺服器包。
 
 **退場**：官方也替登記過的區塊找車時，SmokeCheck 的存在理由或 SHA 鎖會轉紅，那時重估。撤刀步驟：刪 `patcher/game/zombie/mdc/RefreshedChunkVehicles.java` 與 `patcher/tests/refreshed-chunk-vehicles`；`PatchConfig` 的 `ServerMap$ServerCell` ClassPatch；`build.ps1` helper 清單一筆與 [9zzzn/10]；SmokeCheck 的 `checkRefreshedChunkVehicles`（連呼叫點）、`skipsWhenNew`、`refreshedChunkViolations`、`REFRESHED_CHUNK_LOCKED`；`MainLoopWatchdog.tick` 與 `patcher/tests-listing/run.ps1` 各一處；README、`docs/catalog`（條目與開頭的三個數字）和本節。
+
+---
+
+<a id="2fg"></a>
+## 2fg. 角色沾血後重畫的合成貼圖，舊的那張沒有還（W150，client，預設 on；下一版 client 包起，0.3.20 還沒有；只在標準版與省記憶體版）
+
+**症狀**：角色的衣服每多沾一次血，顯示記憶體就多占一份，到關掉遊戲前都不會還。髒污、破洞、手上武器的血變多也一樣。打越多、玩越久，占得越多。單人和多人的客戶端都會，42.23.0。
+
+**根因**（javap 對 42.23.0 jar）：角色的身體、每件衣服和手上的武器各用一個 `SmartTexture`，把布料、血、髒污、破洞疊成一張貼圖，存在 `result`。血變多時標成要重畫，下一次用到它時 `SmartTexture.calculate()V` 呼叫 `TextureCombiner.combine`（offset 17）畫一張新的，offset 20 直接寫進 `result`。舊的那張仍占著顯示記憶體，遊戲卻已經沒有任何地方指著它，沒人能還。`TextureCombiner` 本來就有回收用的池子（同尺寸最多 100 張，`combine` 先從池子拿），整個角色模型被移除時 `SmartTexture.destroy()V` 會還最後那一張；漏掉的只有重畫時被換掉的舊圖。
+
+**手術**（1 個 class、2 個命中點，各 `expectedHits` 1，指令長度、堆疊形狀與 frames 不變）：
+- `calculate()V` 唯一寫 `result` 的 `PUTFIELD` 改道 `SmartTextureReturn.replace(SmartTexture, Texture)`：先寫入新圖，再用原版的 `TextureCombiner.releaseTexture` 把舊圖還進池子，下一次重畫就拿它來用。`combine` 返回時新圖已經畫完，所以舊圖不可能被拿去畫這一張；遊戲其他地方都是透過 `SmartTexture` 讀當下的 `result`，不會留著舊圖。
+- `destroy()V` 的 `clear()` 改道 `SmartTextureReturn.clearAfterDestroy`：照原版呼叫 `clear()`，另外把 `result` 設成 `null`。原版還完之後 `result` 還指著已經還掉的圖；同一個 `SmartTexture` 若再銷毀一次或再重畫一次，就會把別人正在用的圖也還掉。遊戲另外兩個還掉 `SmartTexture` 貼圖的地方（`ItemModelRenderer`、`WorldItemAtlas`）本來就是還完設 `null`。
+
+只在繪圖執行緒上還（池子不是執行緒安全的）；新舊是同一張、沒有舊圖時不動。血、髒污、破洞怎麼疊、什麼時候重畫，都沒有改。
+
+**例外與降級**：原版把 `calculate` 裡的任何例外當成重畫失敗，所以 `replace` 不外拋：歸還時丟 `RuntimeException`／`LinkageError` 就印一行，這次啟動不再還，其餘照原版（新圖照樣有效）。`Error` 照常外拋。
+
+console：
+
+```text
+[MinidoracatJavaPatch][SmartTextureReturn] active: the old copy of a re-combined clothing, body or weapon texture goes back to the pool
+[MinidoracatJavaPatch][SmartTextureReturn] could not return an old texture, off until restart: <例外>
+```
+
+**開關**：`-Dmdc.smartTextureReturn=on|off|verify`（`0` 也是 off），預設 on，需重啟遊戲。`verify` 照修補版運作，另外逐張核對「已經在池子裡」「還是別的角色正在用」，有就印 `VIOLATION` 而且不還；每還 100 張印一行累計。只供測試用，平常不要開。
+
+**相容版不裝**：PZ_Optimization 換掉整個 `TextureCombiner`，池子的行為沒有核對過。
+
+**不處理的**（同一類、不在這條路上的，讀原版程式看到，沒有量過）：地上物品的圖示（`WorldItemAtlas`）畫到一半提早離開時、合成途中丟例外時，那一張也不會還；屍體圖示清空時的最後一張可能也是（推測）。
+
+**守門與驗證**：
+- SmokeCheck（標準版、省記憶體版）：`SmartTexture` 的 `calculate`、`destroy`、`clear`、`addHole`，`TextureCombiner` 的 `combine`、`createTexture`、`releaseTexture`，以及呼叫端 `ModelInstance.reset`、`destroySmartTextures`、`ModelInstanceTextureCreator.render`、`EquippedTextureCreator.updateTexture`，共 11 個原版方法本體 SHA 鎖，各配負對照；`calculate` 恰一處寫 `result`、前一條就是 `combine` 的回傳值、方法內沒有 `releaseTexture`（官方自己還了就轉紅）；全 jar 讀寫 `result`、重畫、歸還、銷毀的地方普查（40 筆，含負對照）；手術後兩個方法各只差那一條，其餘方法不變；helper 先寫新圖再還、歸還恰一處而且在 try 內。LoadCheck 核對 helper 簽名。
+- `SmartTextureReturnBehaviorTest`（`build-client.ps1`，標準版與省記憶體版各跑 on、verify、off 三個 JVM，原版 jar 另跑一次，`-Xverify:all`）：真的 `SmartTexture` 與真的 `TextureCombiner` 池子，只把 `combine` 畫圖那一步換成不用顯示卡的版本。連續重畫 20 次：原版配了 20 張、池子是空的；修補版只用兩張輪流。另驗：還的當下 `result` 已是新圖、重畫丟例外時舊圖留著、銷毀兩次只還一次（原版還兩次）、銷毀過又重畫不會還掉別的角色正在用的圖、池子滿了就刪掉、不在繪圖執行緒不還、歸還丟例外後停用。
+
+**實機**：量測中，結果另外補上。
+
+**部署**：下一版 client 包起的標準版與省記憶體版。patched class +1（`SmartTexture`）、命中點 +2、helper +1（`zombie/mdc/SmartTextureReturn.class` 與它的巢狀類別）。
+
+**退場**：`-Dmdc.smartTextureReturn=off` 即回原版。官方在 `calculate` 自己還舊圖，或 SmokeCheck 的 SHA 鎖、普查轉紅時重估。撤刀時刪掉：`PatchConfig.client` 的 `SmartTexture` ClassPatch 與 `clientCompat` 說明裡的 W150；SmokeCheck 的 `smartTextureReturnChecks`、`smartTextureTouches`、`SMART_TEXTURE_LOCKED`、`SMART_TEXTURE_CENSUS` 與註冊；LoadCheck 的簽名檢查；`build-client.ps1` 的 W150 測試；`SmartTextureReturn.java` 與 `SmartTextureReturnBehaviorTest.java`；`Patcher` 的 `FieldPutRedirect` 沒有別人用時一起刪。
 
 ---
 

@@ -86,6 +86,18 @@ public final class Patcher {
     }
 
     /**
+     * 欄位寫入改道：把 {@code PUTFIELD owner.name:desc} 換成 {@code INVOKESTATIC helper(Lowner;desc)V}——receiver 與要寫的值
+     * 變成 helper 的兩個參數，寫入由 helper 自己做。堆疊效果（objectref, 值 → 空）與指令長度（3 bytes）都不變，原 frames
+     * 照舊有效；和 FieldPutWrap 不同的是 helper 拿得到 receiver，也就讀得到寫入前的舊值。只作用於所屬 MethodOps 的方法，
+     * 命中數計入該方法守門。W150 首用：合成貼圖換新時歸還舊的那張。
+     */
+    record FieldPutRedirect(String owner, String name, String desc, String helperOwner, String helperName) {
+        String helperDesc() {
+            return "(L" + owner + ";" + desc + ")V";
+        }
+    }
+
+    /**
      * 欄位寫入前包裝：在每個 {@code opcode}（PUTFIELD／PUTSTATIC）owner.name:desc <b>之前</b>插入
      * 「INVOKESTATIC helper(desc)desc」——把即將寫入的值換成 helper 的回傳值。堆疊 1→1（PUTFIELD 的
      * objectref 留在值的下方不受影響）、線性、無新分支；只作用於所屬 MethodOps 的方法，命中數計入該方法守門。
@@ -189,6 +201,7 @@ public final class Patcher {
         FieldGetSwap fieldGetSwap = null;
         final List<FieldPutWrap> fieldPutWraps = new ArrayList<>();
         final List<FieldGetRedirect> fieldGetRedirects = new ArrayList<>();
+        final List<FieldPutRedirect> fieldPutRedirects = new ArrayList<>();
         int expectedHits = 0;
         int actualHits = 0;
         MethodOps(String name, String desc) { this.name = name; this.desc = desc; }
@@ -382,6 +395,16 @@ public final class Patcher {
                 for (FieldGetRedirect fr : ops.fieldGetRedirects) {
                     if (fr.owner().equals(owner) && fr.name().equals(name) && fr.desc().equals(desc)) {
                         super.visitMethodInsn(Opcodes.INVOKESTATIC, fr.helperOwner(), fr.helperName(), fr.helperDesc(), false);
+                        ops.actualHits++;
+                        clampState = 0;
+                        return;
+                    }
+                }
+            }
+            if (opcode == Opcodes.PUTFIELD) {
+                for (FieldPutRedirect pr : ops.fieldPutRedirects) {
+                    if (pr.owner().equals(owner) && pr.name().equals(name) && pr.desc().equals(desc)) {
+                        super.visitMethodInsn(Opcodes.INVOKESTATIC, pr.helperOwner(), pr.helperName(), pr.helperDesc(), false);
                         ops.actualHits++;
                         clampState = 0;
                         return;

@@ -223,6 +223,16 @@ public final class LoadCheck {
                         throw new NoSuchMethodException("HeldItemEquipGuard.send signature");
                     }
                     System.out.println("held item equip guard OK HeldItemEquipGuard.send(PacketType,Object[]) 簽名一致");
+                    Class<?> smart = Class.forName("zombie.core.textures.SmartTexture", false, cl);
+                    Class<?> smartReturn = Class.forName("zombie.mdc.SmartTextureReturn", false, cl);
+                    for (var m : new java.lang.reflect.Method[]{
+                            smartReturn.getDeclaredMethod("replace", smart, Class.forName("zombie.core.textures.Texture", false, cl)),
+                            smartReturn.getDeclaredMethod("clearAfterDestroy", smart) }) {
+                        if (m.getReturnType() != void.class || (m.getModifiers() & psf) != psf) {
+                            throw new NoSuchMethodException("SmartTextureReturn." + m.getName() + " signature");
+                        }
+                    }
+                    System.out.println("smart texture return OK SmartTextureReturn.replace(SmartTexture,Texture)、clearAfterDestroy(SmartTexture) 簽名一致");
                 }
                 System.out.println("全部 " + lines.size() + " 個 class 連結驗證通過");
                 return;
