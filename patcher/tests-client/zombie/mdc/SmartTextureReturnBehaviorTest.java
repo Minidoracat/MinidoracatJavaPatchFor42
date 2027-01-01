@@ -37,6 +37,7 @@ public final class SmartTextureReturnBehaviorTest {
     static int allocated;
     static Runnable onCombine;
     static Texture forced;
+    static Texture made;
     static boolean failCombine;
 
     public static void main(String[] args) throws Exception {
@@ -62,19 +63,26 @@ public final class SmartTextureReturnBehaviorTest {
         for (int i = 0; i < 20; i++) {
             Texture old = a.result;
             boolean[] ok = {true};
+            int[] releases = {0};
             onCombine = () -> ok[0] = a.result == old && !holds(pool(SIZE), old);
             if (old != null) {
-                ((Fake) old).onRelease = () -> ok[0] &= a.result != old && !holds(pool(SIZE), a.result);
+                ((Fake) old).onRelease = () -> {
+                    releases[0]++;
+                    ok[0] &= a.result == made && made != old && !holds(pool(SIZE), made);
+                };
             }
             a.calculate();
-            inOrder &= ok[0];
+            if (old != null) {
+                ((Fake) old).onRelease = null;
+            }
+            inOrder &= ok[0] && a.result == made && (releases[0] > 0) == (gives && old != null);
             shown.add(a.result);
         }
         onCombine = null;
         failed += check("連續合成 20 次：" + (gives ? "第二張之後輪流用同兩張，池子裡剩一張" : "（原版）配了 20 張，池子是空的，一張都沒還"),
                 gives ? allocated == 2 && pool.size() == 1 && !pool.contains(a.result)
                         : allocated == 20 && pool.isEmpty() && shown.size() == 20);
-        failed += check("順序：合成當下舊圖還是它的、不在池子裡；歸還時 result 已經是新圖", inOrder);
+        failed += check("順序：合成當下舊圖還是它的、不在池子裡；歸還時 result 已經是這次合成的那張", inOrder);
         failed += check("合成成功後的寬高照新圖", a.getWidth() == SIZE && a.getHeight() == SIZE);
 
         // 合成失敗：舊圖留著、不還，寬高照原版標成 -1
@@ -142,11 +150,14 @@ public final class SmartTextureReturnBehaviorTest {
 
         if (gives) {
             int before = SmartTextureReturn.returned;
+            Texture replaced = b.result;
+            forced = texture(SIZE);
             Thread other = new Thread(b::calculate);
             other.start();
             other.join();
             failed += check("不在繪圖執行緒：只換新圖，不碰池子",
-                    b.result != null && pool.isEmpty() && SmartTextureReturn.returned == before && SmartTextureReturn.offThread == 1);
+                    b.result == forced && b.result != replaced && pool.isEmpty() && SmartTextureReturn.returned == before && SmartTextureReturn.offThread == 1);
+            forced = null;
             if (mode.equals("verify")) {
                 failed += check("verify：以上正常用法一件違規都沒有", SmartTextureReturn.Audit.violations == 0);
                 Texture twice = b.result;
@@ -154,37 +165,54 @@ public final class SmartTextureReturnBehaviorTest {
                 forced = texture(SIZE);
                 b.calculate();
                 forced = null;
-                failed += check("verify 負對照：舊圖已經在池子裡 → 記一件違規、不再還一次",
-                        SmartTextureReturn.Audit.violations == 1 && count(pool, twice) == 1);
+                failed += check("verify 負對照：舊圖已經在池子裡 → 記一件違規、不再還一次、停用",
+                        SmartTextureReturn.Audit.violations == 1 && count(pool, twice) == 1 && SmartTextureReturn.stopped);
+                SmartTextureReturn.stopped = false;
                 pool.clear();
                 c.result = b.result;
                 c.calculate();
-                failed += check("verify 負對照：舊圖還是別人的 → 記一件違規、不還",
-                        SmartTextureReturn.Audit.violations == 2 && !holds(pool, b.result));
-                pool.push(b.result);
+                failed += check("verify 負對照：舊圖還是別人的 → 記一件違規、不還、停用",
+                        SmartTextureReturn.Audit.violations == 2 && !holds(pool, b.result) && SmartTextureReturn.stopped);
+                SmartTextureReturn.stopped = false;
+                Texture shared = b.result;
+                pool.push(shared);
                 c.calculate();
-                failed += check("verify 負對照：池子把別人正在用的圖發出去 → 記一件違規", SmartTextureReturn.Audit.violations == 3);
-                pool.clear();
+                failed += check("verify 負對照：池子把別人正在用的圖發出去 → 記一件違規、停用",
+                        c.result == shared && SmartTextureReturn.Audit.violations == 3 && SmartTextureReturn.stopped);
+                c.calculate();
                 b.calculate();
+                failed += check("verify 負對照：那張圖之後兩個人先後重畫，都不會還進池子", !holds(pool, shared));
+                SmartTextureReturn.stopped = false;
+                pool.clear();
             }
-            Fake bad = (Fake) b.result;
-            bad.onRelease = () -> {
-                throw new IllegalStateException("test");
-            };
-            b.calculate();
-            Texture good = b.result;
-            failed += check("歸還時丟例外：新圖照樣有效、不外拋，之後不再還",
-                    good != bad && b.getWidth() == SIZE && SmartTextureReturn.stopped);
-            b.calculate();
-            failed += check("停用之後照原版：換新圖、不還", b.result != good && !holds(pool, good));
+            for (Throwable thrown : new Throwable[]{new IllegalStateException("test"), new NoClassDefFoundError("test")}) {
+                Fake bad = (Fake) b.result;
+                bad.onRelease = () -> sneaky(thrown);
+                b.calculate();
+                Texture good = b.result;
+                failed += check("歸還時丟 " + thrown.getClass().getSimpleName() + "：新圖照樣有效、不外拋，之後不再還",
+                        good != bad && b.getWidth() == SIZE && SmartTextureReturn.stopped);
+                b.calculate();
+                failed += check("停用之後照原版：換新圖、不還", b.result != good && !holds(pool, good));
+                SmartTextureReturn.stopped = false;
+            }
         }
 
         System.out.println((failed == 0 ? "SmartTextureReturnBehaviorTest PASS " : "SmartTextureReturnBehaviorTest FAILED " + failed + " ") + mode);
         System.exit(failed == 0 ? 0 : 1);
     }
 
-    /** 換過 combine 的 TextureCombiner 呼叫這裡。 */
+    @SuppressWarnings("unchecked")
+    static <T extends Throwable> void sneaky(Throwable t) throws T {
+        throw (T) t;
+    }
+
+    /** 換過 combine 的 TextureCombiner 呼叫這裡；{@link #made} 是這次交出去的那張。 */
     public static Texture combine(TextureCombiner combiner, ArrayList<?> commands) {
+        return made = next();
+    }
+
+    private static Texture next() {
         if (onCombine != null) {
             onCombine.run();
         }

@@ -546,10 +546,10 @@ $fixListEn = @"
   hand may go back into your inventory. The game sends an equip packet for the zombie that
   carries leftover data from an earlier packet, and the server may apply it to you. That
   packet is no longer sent (standard and low-memory variants).
-- Every time a character near you gets more blood, dirt or a hole on its clothes, or the
-  weapon in its hand gets bloodier, the game redraws that character's combined texture and
-  never frees the previous one, so video memory keeps growing until you restart the game.
-  The previous texture is now reused (standard and low-memory variants).
+- When blood, dirt or holes on a character near you increase, or the weapon in its hand
+  gets bloodier, the game redraws that character's combined textures and never frees the
+  previous ones, so video memory keeps growing until you restart the game.
+  The previous textures are now reused (standard and low-memory variants).
 If you have never seen these problems, you do not need this package.
 "@
 $modulesEn = @"
@@ -631,7 +631,7 @@ $fixListZh = @"
   自己開主機也算（遊戲另外啟動的伺服器行程不載入這個修補包）。超過 64 KB 的照舊。
 - 連線時，你的遊戲控制的殭屍爬窗後，手上的武器可能突然收回背包：遊戲替殭屍送出一包帶著先前殘留資料的裝備封包，
   伺服器可能把它套到你身上；改成不送這包（標準版與省記憶體版）。
-- 附近的角色衣服每多沾一次血、髒污或多一個破洞，或手上的武器血變多，遊戲就重畫一張合成貼圖，舊的那張卻不還，
+- 附近角色身上的血、髒污或破洞變多，或手上的武器血變多時，遊戲會重畫合成貼圖，舊的那張卻不還，
   顯示記憶體一直漲到重開遊戲為止；改成舊的那張拿回來重用（標準版與省記憶體版）。
 沒遇過這些問題的人可以不用裝。
 "@

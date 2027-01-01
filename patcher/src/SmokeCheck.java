@@ -11705,6 +11705,16 @@ public final class SmokeCheck {
             "calculate SmartTexture.saveOnRenderThread ×1",
             "calculate WorldItemAtlas$RenderJob.checkSmartTexture ×1",
             "combine SmartTexture.calculate ×1",
+            "destroy Bucket.Dispose ×1",
+            "destroy DeadBodyAtlas$AtlasEntry.Reset ×1",
+            "destroy ModelInstance.destroySmartTextures ×1",
+            "destroy ModelInstance.reset ×1",
+            "destroy TextureCombiner.releaseTexture ×1",
+            "destroy VideoTexture.closeAndDestroy ×1",
+            "destroy VideoTexture.getOrCreate ×1",
+            "destroy ViewConeTextureFBO.resize ×1",
+            "destroy VisibilityPolygon2$Drawer.initBlur ×2",
+            "destroy WorldItemAtlas$AtlasEntry.Reset ×1",
             "destroySmartTextures ModelInstance.destroySmartTextures ×1",
             "destroySmartTextures ModelManager.Add ×1",
             "get ItemModelRenderer.renderModel ×2",
@@ -11752,7 +11762,9 @@ public final class SmokeCheck {
                             continue;
                         }
                         String call = h.getName() + h.getDesc();
-                        boolean onSmart = (call.equals("calculate()V") || h.getName().equals("addHole")) && isSubtype(idx, h.getOwner(), smart);
+                        // 透過 Texture 型別的 destroy 也會派送到 SmartTexture.destroy（ModelInstance 就是這樣）
+                        boolean onSmart = (call.equals("calculate()V") || call.equals("destroy()V") || h.getName().equals("addHole"))
+                                && isSubtype(idx, h.getOwner(), smart) || call.equals("destroy()V") && h.getOwner().equals("zombie/core/textures/Texture");
                         boolean onPool = h.getOwner().equals("zombie/core/textures/TextureCombiner")
                                 && (h.getName().equals("releaseTexture") || call.startsWith("combine(Ljava/util/ArrayList;)"));
                         boolean onModel = call.equals("destroySmartTextures()V");
@@ -11818,6 +11830,8 @@ public final class SmokeCheck {
                 new MethodInsnNode(Opcodes.INVOKEVIRTUAL, item, "calculate", "()V", false),
                 new LdcInsnNode(new Handle(Opcodes.H_INVOKEVIRTUAL, smart, "calculate", "()V", false)),
                 new LdcInsnNode(new Handle(Opcodes.H_GETFIELD, smart, "result", texDesc, false)),
+                new MethodInsnNode(Opcodes.INVOKEVIRTUAL, item, "destroy", "()V", false),
+                new LdcInsnNode(new Handle(Opcodes.H_INVOKEVIRTUAL, "zombie/core/textures/Texture", "destroy", "()V", false)),
                 new MethodInsnNode(Opcodes.INVOKEVIRTUAL, combiner, "releaseTexture", "(" + texDesc + ")V", false) }) {
             ClassNode host = new ClassNode();
             host.name = "probe";
@@ -11826,15 +11840,17 @@ public final class SmokeCheck {
             host.methods.add(m);
             probes &= smartTextureTouches(idx, List.of(host)).size() == 1;
         }
-        failed += check("W150 普查負對照：多一個讀、寫、合成、歸還或 method handle（owner 寫子類別也算）都看得到", probes);
+        failed += check("W150 普查負對照：多一個讀、寫、合成、歸還、銷毀或 method handle（owner 寫子類別也算）都看得到", probes);
 
         ClassNode hCls = classNode(distJava, helper);
         MethodNode replace = declaredMethod(hCls, "replace", "(L" + smart + ";" + texDesc + ")V");
         String logViolations = logHandlerViolations(hCls);
-        failed += check("W150 helper 契約：result 在歸還之前寫入，唯一的 releaseTexture 在 try 內、只接 RuntimeException＋LinkageError" + logViolations,
+        failed += check("W150 helper 契約：result 在歸還之前寫入，唯一的 releaseTexture 同時有 RuntimeException 與 LinkageError 兩種 handler" + logViolations,
                 logViolations.isEmpty()
                         && countExactCalls(replace, Opcodes.INVOKEVIRTUAL, combiner, "releaseTexture", "(" + texDesc + ")V") == 1
-                        && callsInTry(replace, Opcodes.INVOKEVIRTUAL, combiner, "releaseTexture", "(" + texDesc + ")V") == 1
+                        && java.util.Arrays.stream(replace.instructions.toArray())
+                                .filter(in -> isCall(in, Opcodes.INVOKEVIRTUAL, combiner, "releaseTexture", "(" + texDesc + ")V"))
+                                .allMatch(in -> handlersAt(replace, in).equals(Set.of("java/lang/RuntimeException", "java/lang/LinkageError")))
                         && methodText(replace).indexOf(putText) >= 0
                         && methodText(replace).indexOf(putText) < methodText(replace).indexOf("releaseTexture"));
         return failed;

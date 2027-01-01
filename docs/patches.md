@@ -7513,17 +7513,17 @@ console（開服後主迴圈第一圈印一行；前 20 個找車的區塊逐個
 <a id="2fg"></a>
 ## 2fg. 角色沾血後重畫的合成貼圖，舊的那張沒有還（W150，client，預設 on；下一版 client 包起，0.3.20 還沒有；只在標準版與省記憶體版）
 
-**症狀**：角色的衣服每多沾一次血，顯示記憶體就多占一份，到關掉遊戲前都不會還。髒污、破洞、手上武器的血變多也一樣。打越多、玩越久，占得越多。單人和多人的客戶端都會，42.23.0。
+**症狀**：角色身上的血、髒污或破洞變多時，遊戲會重畫那幾張貼圖；每重畫一張，顯示記憶體就多占一份，到關掉遊戲前都不會還。手上武器的血變多也一樣。打越多、玩越久，占得越多。單人和多人的客戶端都會，42.23.0。
 
-**根因**（javap 對 42.23.0 jar）：角色的身體、每件衣服和手上的武器各用一個 `SmartTexture`，把布料、血、髒污、破洞疊成一張貼圖，存在 `result`。血變多時標成要重畫，下一次用到它時 `SmartTexture.calculate()V` 呼叫 `TextureCombiner.combine`（offset 17）畫一張新的，offset 20 直接寫進 `result`。舊的那張仍占著顯示記憶體，遊戲卻已經沒有任何地方指著它，沒人能還。`TextureCombiner` 本來就有回收用的池子（同尺寸最多 100 張，`combine` 先從池子拿），整個角色模型被移除時 `SmartTexture.destroy()V` 會還最後那一張；漏掉的只有重畫時被換掉的舊圖。
+**根因**（javap 對 42.23.0 jar）：角色的身體、衣服和手上的武器用 `SmartTexture`，把布料、血、髒污、破洞疊成一張貼圖，存在 `result`。血變多時標成要重畫（同一幀的多次變動合成一次），下一次用到它時 `SmartTexture.calculate()V` 呼叫 `TextureCombiner.combine`（offset 17）畫一張新的，offset 20 直接寫進 `result`。舊的那張仍占著顯示記憶體，遊戲卻已經沒有任何地方指著它，沒人能還。`TextureCombiner` 本來就有回收用的池子（同尺寸最多 100 張，`combine` 先從池子拿），整個角色模型被移除時 `SmartTexture.destroy()V` 會還最後那一張；漏掉的只有重畫時被換掉的舊圖。
 
 **手術**（1 個 class、2 個命中點，各 `expectedHits` 1，指令長度、堆疊形狀與 frames 不變）：
-- `calculate()V` 唯一寫 `result` 的 `PUTFIELD` 改道 `SmartTextureReturn.replace(SmartTexture, Texture)`：先寫入新圖，再用原版的 `TextureCombiner.releaseTexture` 把舊圖還進池子，下一次重畫就拿它來用。`combine` 返回時新圖已經畫完，所以舊圖不可能被拿去畫這一張；遊戲其他地方都是透過 `SmartTexture` 讀當下的 `result`，不會留著舊圖。
+- `calculate()V` 唯一寫 `result` 的 `PUTFIELD` 改道 `SmartTextureReturn.replace(SmartTexture, Texture)`：先寫入新圖，再用原版的 `TextureCombiner.releaseTexture` 把舊圖還進池子（池子滿了或沒有同尺寸的就刪掉），之後同尺寸的重畫拿它來用。`combine` 返回時新圖已經畫完，所以舊圖不可能被拿去畫這一張。被換掉的那張也沒有人還要用：畫角色時是當下才透過 `SmartTexture` 取 `result`；會把原始貼圖拿出去的地方，`RenderList` 在同一批繪圖內就複製完，`addHole` 與衣服的暫存合成圖是整張交出去、再把 `result` 設成 `null`。
 - `destroy()V` 的 `clear()` 改道 `SmartTextureReturn.clearAfterDestroy`：照原版呼叫 `clear()`，另外把 `result` 設成 `null`。原版還完之後 `result` 還指著已經還掉的圖；同一個 `SmartTexture` 若再銷毀一次或再重畫一次，就會把別人正在用的圖也還掉。遊戲另外兩個還掉 `SmartTexture` 貼圖的地方（`ItemModelRenderer`、`WorldItemAtlas`）本來就是還完設 `null`。
 
 只在繪圖執行緒上還（池子不是執行緒安全的）；新舊是同一張、沒有舊圖時不動。血、髒污、破洞怎麼疊、什麼時候重畫，都沒有改。
 
-**例外與降級**：原版把 `calculate` 裡的任何例外當成重畫失敗，所以 `replace` 不外拋：歸還時丟 `RuntimeException`／`LinkageError` 就印一行，這次啟動不再還，其餘照原版（新圖照樣有效）。`Error` 照常外拋。
+**例外與降級**：原版把 `calculate` 裡的任何例外當成重畫失敗，所以 `replace` 不外拋：歸還時丟 `RuntimeException`／`LinkageError` 就印一行，這次啟動不再還，其餘照原版（新圖照樣有效）。其他 `Error` 照常外拋。
 
 console：
 
@@ -7532,19 +7532,19 @@ console：
 [MinidoracatJavaPatch][SmartTextureReturn] could not return an old texture, off until restart: <例外>
 ```
 
-**開關**：`-Dmdc.smartTextureReturn=on|off|verify`（`0` 也是 off），預設 on，需重啟遊戲。`verify` 照修補版運作，另外逐張核對「已經在池子裡」「還是別的角色正在用」，有就印 `VIOLATION` 而且不還；每還 100 張印一行累計。只供測試用，平常不要開。
+**開關**：`-Dmdc.smartTextureReturn=on|off|verify`（`0` 也是 off），預設 on，需重啟遊戲。`verify` 照修補版運作，另外逐張核對「已經在池子裡」「還是別的角色正在用」，有就印 `VIOLATION`，而且這次啟動不再還；每還 100 張印一行累計。只供測試用，平常不要開。
 
-**相容版不裝**：PZ_Optimization 換掉整個 `TextureCombiner`，池子的行為沒有核對過。
+**相容版不裝**：PZ_Optimization 換掉整個 `TextureCombiner`。它的 `releaseTexture` 用 javap 看過，也是放回池子或刪掉，但沒有和這刀一起跑過。
 
 **不處理的**（同一類、不在這條路上的，讀原版程式看到，沒有量過）：地上物品的圖示（`WorldItemAtlas`）畫到一半提早離開時、合成途中丟例外時，那一張也不會還；屍體圖示清空時的最後一張可能也是（推測）。
 
 **守門與驗證**：
-- SmokeCheck（標準版、省記憶體版）：`SmartTexture` 的 `calculate`、`destroy`、`clear`、`addHole`，`TextureCombiner` 的 `combine`、`createTexture`、`releaseTexture`，以及呼叫端 `ModelInstance.reset`、`destroySmartTextures`、`ModelInstanceTextureCreator.render`、`EquippedTextureCreator.updateTexture`，共 11 個原版方法本體 SHA 鎖，各配負對照；`calculate` 恰一處寫 `result`、前一條就是 `combine` 的回傳值、方法內沒有 `releaseTexture`（官方自己還了就轉紅）；全 jar 讀寫 `result`、重畫、歸還、銷毀的地方普查（40 筆，含負對照）；手術後兩個方法各只差那一條，其餘方法不變；helper 先寫新圖再還、歸還恰一處而且在 try 內。LoadCheck 核對 helper 簽名。
-- `SmartTextureReturnBehaviorTest`（`build-client.ps1`，標準版與省記憶體版各跑 on、verify、off 三個 JVM，原版 jar 另跑一次，`-Xverify:all`）：真的 `SmartTexture` 與真的 `TextureCombiner` 池子，只把 `combine` 畫圖那一步換成不用顯示卡的版本。連續重畫 20 次：原版配了 20 張、池子是空的；修補版只用兩張輪流。另驗：還的當下 `result` 已是新圖、重畫丟例外時舊圖留著、銷毀兩次只還一次（原版還兩次）、銷毀過又重畫不會還掉別的角色正在用的圖、池子滿了就刪掉、不在繪圖執行緒不還、歸還丟例外後停用。
+- SmokeCheck（標準版、省記憶體版）：`SmartTexture` 的 `calculate`、`destroy`、`clear`、`addHole`，`TextureCombiner` 的 `combine`、`createTexture`、`releaseTexture`，以及呼叫端 `ModelInstance.reset`、`destroySmartTextures`、`ModelInstanceTextureCreator.render`、`EquippedTextureCreator.updateTexture`，共 11 個原版方法本體 SHA 鎖，各配負對照；`calculate` 恰一處寫 `result`、前一條就是 `combine` 的回傳值、方法內沒有 `releaseTexture`（官方自己還了就轉紅）；全 jar 讀寫 `result`、重畫、歸還、銷毀貼圖的地方普查（50 筆，含負對照）；手術後兩個方法各只差那一條，其餘方法不變；helper 先寫新圖再還、歸還恰一處而且在 try 內。LoadCheck 核對 helper 簽名。
+- `SmartTextureReturnBehaviorTest`（`build-client.ps1`，標準版與省記憶體版各跑 on、verify、off 三個 JVM，原版 jar 另跑一次）：真的 `SmartTexture` 與真的 `TextureCombiner` 池子，只把 `combine` 畫圖那一步換成不用顯示卡的版本。連續重畫 20 次：原版配了 20 張、池子是空的；修補版只用兩張輪流。另驗：還的當下 `result` 已是新圖、重畫丟例外時舊圖留著、銷毀兩次只還一次（原版還兩次）、銷毀過又重畫不會還掉別的角色正在用的圖、池子滿了就刪掉、不在繪圖執行緒不還、歸還丟例外後停用。
 
 **實機**：量測中，結果另外補上。
 
-**部署**：下一版 client 包起的標準版與省記憶體版。patched class +1（`SmartTexture`）、命中點 +2、helper +1（`zombie/mdc/SmartTextureReturn.class` 與它的巢狀類別）。
+**部署**：下一版 client 包起的標準版與省記憶體版。patched class +1（`SmartTexture`）、命中點 +2、helper class 檔 +2（`zombie/mdc/SmartTextureReturn.class` 與它的巢狀類別 `Audit`）。
 
 **退場**：`-Dmdc.smartTextureReturn=off` 即回原版。官方在 `calculate` 自己還舊圖，或 SmokeCheck 的 SHA 鎖、普查轉紅時重估。撤刀時刪掉：`PatchConfig.client` 的 `SmartTexture` ClassPatch 與 `clientCompat` 說明裡的 W150；SmokeCheck 的 `smartTextureReturnChecks`、`smartTextureTouches`、`SMART_TEXTURE_LOCKED`、`SMART_TEXTURE_CENSUS` 與註冊；LoadCheck 的簽名檢查；`build-client.ps1` 的 W150 測試；`SmartTextureReturn.java` 與 `SmartTextureReturnBehaviorTest.java`；`Patcher` 的 `FieldPutRedirect` 沒有別人用時一起刪。
 
