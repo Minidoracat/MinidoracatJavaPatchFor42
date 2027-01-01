@@ -1700,6 +1700,16 @@ public final class PatchConfig {
                 "isNewChunk", "()Z", "zombie/mdc/RefreshedChunkVehicles", "isNewChunk"));
         cellVehicles.expectedHits = 1;
         patches.add(serverCell);
+        // ---- W149 物件池的登記表快沒有空白格時先重建（docs/patches.md 2ff）----
+        // alloc 唯一的 THashSet.add（javap offset 121，前 aload 6、aload 8，後 pop；在 poolStacks.lock 的 monitor 內）同形改道：
+        // 空白格不到一成就先用同樣容量重建，再照原版新增。release 不改：它可能來自別的執行緒。所有 Pool 共用這一處。
+        // -Dmdc.poolTableRebuild=0|off 照原版。
+        Patcher.ClassPatch pool = new Patcher.ClassPatch("zombie/util/Pool");
+        Patcher.MethodOps poolAlloc = pool.method("alloc", "()Lzombie/util/IPooledObject;");
+        poolAlloc.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL, "gnu/trove/set/hash/THashSet",
+                "add", "(Ljava/lang/Object;)Z", "zombie/mdc/PoolTableRebuild", "add"));
+        poolAlloc.expectedHits = 1;
+        patches.add(pool);
         Patcher.ClassPatch trough = new Patcher.ClassPatch("zombie/iso/objects/IsoFeedingTrough");
         Patcher.MethodOps troughAdded = trough.method("addToWorld", "()V");
         troughAdded.redirects.add(new Patcher.Site(Opcodes.INVOKEVIRTUAL,

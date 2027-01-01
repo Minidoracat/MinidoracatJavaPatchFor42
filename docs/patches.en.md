@@ -8399,6 +8399,61 @@ Console (one line in the first pass of the main loop after startup; the first 20
 
 ---
 
+<a id="2ff"></a>
+## 2ff. An object pool's register is rebuilt before it runs out of blank slots (W149, server, default on)
+
+**Symptom**: the main thread gets slower and its pauses longer the longer the server runs, until a restart. The time goes into borrowing objects from an object pool, where every single borrow walks through most of a large table. For dedicated servers, 42.23.0.
+
+**Root cause**: `zombie.util.Pool` lets used objects be borrowed again and keeps a Trove `THashSet` (`PoolStacks.inUse`) of the ones that are out. Removing an element from such a table only marks its slot as removed; the slot does not become blank again until the whole table is rebuilt. The `PoolStacks` constructor turns automatic compaction off (`setAutoCompactionFactor(0.0F)`), which leaves one occasion: `THash.postInsertHook` rebuilds at the same capacity once not a single blank slot is left. To register an object the table has to make sure it is not there yet, and that search only ends at a blank slot. The fewer there are, the longer it takes, and well before the last one is gone every borrow walks through most of the table.
+
+**Surgery** (1 patch site, `expectedHits` 1): the only `THashSet.add` in `Pool.alloc` is redirected with the same shape to `PoolTableRebuild.add`. When the capacity is above 4,096 and fewer than one slot in ten is blank, the table is first rebuilt at the same capacity and the object is then added as in vanilla. Every object pool shares this one site, and so does each thread's own table. When the condition is not met the only extra work is reading three numbers: no allocation, no lock, no logging.
+
+The result is slot by slot the same as when vanilla rebuilds the table itself, only faster. Vanilla reads one slot after the other: after the garbage collector has moved objects, the first read of each slot has to correct the address, followed by a read of the hash from objects scattered across memory, which takes vanilla's code 15–105 ms on the build machine for a table of about 820,000 slots with 290,000 objects in use. `MdcTHash.rebuild` splits the reading of hashes into blocks that up to 7 helper threads read along with it. Putting the objects into the new table is still done by the borrowing thread, one by one in vanilla's order; the new table is then swapped in and vanilla's `computeMaxSize` resets the counters. Without that last step the count of blank slots would never recover and every later borrow would rebuild again.
+
+**Why it is safe**:
+- Which object is handed out, what the table contains and the exception for returning something twice are all as in vanilla, and the capacity does not change.
+- The borrowing thread holds the pool's lock during the rebuild but does not wait for a helper to finish: blocks that are not finished when all have been handed out are simply read again by itself. Helpers only read hashes and touch no lock, so even if all of them are stuck nothing happens.
+- The new table is swapped in only when it is complete. If memory cannot be allocated, the exception propagates as usual and the old table is untouched.
+- Objects in use never exceed half the capacity (vanilla grows the table beyond that), so at least half the slots are blank after a rebuild and rebuilds do not follow one another.
+- It happens only when borrowing, not when returning: a return can come from another thread, while `RagdollController.checkForActiveRagdoll` and the debug window `BallisticsTargetPanel` walk through their own thread's table without the lock. They do not borrow while walking, so the table is never swapped under them.
+- The helpers and the warm-up are started in the first pass of the main loop and stay parked without using CPU; a borrow only wakes them and neither starts a thread nor queues anything.
+
+**Not covered**: a rebuild is still one pause, longer for larger tables (figures below); vanilla has the same pause when it runs out of blank slots. Other tables in the game that turn automatic compaction off are not part of this patch.
+
+Console (one line in the first pass of the main loop after startup; once there is a large enough table, one line every 10 minutes; count and longest time are totals since the server started):
+
+```text
+[MinidoracatJavaPatch][PoolTableRebuild] 首次生效（-Dmdc.poolTableRebuild=0|off 照原版）mode=<on|off>
+[MinidoracatJavaPatch][PoolTableRebuild] tables=N rebuilds=N maxMs=N.N biggest=<class> capacity=N free=N% used=N
+```
+
+`tables` is the number of large tables that exist and `maxMs` the longest rebuild; `biggest` to `used` describe the largest one: what it holds, its slots, the share that is blank and how many objects are out.
+
+**Switch**: `-Dmdc.poolTableRebuild=0|off` restores vanilla; default on (also for unknown values); needs a restart.
+
+**Gates and verification**:
+- SmokeCheck: the reason to exist (vanilla still turns automatic compaction off; turns red once TIS brings it back); SHA locks on the bodies of 18 vanilla methods (borrow, return, the table's add, remove and rebuild, and the two walks without the lock); only four places in the whole game jar can reach the table; none of the 102 classes that can go into a pool, nor their superclasses, define their own `hashCode` or `equals`; after surgery only that one site differs and the other `Pool` methods are unchanged; the rebuild does not wait for anyone to finish, takes no lock and catches nothing, and the new table is swapped in only when full with the counters reset last, with negative controls (counters not reset, swapped in early, waiting once more); the borrowing path does not log and catches nothing, with negative controls.
+- `PoolTableRebuildTest` (`build.ps1` [9zzzs/10]; four JVMs: on, logthrow, off and the vanilla jar; each checks its own argv and where its classes came from): the real `Pool` and the real `THashSet`. After every borrow at least one slot in ten is blank, the number of rebuilds is bounded and the counter equals the slots actually counted; small tables, another thread's table, another `Pool`, objects returned by another thread; every borrowed object is compared with a model and is the same in all four configurations; with off and in vanilla the blank slots drop below one in ten (negative control); without resetting the counters every borrow rebuilds (negative control); after a rebuild every slot equals vanilla's `rehash`, including colliding, zero and negative hashes; an error halfway leaves the old table untouched; borrowing starts no thread; the rebuild finishes even with every helper stuck.
+- Offline measurements (`PoolTableRebuildBenchmark`, build machine, Windows, JDK 25, ZGC, 2 GB; 36 objects per batch, returned at random down to the lower number of batches and borrowed again up to the higher one, 730,000 batches in total):
+  | Batches, high↔low | Slots | Conditions | Runs | Rebuilds | Median per rebuild | Longest |
+  |---|---|---|---|---|---|---|
+  | 8,000↔6,000 | 823,117 | high priority | 6 | 108 | 10.4 ms | 20.8 ms |
+  | 8,000↔6,000 | 823,117 | high priority, a garbage collection forced before every rebuild | 6 | 108 | 17.3 ms | 42.1 ms |
+  | 8,000↔6,000 | 823,117 | normal priority | 6 | 108 | 12.3 ms | 32.5 ms |
+  | 4,000↔3,000 | 411,527 | high priority | 6 | 156 | 7.0 ms | 21.4 ms |
+  | 4,000↔3,000 | 411,527 | high priority, a garbage collection forced before every rebuild | 6 | 156 | 7.3 ms | 15.9 ms |
+  | 4,000↔3,000 | 411,527 | normal priority | 6 | 156 | 6.0 ms | 24.4 ms |
+
+  - It does not get slower: with the 730,000 batches split into steps of 73,000, a batch took 13–29 µs on average (4,000↔3,000) and 15–43 µs (8,000↔6,000). With the switch off, or with the vanilla jar, the last step already took 1,813–2,795 µs per batch after 138,000–186,000 batches, where the two-minute limit ended the run.
+  - Ordinary cost per use (one return plus one borrow in a steady state, 3 runs each, ns): with 1,000 objects in use 117–134 on, 127–133 off, 114–138 vanilla; with 100,000 in use 156–200 on, 157–166 off, 152–167 vanilla.
+  - When other work on the machine takes all the CPU, the borrowing thread may have to wait for a core and that rebuild takes longer: with the whole machine at 66–100% CPU, an earlier version of the same approach at normal priority had 1 of 108 rebuilds at 109.4 ms, of which the thread itself ran for only about 31 ms.
+
+**Deployment**: the manifest gains `zombie/mdc/PoolTableRebuild.class`, `gnu/trove/impl/hash/MdcTHash.class` and `zombie/util/Pool.class` (106 patched classes, 358 patch sites, 146 helpers). Server package only.
+
+**Retirement**: re-evaluate when TIS brings automatic compaction back or replaces this table, that is, when the reason to exist or a SHA lock in SmokeCheck turns red. To remove: delete `patcher/game/zombie/mdc/PoolTableRebuild.java`, `patcher/game/gnu` and `patcher/tests/pool-table-rebuild`; the `zombie/util/Pool` ClassPatch in `PatchConfig`; two entries in the helper list and [9zzzs/10] in `build.ps1`; `checkPoolTableRebuild` (with its call), `poolRebuildViolations`, `poolTableViolations`, `in` and `POOL_TABLE_LOCKED` in SmokeCheck; one line each in `MainLoopWatchdog.tick` and `patcher/tests-listing/run.ps1`; the README files, `docs/catalog*.md` (the row and the three numbers at the top) and this section.
+
+---
+
 <a id="3"></a>
 ## 3. Post-deployment verification checklist
 
