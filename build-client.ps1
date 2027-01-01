@@ -591,7 +591,7 @@ $modulesEn = @"
   your inventory); your own equip packets are unchanged. Both also include the blood
   texture leak fix: when a character's combined texture is redrawn (blood, dirt, holes),
   the previous one goes back to the game's own texture pool, the same way the game already
-  returns them when a character's model is removed. The picture is unchanged.
+  returns them when a character's model is removed. How textures are drawn is unchanged.
   JVM flags -Dmdc.staleRoomHeal=off, -Dmdc.vehAnimSkip=off,
   -Dmdc.boneReparentFast=off, -Dmdc.vehicleClampGuard=off,
   -Dmdc.metaGridLock=off, -Dmdc.bloodSplatIndex=off,
@@ -657,7 +657,7 @@ $modulesZh = @"
   兩版也含殘留裝備封包的修補：你的遊戲控制的殭屍爬窗時，不再替它送裝備封包（原版會送出一包殘留資料，
   伺服器可能把你的武器收回背包）；你自己的裝備封包照原版。
   兩版也含沾血貼圖不歸還的修補：角色的合成貼圖（血、髒污、破洞）重畫後，舊的那張還進遊戲自己的貼圖池，
-  做法和遊戲移除角色模型時本來就會做的歸還相同，畫面不變。
+  做法和遊戲移除角色模型時本來就會做的歸還相同，怎麼畫沒有改。
   JVM 參數 -Dmdc.staleRoomHeal=off、-Dmdc.vehAnimSkip=off、-Dmdc.boneReparentFast=off、
   -Dmdc.vehicleClampGuard=off、
   -Dmdc.metaGridLock=off、-Dmdc.bloodSplatIndex=off、
