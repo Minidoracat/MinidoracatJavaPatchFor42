@@ -7395,7 +7395,7 @@ console（第一具到期時印一行；前 20 具逐筆印，之後每 5 分鐘
 <a id="2ez"></a>
 ## 2ez. 離線補算死掉的動物，屍體補送給沒拿到的玩家（W143，server，預設 on）
 
-**症狀**（[issue #17](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/17)）：多人遊戲裡大家都離開牧場，動物在這段時間老死或餓死。第一個回來的玩家看不到牠們的屍體，晚幾秒回來的人卻看得到。之後死在同一格的動物，在第一個回來的玩家畫面上會停在「死掉的動物」，撿不起來、不能屠宰，要重新登入或走遠再回來才恢復。適用專用伺服器，42.23.0。
+**症狀**（[issue #17](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/17)）：多人遊戲裡大家都離開牧場，動物在這段時間老死或餓死。第一個回來的玩家看不到牠們的屍體，晚幾秒回來的人卻看得到。之後死在同一格的動物，在第一個回來的玩家畫面上會停在「死掉的動物」，撿不起來、不能屠宰，要重新登入或走遠再回來才恢復。適用專用伺服器，42.23.0。已回報官方：[#104559](https://theindiestone.com/forums/topic/104559-42230-mp-dedicated-first-player-to-come-back-cannot-see-animals-that-died-while-everyone-was-away-and-animals-that-die-there-later-get-stuck/)。
 
 **根因**：玩家走近時會向伺服器要那一帶的區塊。伺服器還沒載入那一塊時，`PlayerDownloadServer` 直接把存檔檔案裡的舊資料送過去（`WorkerThread.sendArray`），裡面沒有這段時間才死的動物。伺服器隨後載入那一塊、補算離線時數，動物這時才死，變成屍體後只送出 `AnimalDeath`；這一包的意思是「把你畫面上那隻動物變成屍體」，玩家端沒有那隻動物（`DeadCharacterPacket.isConsistent` 不過），整包丟掉，之後也沒有任何一條路會補。那一格的移動物件從此比伺服器少一個，之後死在同一格的動物要等「格子裡的數目和伺服器說的序號相同」才會變成屍體，永遠等不到。
 
