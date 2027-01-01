@@ -8418,7 +8418,7 @@ The result is slot by slot the same as when vanilla rebuilds the table itself, o
 - It happens only when borrowing, not when returning: a return can come from another thread, while `RagdollController.checkForActiveRagdoll` and the debug window `BallisticsTargetPanel` walk through their own thread's table without the lock. They do not borrow while walking, so the table is never swapped under them.
 - The helpers and the warm-up are started in the first pass of the main loop and stay parked without using CPU; a borrow only wakes them and neither starts a thread nor queues anything.
 
-**Not covered**: a rebuild is still one pause, longer for larger tables (figures below); vanilla has the same pause when it runs out of blank slots. Other tables in the game that turn automatic compaction off are not part of this patch.
+**Not covered**: a rebuild is still one pause, longer for larger tables (figures below); vanilla has the same pause when it runs out of blank slots. With more than 823,118 objects out at the same time the game grows the table to 3,292,489 slots, where the longest rebuild took 142 ms offline; a zombie uses about 35 of them, so that takes roughly 23,500 zombies at once. Other tables in the game that turn automatic compaction off are not part of this patch.
 
 Console (one line in the first pass of the main loop after startup; once there is a large enough table, one line every 10 minutes; count and longest time are totals since the server started):
 
@@ -8437,6 +8437,11 @@ Console (one line in the first pass of the main loop after startup; once there i
 - Offline measurements (`PoolTableRebuildBenchmark`, build machine, Windows, JDK 25, ZGC, 2 GB; 36 objects per batch, returned at random down to the lower number of batches and borrowed again up to the higher one, 730,000 batches in total):
   | Batches, high↔low | Slots | Conditions | Runs | Rebuilds | Median per rebuild | Longest |
   |---|---|---|---|---|---|---|
+  | 32,000↔24,000 | 3,292,489 | high priority | 4 | 20 | 52.5 ms | 126.9 ms |
+  | 32,000↔24,000 | 3,292,489 | high priority, a garbage collection forced before every rebuild | 4 | 20 | 99.1 ms | 142.4 ms |
+  | 16,000↔12,000 | 1,646,237 | high priority | 6 | 60 | 24.1 ms | 47.8 ms |
+  | 16,000↔12,000 | 1,646,237 | high priority, a garbage collection forced before every rebuild | 6 | 60 | 33.0 ms | 69.6 ms |
+  | 16,000↔12,000 | 1,646,237 | normal priority | 6 | 60 | 26.8 ms | 43.0 ms |
   | 8,000↔6,000 | 823,117 | high priority | 6 | 108 | 10.4 ms | 20.8 ms |
   | 8,000↔6,000 | 823,117 | high priority, a garbage collection forced before every rebuild | 6 | 108 | 17.3 ms | 42.1 ms |
   | 8,000↔6,000 | 823,117 | normal priority | 6 | 108 | 12.3 ms | 32.5 ms |
