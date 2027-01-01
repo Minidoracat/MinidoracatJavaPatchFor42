@@ -8431,7 +8431,24 @@ Console:
 - SmokeCheck (standard and low-memory): SHA locks on 11 vanilla method bodies, each with a negative control: `calculate`, `destroy`, `clear` and `addHole` of `SmartTexture`; `combine`, `createTexture` and `releaseTexture` of `TextureCombiner`; and the callers `ModelInstance.reset`, `destroySmartTextures`, `ModelInstanceTextureCreator.render` and `EquippedTextureCreator.updateTexture`. `calculate` writes `result` exactly once, right after `combine` returns, and has no `releaseTexture` (this turns red once upstream returns it itself); a jar-wide census of everything that reads or writes `result`, redraws, returns or destroys textures (50 entries, with a negative control); each patched method differs in that one instruction only and every other method is unchanged; the helper writes the new texture before returning the old one, and returns in exactly one place, inside the try. LoadCheck checks the helper signatures.
 - `SmartTextureReturnBehaviorTest` (`build-client.ps1`; on, verify and off in separate JVMs for the standard and low-memory variants, plus one run on the vanilla jar): the real `SmartTexture` and the real `TextureCombiner` pool, with only the drawing step of `combine` replaced by one that needs no graphics card. After 20 redraws in a row vanilla has allocated 20 textures and the pool is empty, while the patched version alternates between two. Also covered: `result` is already the new texture when the old one is returned; a redraw that throws keeps the old texture; destroying twice returns once (vanilla returns twice); redrawing after a destroy does not return a texture another character is using; a full pool deletes the texture; nothing is returned outside the render thread; an exception while returning switches it off.
 
-**In game**: being measured; the results will be added here.
+**In game** (2027-01-01, 42.23.0, single player, RTX 4090 24 GB, vanilla clothing only, texture compression off, one run at a time): the same scenario once each on vanilla, `off` and `on`, logging the game process's dedicated video memory about every 2 seconds. The game rests 10 seconds before and after every part; the increase is the median 3 to 9 seconds after the end minus the median 9 to 1 seconds before the start, in MiB. In all three runs the police zombie wore 8 items and the player 3.
+
+| What happens | Vanilla | Off | On |
+|---|---|---|---|
+| One police zombie gets blood 200 times | +163.0 | +112.8 | 0.0 |
+| Ten zombies in different outfits get blood together 40 times | +282.4 | +272.5 | 0.0 |
+| The player gets blood 200 times, character window closed | +81.4 | +98.7 | 0.0 |
+| The player gets blood 200 times, character window open | +102.0 | +101.4 | +0.8 |
+| The blood level of the axe in hand changes 200 times | +8.5 | −0.6 | +0.2 |
+| Stress part, 200 times: ten zombies and the player get blood and holes while the axe is taken out and put away, a jacket goes on and off and 10 zombies are replaced | +1514.6 | +1471.4 | −2.2 |
+| The stress part again right after | +1394.1 | +1425.4 | +8.6 |
+| Killing 20 zombies with an axe (47 / 45 / 42 hits) | +109.6 | +123.3 | +87.0 |
+
+- In the axe fight all three runs show a few one-time jumps at the same moments (within 6 seconds of the start, between 14 and 17 seconds, and at 33 to 35 seconds when the player moves on to the other ten; what they are was not looked into): 85.9 on vanilla, 102.1 off, 89.9 on. Without those jumps (two neighbouring samples 8 MiB or more apart) the rest grew by +23.8, +21.1 and −2.9, or 0.51, 0.47 and −0.07 per hit.
+- The axe part did not grow in the `off` run because the driver released about 9 MiB in the same period; another `off` run shows +8.5.
+- In an earlier batch five runs shared the card (1 vanilla, 1 `off`, 2 `on`, 1 `verify`), which held at most 20,551 of 24,564 MiB during the first five parts: `off` grew by +8.5 to +285.5, the two `on` runs by −20.0 to +2.8 (−20.0 is the player part; the vanilla and `verify` runs dropped by about 20 at the same time). Its vanilla run had texture compression on and grew as well (police +113.4, ten zombies +277.3).
+- In three `on` runs and one `verify` run, three characters in different outfits got blood together every other frame for 12 consecutive screenshots plus one after they stopped: no flicker, no black patches, nobody in the wrong clothes, and no `NullPointerException` in the console. `verify` returned 8,800 textures; among those returns it detected 0 duplicates and 0 on another thread.
+- Not measured: multiplayer, sessions of several hours, frame rate, and the low-memory edition (it runs the same code as the standard edition).
 
 **Deployment**: the standard and low-memory variants from the client package after 0.3.20. +1 patched class (`SmartTexture`), +2 hits, +2 helper class files (`zombie/mdc/SmartTextureReturn.class` and its nested class `Audit`).
 
