@@ -2,7 +2,7 @@
 
 [English](catalog.en.md) | **繁體中文** · [回到 README](../README.zh-TW.md)
 
-本 repo 的所有修補，依類別分表：原版哪裡出錯、修補做什麼、有沒有回報給 TIS。第一欄的連結會開啟那項修補在 [patches.md](patches.md) 的技術說明（附 bytecode 證據的根因、安全論證、檢查、實測結果）。42.23.0 的伺服器修補共 105 個 patched class、357 個命中點、144 個 helper class。
+本 repo 的所有修補，依類別分表：原版哪裡出錯、修補做什麼、有沒有回報給 TIS。第一欄的連結會開啟那項修補在 [patches.md](patches.md) 的技術說明（附 bytecode 證據的根因、安全論證、檢查、實測結果）。42.23.0 的伺服器修補共 106 個 patched class、358 個命中點、146 個 helper class。
 
 
 狀態欄以 42.23.0 的預設值為準。每項伺服器修補都有 `-Dmdc.*` 開關可回原版（見各節）。**TIS** 欄：編號連到我們的論壇回報；「草稿」表示回報稿寫好了但還沒發；「未回報」表示還沒寫；「不回報」後面寫原因；「42.xx 已修」表示官方那一版已修好，所以不回報。42.22.2–42.23.0 由官方修掉（或前提失效）而退役的修補移到[官方已修](#官方已修)。
@@ -81,6 +81,7 @@
 | W136 動物查鍵盤（[2es](patches.md#2es)） | 動物在程式裡繼承玩家，伺服器每幀替每隻動物更新 11 個按鍵計時器；伺服器沒有鍵盤，答案永遠是「沒按」。 | 伺服器上的動物略過按鍵更新，其他照原版。預設開啟。實測 1,000 隻混養每幀 19.4 → 18.3 ms。 | 未回報 |
 | W137 推不動的小動物找鄰居（[2et](patches.md#2et)） | 每隻動物每幀掃周圍 9 格找重疊的角色，把自己推開；雞、兔、鼠、仔豬、羔羊這類不會被推開的動物也照掃，擠在一起時最貴。 | 不會被推開的動物不掃；玩家、殭屍、大型動物掃牠們照舊。有模組監聽碰撞事件就照原版。預設開啟。實測 1,000 隻混養每幀 19.4 → 18.5 ms，1,000 隻大鼠擠在一起 17.8 → 14.5 ms。 | 未回報 |
 | W138 遠處沒在動的動物（[2eu](patches.md#2eu)） | 伺服器把每隻動物都當成就在玩家旁邊每幀更新，幾百隻站著不動、附近沒人的動物也一樣；原版單機會讓遠處的東西隔幾幀更新。 | 離所有玩家 20 格以外又沒在動的動物每 4 幀更新一次，時間補足；整點結算、計時器到期、壓力高的孕畜照每幀更新，玩家走近那一幀就恢復。預設只觀測。實測打開時 1,000 隻混養每幀 19.4 → 13.8 ms，和 W136、W137 一起 12.7 ms。 | 未回報 |
+| W149 物件池的登記表快沒有空白格時先重建（[2ff](patches.md#2ff)） | 遊戲用一張表登記從物件池借出去的物件，並關掉它的自動整理；歸還後格子不會變回空白，空白格愈少，每借一次要翻的格子愈多，主執行緒愈跑愈慢，重開才恢復。 | 大表的空白格不到一成時，借用前先用同樣大小重建一次；借到的物件和表的內容與原版相同。 | 未回報 |
 
 ## 網路：頻寬與重送迴圈
 
@@ -108,7 +109,7 @@
 | W122 跌倒弄髒的衣物沒有送給本人（[2ee](patches.md#2ee)） | 玩家跌倒（絆倒、翻欄杆、高處摔下）時，`IsoGameCharacter.fallenOnKnees` 只在伺服器把髒污加到衣物上，只有約 1/(4+靈巧等級) 中了破洞的那次才把外觀送給客戶端。玩家自己看不到；之後客戶端一送自己的外觀，伺服器那份又被蓋回乾淨。 | 破洞判定沒中時（中了原版本來就會送），伺服器把這位玩家的衣物外觀送給本人與附近玩家（原版破洞分支送的同一組），全服每秒最多 10 次（與 W123 共用）。`-Dmdc.fallDirtSync=off` 回原版。 | [#104049](https://theindiestone.com/forums/topic/104049-42222-42230-rc4-mp-clothing-dirt-added-by-falling-isogamecharacterfallenonknees-is-not-synced-to-the-player-and-is-overwritten-on-the-next-visual-sync/) |
 | W123 流血沾到衣物的血沒有送給本人（[2ef](patches.md#2ef)） | 多人遊戲裡 `BodyDamage.Update` 對活著的玩家只在伺服器跑，`BodyPart.DamageUpdate` 在未包紮流血時呼叫 `addBlood` 把血加到伺服器那份衣物與皮膚上，但沒有送外觀封包。玩家自己看不到；之後客戶端一送自己的外觀，伺服器那份又被蓋回 0（帶 W115 時伺服器留著並一直記 `kept … blood-=`）。 | 加血點記下這位玩家，同一次 `BodyDamage.Update` 算完 `calculateOverallHealth` 後把外觀送給本人與附近玩家（同一次多部位加血只送 1 次；全服每秒最多 10 次，與 W122 共用）。`-Dmdc.bleedBloodSync=off` 回原版。 | [#104259](https://theindiestone.com/forums/topic/104259-42230-mp-blood-from-a-bleeding-body-part-is-added-to-clothing-only-on-the-server-and-is-overwritten-by-the-players-next-visual-sync/) |
 | W142 動物屍體爛光被清掉（[2ey](patches.md#2ey)） | 動物屍體腐爛時間到，伺服器把牠清掉卻沒有通知玩家（人類屍體會通知），玩家畫面上還躺著。那一格從此和伺服器差一個，之後死在同一格的動物撿不起來、不能屠宰，要重新登入或重新載入那一帶。 | 先對附近的玩家送出原版的移除通知再清掉；什麼時候清照原版。`-Dmdc.animalCorpseNotify=off` 照原版。 | [#104527](https://theindiestone.com/forums/topic/104527-42230-mp-dedicated-rotted-animal-corpses-stay-on-players-screens-and-animals-that-die-there-later-cannot-be-picked-up-or-butchered/) |
-| W143 離線時死掉的動物（[2ez](patches.md#2ez)） | 大家都不在時老死或餓死的動物，第一個回來的玩家看不到屍體（他拿到的是存檔裡的舊區塊，屍體在那之後才產生，死亡通知到他那邊被丟掉）。那一格從此和伺服器差一個，之後死在同一格的動物撿不起來、不能屠宰，要重新登入或重新載入那一帶。 | 把整具屍體補送給沒拿到的人：動物死亡當下送給已經載入那一塊的，其他人等玩家端回報載入完再送。先照編號移除再加，正常不會多一具。在旁邊時死的照原版。`-Dmdc.awayCorpseResend=off` 照原版。 | 未回報 |
+| W143 離線時死掉的動物（[2ez](patches.md#2ez)） | 大家都不在時老死或餓死的動物，第一個回來的玩家看不到屍體（他拿到的是存檔裡的舊區塊，屍體在那之後才產生，死亡通知到他那邊被丟掉）。那一格從此和伺服器差一個，之後死在同一格的動物撿不起來、不能屠宰，要重新登入或重新載入那一帶。 | 把整具屍體補送給沒拿到的人：動物死亡當下送給已經載入那一塊的，其他人等玩家端回報載入完再送。先照編號移除再加，正常不會多一具。在旁邊時死的照原版。`-Dmdc.awayCorpseResend=off` 照原版。 | [#104559](https://theindiestone.com/forums/topic/104559-42230-mp-dedicated-first-player-to-come-back-cannot-see-animals-that-died-while-everyone-was-away-and-animals-that-die-there-later-get-stuck/) |
 | LootRespawn 固定容器（[2e](patches.md#2e)） | 沒有原版 TownZone 的自訂地圖上，原生固定容器永遠不刷新。 | 只對未搬動的原生固定容器放行的窄範圍 fallback。 | 設計問題 |
 | 動物壓力調整（[2b](patches.md#2b)） | 玩法調整，不是 bug。 | 閒置壓力衰減 ×2、聲音壓力 ÷3、屠宰連鎖上限減半。 | — |
 | W139 骰子指令的點數（[2ev](patches.md#2ev)） | 聊天的 `/roll N` 骰出 0～N-1：`/roll 6` 會出現 0、永遠沒有 6，`/roll 1` 永遠是 0。拿骰子用右鍵選單擲是 1～N。 | `/roll N` 骰出 1～N，每一面機率相同；面數 0 或負數照原版回 0。`-Dmdc.diceRange=off` 回原版。 | [#104399](https://theindiestone.com/forums/topic/104399-42230-mp-dedicated-the-roll-chat-command-never-rolls-the-highest-number-and-can-roll-0/) |

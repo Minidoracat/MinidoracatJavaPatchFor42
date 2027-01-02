@@ -16,13 +16,13 @@ try {
     if ($LASTEXITCODE) { throw 'W125 test jar' }
     $tests = "$tmp\tests.jar"
     $watch = New-Item -ItemType Directory "$tmp\watch"
-    foreach ($file in 'mdc/MainLoopWatchdog','mdc/PatchInfo','mdc/CommandLogGuard','mdc/LogRotate','mdc/LogLineGuard','mdc/RefreshedChunkVehicles','network/packets/sound/MdcWorldSoundProbe') {
+    foreach ($file in 'mdc/MainLoopWatchdog','mdc/PatchInfo','mdc/CommandLogGuard','mdc/LogRotate','mdc/LogLineGuard','mdc/RefreshedChunkVehicles','mdc/PoolTableRebuild','network/packets/sound/MdcWorldSoundProbe') {
         New-Item -ItemType Directory -Force (Split-Path "$watch/zombie/$file") | Out-Null
         Copy-Item "$r/dist/java/zombie/$file.class" "$watch/zombie/$file.class"
     }
     foreach ($mode in 'vanilla','off','on') {
         $flags = switch ($mode) {
-            vanilla { '-cp', "$tests;$watch;$jar" }
+            vanilla { '-Dmdc.poolTableRebuild=off', '-cp', "$tests;$watch;$jar" }
             off { "-javaagent:$agent", '-Dmdc.listingQuery=off', '-cp', "$tests;$jar" }
             on { "-javaagent:$agent", '-cp', "$tests;$jar" }
         }

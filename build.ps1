@@ -220,6 +220,8 @@ $helperEntries = @(
     'zombie/mdc/AnimalCorpseNotify.class',
     'zombie/mdc/AwayCorpseResend.class',
     'zombie/mdc/RefreshedChunkVehicles.class',
+    'zombie/mdc/PoolTableRebuild.class',
+    'gnu/trove/impl/hash/MdcTHash.class',
     'zombie/mdc/PatchInfo.class'
 )
 $manifestLines = foreach ($entry in $helperEntries) {
@@ -1413,6 +1415,17 @@ java -Xverify:all "-Dmdc.refreshedChunkVehicles=off" -cp $rcvCp zombie.mdc.Refre
 Assert-Ok "RefreshedChunkVehiclesTest（off，kill switch）"
 java -Xverify:all -cp "$R\work\out;$TJ" zombie.mdc.RefreshedChunkVehiclesTest vanilla
 Assert-Ok "RefreshedChunkVehiclesTest（vanilla，jar 原版負對照）"
+
+Write-Host "[9zzzs/10] 物件池的登記表快沒有空白格時先重建（W149）：真 Pool、真 THashSet；每次借用後都有一成空白格，重建後計數等於實際數出來的格數，重建次數有上限；借到的是哪一個、表裡有哪些、歸還兩次的例外都和原版一樣；別的執行緒歸還時照樣重建、每個執行緒與每個 Pool 各自的表都保護到；小表不動；重建後不重設計數就每次都重建（負對照）；重建後每一格和原版 rehash 相同、讀到一半出錯舊表不動、幫手全部卡住也做得完；off 與 jar 原版的空白格會掉到一成以下（負對照）..."
+$ptrCp = "$R\work\out;$R\dist\java;$TJ"
+java -Xverify:all -cp $ptrCp zombie.mdc.PoolTableRebuildTest on
+Assert-Ok "PoolTableRebuildTest（on，出貨組態）"
+java -Xverify:all -cp $ptrCp zombie.mdc.PoolTableRebuildTest logthrow
+Assert-Ok "PoolTableRebuildTest（logthrow，日誌一寫就拋例外）"
+java -Xverify:all "-Dmdc.poolTableRebuild=off" -cp $ptrCp zombie.mdc.PoolTableRebuildTest off
+Assert-Ok "PoolTableRebuildTest（off，kill switch）"
+java -Xverify:all -cp "$R\work\out;$TJ" zombie.mdc.PoolTableRebuildTest vanilla
+Assert-Ok "PoolTableRebuildTest（vanilla，jar 原版負對照）"
 
 Write-Host "[10/10] entity removal 尺度 benchmark（時間只報告，不設機器相依閾值）..."
 java -cp "$R\work\out;$R\dist\java;$TJ" zombie.mdc.FastIdentityArrayRemovalBenchmark

@@ -123,6 +123,7 @@ public final class MainLoopWatchdog {
         LogRotate.tick();
         LogLineGuard.tick();
         RefreshedChunkVehicles.tick();
+        PoolTableRebuild.tick();
         if (MODE == MODE_OFF) {
             return;
         }

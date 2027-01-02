@@ -4213,6 +4213,7 @@ public final class SmokeCheck {
         failed += checkAnimalCorpseNotify(jar, distJava);
         failed += checkAwayCorpseResend(jar, distJava);
         failed += checkRefreshedChunkVehicles(jar, distJava);
+        failed += checkPoolTableRebuild(jar, distJava);
         failed += checkListingQuery(jar, distJava);
         failed += checkVehicleUpdateCuts(jar, distJava);
         failed += checkAnimalCuts(jar, distJava);
@@ -14622,6 +14623,180 @@ public final class SmokeCheck {
         }
         h.methods.remove(copy);
         return out + handlerViolations(h, Set.of("say"), c -> c.owner.equals("zombie/debug/DebugLog"));
+    }
+
+    /** W149：借出、歸還與登記表增減的原版方法、每個執行緒各有一張表，以及沒拿鎖就走訪登記表的那兩處，改版轉紅須重估。 */
+    static final String[][] POOL_TABLE_LOCKED = {
+            {"zombie/util/Pool", "alloc", "()Lzombie/util/IPooledObject;",
+                    "1908f2cc25f4eef170ea0d7bc601924730e1835d4efb364fceee589303fbc300"},
+            {"zombie/util/Pool", "release", "(Lzombie/util/IPooledObject;)V",
+                    "081d2be69f264f839d440315c17f00fd73ab6b16813d869cceb7a31a266f24c9"},
+            {"zombie/util/Pool", "releaseItemInternal", "(Lzombie/util/IPooledObject;Lzombie/util/Pool$PoolStacks;Lzombie/util/Pool;)V",
+                    "5b70be0c41678fd9f95304def8409fc3032607d907056112ac878af223c89f50"},
+            {"gnu/trove/set/hash/THashSet", "add", "(Ljava/lang/Object;)Z",
+                    "12dc074eced43925aea0444b128018711e29514bdfecca2fee11a13721abbfa6"},
+            {"gnu/trove/set/hash/THashSet", "rehash", "(I)V",
+                    "eda26cddd5384908a3449894f348160043cf9defa302915ac2f3d5479e1ae84a"},
+            {"gnu/trove/set/hash/THashSet", "remove", "(Ljava/lang/Object;)Z",
+                    "4c7f3956b596fb95a5c42bb5d74783d81aade8342c9e75930e9fcdd1ca77e57b"},
+            {"gnu/trove/impl/hash/THash", "postInsertHook", "(Z)V",
+                    "7095fae072430a4b86eadfc3dd5de09024fdf1dce7a407c09527d7ebbacc7e95"},
+            {"gnu/trove/impl/hash/THash", "computeMaxSize", "(I)V",
+                    "e1fae28d926ba2d15f560221ea1c9aa2aa23d7d6cc0f99a7ee7f24b1fd30f3ed"},
+            {"gnu/trove/impl/hash/THash", "removeAt", "(I)V",
+                    "d82d46cbc02af1491f1a8bbbbe4118d003a3eeaa023f72c5baa3a0272fe279bc"},
+            {"gnu/trove/impl/hash/TObjectHash", "removeAt", "(I)V",
+                    "a7a4b1f9f850e2c7d60ce0e6924a7401dc9422a1eb9888153f39cce37ef87240"},
+            {"gnu/trove/impl/hash/TObjectHash", "insertKey", "(Ljava/lang/Object;)I",
+                    "1361cc61501e20c24bb936a5b70f04d22969f2f8d8ddf647d86a55f5cc2f923a"},
+            {"gnu/trove/impl/hash/TObjectHash", "insertKeyRehash", "(Ljava/lang/Object;IILjava/lang/Object;)I",
+                    "08d8cee11a0045cdaad980bb2408bb853a365da2e5a4c47c22a3e1d719b231f2"},
+            {"gnu/trove/impl/hash/TObjectHash", "hash", "(Ljava/lang/Object;)I",
+                    "95a2f32ed610a0118c43619d20023f237b0930b2c88dc1e8e8da3ee3e4ed5cde"},
+            {"gnu/trove/impl/hash/TObjectHash", "equals", "(Ljava/lang/Object;Ljava/lang/Object;)Z",
+                    "0697a3188af2654bd1df6f51c8a658c98852f08c17c5f87e6f9eb68fcdaa16ef"},
+            {"zombie/core/physics/RagdollController", "checkForActiveRagdoll", "(Lzombie/iso/IsoGridSquare;)Z",
+                    "0157ccbfa03490561dd520fc2ebea94ac1bd4e345f0c0a930872eb9ce6cff766"},
+            {"zombie/debug/debugWindows/BallisticsTargetPanel", "doWindowContents", "()V",
+                    "5499c7603bf7b2cfd3ab1464db4a72adfea698d225037d4efc7cdb1b904b48ce"},
+            {"zombie/util/Pool", "<init>", "(Ljava/util/function/Supplier;)V",
+                    "28fbd6ad83483717757cde6b08031c90c5e8cbea21fa4958bee200e7c4b66326"},
+            {"zombie/util/Pool$PoolStacks", "<init>", "()V",
+                    "46bc336f8283ee7c39b2fa9134ee1d1ab8a52ca7f01a0fb971cd1493e48455a2"},
+    };
+
+    /** W149 物件池的登記表快沒有空白格時先重建（docs/patches.md 2ff）。 */
+    static int checkPoolTableRebuild(Path jar, Path distJava) throws Exception {
+        String pool = "zombie/util/Pool", stacks = pool + "$PoolStacks", item = "zombie/util/IPooledObject";
+        String set = "gnu/trove/set/hash/THashSet", hash = "gnu/trove/impl/hash/THash";
+        String helper = "zombie/mdc/PoolTableRebuild", inner = "gnu/trove/impl/hash/MdcTHash", alloc = "()L" + item + ";";
+        int failed = shaLocks(jar, "W149", POOL_TABLE_LOCKED);
+
+        MethodNode made = methodFromJar(jar, stacks, "<init>", "()V");
+        boolean off = false;
+        for (AbstractInsnNode in : made.instructions) {
+            off |= isCall(in, Opcodes.INVOKEVIRTUAL, set, "setAutoCompactionFactor", "(F)V") && in.getPrevious().getOpcode() == Opcodes.FCONST_0;
+        }
+        failed += check("W149 存在理由：原版關掉登記表的自動整理（setAutoCompactionFactor(0)）；官方恢復或自己整理就轉紅，重估是否撤刀", off);
+
+        JarIndex index = JarIndex.load(jar);
+        List<String> readers = new ArrayList<>();
+        for (ClassNode cn : index.classes().values()) {
+            readers.addAll(ClientModuleCheck.refs(cn, stacks, "getInUse"));
+            if (!cn.name.equals(stacks)) {
+                readers.addAll(ClientModuleCheck.refs(cn, stacks, "inUse"));
+            }
+        }
+        readers.sort(null);
+        failed += check("W149 vanilla 前提：PoolStacks 以外碰得到登記表的只有這幾處（前兩處沒拿鎖，只走訪自己執行緒的表，走訪中不借用；多一處要重看重建會不會打斷它）；實際=" + readers,
+                readers.equals(List.of("zombie/core/physics/RagdollController.checkForActiveRagdoll(Lzombie/iso/IsoGridSquare;)Z call",
+                        "zombie/debug/debugWindows/BallisticsTargetPanel.doWindowContents()V call", pool + ".alloc" + alloc + " field",
+                        pool + ".releaseItemInternal(L" + item + ";L" + stacks + ";L" + pool + ";)V field")));
+        java.util.TreeSet<String> pooled = new java.util.TreeSet<>(), compares = new java.util.TreeSet<>();
+        java.util.ArrayDeque<String> todo = new java.util.ArrayDeque<>(List.of(item));
+        while (!todo.isEmpty()) {
+            for (String sub : index.subtypes().getOrDefault(todo.poll(), List.of())) {
+                if (pooled.add(sub)) {
+                    todo.add(sub);
+                    for (String up = sub; !up.equals("java/lang/Object"); up = index.classes().get(up).superName) {
+                        ClassNode cn = index.classes().get(up);
+                        if (cn == null || declaredMethod(cn, "hashCode", "()I") != null || declaredMethod(cn, "equals", "(Ljava/lang/Object;)Z") != null) {
+                            compares.add(sub + "←" + up);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        failed += check("W149 vanilla 前提：" + pooled.size() + " 個可以放進物件池的類別連同父類別都沒有自訂 hashCode／equals（有的話重建時可能放錯格或拋例外）；實際=" + compares,
+                pooled.contains("zombie/util/PooledObject") && pooled.size() > 10 && compares.isEmpty());
+
+        failed += check("W149 手術後：alloc 唯一的 THashSet.add 改道，其餘指令與 frames、Pool 其他方法都不變",
+                onlyRedirected(jar, distJava, pool, "alloc", alloc, "INVOKEVIRTUAL " + set + ".add (Ljava/lang/Object;)Z",
+                        "INVOKESTATIC " + helper + ".add (L" + set + ";Ljava/lang/Object;)Z", 1)
+                        && otherMethodsSame(jar, distJava, pool, "alloc", alloc));
+        String map = "zombie/network/ServerMap";
+        failed += check("W149 讀數的時機：MainLoopWatchdog.tick 在看門狗開關之前呼叫",
+                callsBeforeBranch(method(distJava, "zombie/mdc/MainLoopWatchdog", "tick", "(L" + map + ";)V"), helper, "tick"));
+        String bad = poolRebuildViolations(classNode(distJava, inner));
+        failed += check("W149 helper 契約：重建不等別人做完、不拿鎖、不接例外；新表放滿才換上去，最後重設計數" + bad, bad.isEmpty());
+        ClassNode noReset = classNode(distJava, inner), early = classNode(distJava, inner), waits = classNode(distJava, inner);
+        MethodNode m = method(noReset, "rebuild");
+        for (AbstractInsnNode in : m.instructions.toArray()) {
+            if (in instanceof MethodInsnNode call && call.name.equals("computeMaxSize")) {
+                m.instructions.set(in, new InsnNode(Opcodes.POP2));
+            }
+        }
+        m = method(early, "rebuild");
+        for (AbstractInsnNode in : m.instructions.toArray()) {
+            if (in.getOpcode() == Opcodes.PUTFIELD) {
+                m.instructions.remove(in);
+                m.instructions.insert(in(m, "fill"), in);
+            }
+        }
+        m = method(waits, "rebuild");
+        m.instructions.insert(in(m, "run"), new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Thread", "onSpinWait", "()V", false));
+        failed += check("W149 helper 契約負對照：不重設計數、新表還沒放滿就換上去、多等一下都會紅",
+                java.util.stream.Stream.of(noReset, early, waits).noneMatch(c -> poolRebuildViolations(c).isEmpty()));
+        bad = poolTableViolations(classNode(distJava, helper));
+        failed += check("W149 helper 契約：借用那條路（拿著鎖）不寫日誌、不接例外，只有 say 有 catch" + bad, bad.isEmpty());
+        ClassNode widened = classNode(distJava, helper), talks = classNode(distJava, helper), swallows = classNode(distJava, helper);
+        method(widened, "say").tryCatchBlocks.getFirst().type = "java/lang/Throwable";
+        method(talks, "rebuilt").instructions.insert(new MethodInsnNode(Opcodes.INVOKESTATIC, helper, "say", "(Ljava/lang/String;)V", false));
+        TryCatchBlockNode caught = method(swallows, "say").tryCatchBlocks.getFirst();
+        method(swallows, "add").tryCatchBlocks.add(new TryCatchBlockNode(caught.start, caught.end, caught.handler, "java/lang/RuntimeException"));
+        failed += check("W149 helper 契約負對照：日誌的 catch 放寬成 Throwable、重建時寫日誌、借用時吞例外都會紅",
+                java.util.stream.Stream.of(widened, talks, swallows).noneMatch(c -> poolTableViolations(c).isEmpty()));
+        return failed;
+    }
+
+    private static AbstractInsnNode in(MethodNode m, String call) {
+        for (AbstractInsnNode in : m.instructions) {
+            if (in instanceof MethodInsnNode c && c.name.equals(call)) {
+                return in;
+            }
+        }
+        throw new IllegalStateException(m.name + " 沒有呼叫 " + call);
+    }
+
+    /** {@code rebuild} 依序呼叫了什麼、放了哪一格、換了哪個欄位，以及幫手那段 lambda；多一個呼叫就要重看會不會等到別人。 */
+    private static String poolRebuildViolations(ClassNode helper) {
+        Map<String, List<String>> want = Map.of(
+                "rebuild", List.of("fill", "<init>", "<init>", "run", "length", "unpark", "run", "length", "get", "readHashes", "[]", "=_set", "computeMaxSize"),
+                "lambda$rebuild$0", List.of("getAndIncrement", "length", "readHashes", "set"),
+                "readHashes", List.of("min", "hashCode"));
+        StringBuilder out = new StringBuilder();
+        for (Map.Entry<String, List<String>> e : want.entrySet()) {
+            MethodNode m = method(helper, e.getKey());
+            List<String> steps = new ArrayList<>();
+            for (AbstractInsnNode in : m.instructions) {
+                if (in instanceof MethodInsnNode call) {
+                    steps.add(call.name);
+                } else if (in instanceof InvokeDynamicInsnNode call) {
+                    steps.add(call.name);
+                } else if (in.getOpcode() == Opcodes.PUTFIELD) {
+                    steps.add("=" + ((FieldInsnNode) in).name);
+                } else if (in.getOpcode() == Opcodes.AASTORE) {
+                    steps.add("[]");
+                } else if (in.getOpcode() == Opcodes.MONITORENTER) {
+                    steps.add("synchronized");
+                }
+            }
+            if (!m.tryCatchBlocks.isEmpty() || (m.access & Opcodes.ACC_SYNCHRONIZED) != 0 || !steps.equals(e.getValue())) {
+                out.append(' ').append(m.name).append("，實際=").append(steps);
+            }
+        }
+        return out.toString();
+    }
+
+    private static String poolTableViolations(ClassNode h) {
+        StringBuilder out = new StringBuilder(handlerViolations(h, Set.of("say"), c -> c.owner.equals("zombie/debug/DebugLog")));
+        for (MethodNode m : h.methods) {
+            if (Set.of("add", "remember", "rebuilt").contains(m.name) && callOrder(m).contains(h.name + ".say")) {
+                out.append(' ').append(m.name).append("→say");
+            }
+        }
+        return out.toString();
     }
 
     private static final Set<String> AWAY_CORPSE_CATCHING = Set.of("mark", "died", "requested", "served", "loadedChunk", "reply", "resend", "log");

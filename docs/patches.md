@@ -7395,7 +7395,7 @@ console（第一具到期時印一行；前 20 具逐筆印，之後每 5 分鐘
 <a id="2ez"></a>
 ## 2ez. 離線補算死掉的動物，屍體補送給沒拿到的玩家（W143，server，預設 on）
 
-**症狀**（[issue #17](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/17)）：多人遊戲裡大家都離開牧場，動物在這段時間老死或餓死。第一個回來的玩家看不到牠們的屍體，晚幾秒回來的人卻看得到。之後死在同一格的動物，在第一個回來的玩家畫面上會停在「死掉的動物」，撿不起來、不能屠宰，要重新登入或走遠再回來才恢復。適用專用伺服器，42.23.0。
+**症狀**（[issue #17](https://github.com/Minidoracat/MinidoracatJavaPatchFor42/issues/17)）：多人遊戲裡大家都離開牧場，動物在這段時間老死或餓死。第一個回來的玩家看不到牠們的屍體，晚幾秒回來的人卻看得到。之後死在同一格的動物，在第一個回來的玩家畫面上會停在「死掉的動物」，撿不起來、不能屠宰，要重新登入或走遠再回來才恢復。適用專用伺服器，42.23.0。已回報官方：[#104559](https://theindiestone.com/forums/topic/104559-42230-mp-dedicated-first-player-to-come-back-cannot-see-animals-that-died-while-everyone-was-away-and-animals-that-die-there-later-get-stuck/)。
 
 **根因**：玩家走近時會向伺服器要那一帶的區塊。伺服器還沒載入那一塊時，`PlayerDownloadServer` 直接把存檔檔案裡的舊資料送過去（`WorkerThread.sendArray`），裡面沒有這段時間才死的動物。伺服器隨後載入那一塊、補算離線時數，動物這時才死，變成屍體後只送出 `AnimalDeath`；這一包的意思是「把你畫面上那隻動物變成屍體」，玩家端沒有那隻動物（`DeadCharacterPacket.isConsistent` 不過），整包丟掉，之後也沒有任何一條路會補。那一格的移動物件從此比伺服器少一個，之後死在同一格的動物要等「格子裡的數目和伺服器說的序號相同」才會變成屍體，永遠等不到。
 
@@ -7507,6 +7507,67 @@ console（開服後主迴圈第一圈印一行；前 20 個找車的區塊逐個
 **部署**：manifest 新增 `zombie/mdc/RefreshedChunkVehicles.class` 與 `zombie/network/ServerMap$ServerCell.class`（105 個 patched class、357 個命中點、144 個 helper）。只進伺服器包。
 
 **退場**：官方也替登記過的區塊找車時，SmokeCheck 的存在理由或 SHA 鎖會轉紅，那時重估。撤刀步驟：刪 `patcher/game/zombie/mdc/RefreshedChunkVehicles.java` 與 `patcher/tests/refreshed-chunk-vehicles`；`PatchConfig` 的 `ServerMap$ServerCell` ClassPatch；`build.ps1` helper 清單一筆與 [9zzzn/10]；SmokeCheck 的 `checkRefreshedChunkVehicles`（連呼叫點）、`skipsWhenNew`、`refreshedChunkViolations`、`REFRESHED_CHUNK_LOCKED`；`MainLoopWatchdog.tick` 與 `patcher/tests-listing/run.ps1` 各一處；README、`docs/catalog`（條目與開頭的三個數字）和本節。
+
+---
+
+<a id="2ff"></a>
+## 2ff. 物件池的登記表快沒有空白格時先重建（W149，server，預設 on）
+
+**症狀**：主執行緒愈跑愈慢，停頓愈來愈長，重開伺服器才恢復。慢的地方是從物件池借東西，每借一次都要翻過大半張表。適用專用伺服器，42.23.0。
+
+**根因**：`zombie.util.Pool` 讓用過的物件可以再借，並用一張 Trove `THashSet`（`PoolStacks.inUse`）登記哪些還借在外面。這種表移除一個元素時，格子只標成「已移除」，不會變回空白，要等整張表重建才清掉。`PoolStacks` 的建構子把自動整理關掉了（`setAutoCompactionFactor(0.0F)`），於是只剩一個時機：空白格一個都不剩，`THash.postInsertHook` 才用同樣的容量重建。登記新物件時要確定它不在表裡，得一路找到空白格為止；空白格愈少找愈久，用完之前會先慢到每次借用都翻過大半張表。
+
+**手術**（1 個命中點，`expectedHits` 1）：`Pool.alloc` 唯一的 `THashSet.add` 同形改道 `PoolTableRebuild.add`。容量大於 4,096、而且空白格不到一成時，先用同樣的容量重建一次，再照原版新增。所有共用 `Pool` 的物件池都走這一處，每個執行緒各自的表也都保護到。條件沒到時只多看三個數字，不配置、不拿鎖、不寫日誌。
+
+重建的結果和原版自己重建時逐格相同，只是比較快。原版一格接一格讀：垃圾回收搬過物件之後，每一格第一次讀都要先修正位址，再到散在各處的物件身上讀雜湊，一張約 82 萬格、29 萬個使用中的表，原版的寫法在建置機上要 15～105 毫秒。`MdcTHash.rebuild` 把「讀雜湊」分段，讓最多 7 條幫手執行緒一起讀，放進新表仍由借用的執行緒照原版的順序一個一個放；最後換上新表、用原版的 `computeMaxSize` 重設計數。少了最後一步，空白格的計數不會恢復，之後每次借用都會再重建一次。
+
+**為什麼安全**：
+- 借到的是哪一個、表裡登記了誰、歸還兩次的例外，都和原版一樣；表的容量不變。
+- 重建時借用的執行緒拿著物件池的鎖，但不等幫手讀完：分完之後還沒讀好的段落自己再讀一次。幫手只讀雜湊，不碰任何鎖，全部卡住也不影響。
+- 新表全部放好才換上去。配置不到記憶體時例外照樣外拋，舊表原封不動。
+- 使用中的物件不會超過容量的一半（原版超過就擴大），所以重建後至少有一半是空白，不會接連重建。
+- 只在借用時做，不在歸還時做：歸還可能來自別的執行緒，而 `RagdollController.checkForActiveRagdoll` 與除錯視窗 `BallisticsTargetPanel` 會不拿鎖走訪自己執行緒的那張表，走訪中不借用，所以不會走到一半被換掉。
+- 幫手與暖機在開服後主迴圈第一圈就開好，平常停著不佔 CPU；借用時只叫醒它們，不開執行緒、不排隊。
+
+**不處理的**：重建本身仍是一次停頓，表愈大愈久（數字在下面）；原版在空白格歸零時也會停這一次。同時借在外面的物件超過 823,118 個時，遊戲會把表加大到 3,292,489 格，離線量測一次最久 142 毫秒；一隻殭屍約用 35 個，大約要同時 23,500 隻才會到。遊戲其他自己關掉自動整理的表不在這一刀裡。
+
+console（開服後主迴圈第一圈印一行；有夠大的表之後每 10 分鐘一行，次數與最久是開服以來的累計）：
+
+```text
+[MinidoracatJavaPatch][PoolTableRebuild] 首次生效（-Dmdc.poolTableRebuild=0|off 照原版）mode=<on|off>
+[MinidoracatJavaPatch][PoolTableRebuild] tables=N rebuilds=N maxMs=N.N biggest=<類別> capacity=N free=N% used=N
+```
+
+`tables` 是現存的大表張數，`maxMs` 是最久的一次重建；`biggest` 到 `used` 是其中最大的一張：裝什麼、幾格、空白格比例、借在外面幾個。
+
+**開關**：`-Dmdc.poolTableRebuild=0|off` 照原版，預設 on（未知值也是），需重啟。
+
+**守門與驗證**：
+- SmokeCheck：存在理由（原版仍把自動整理關掉，官方恢復就轉紅）；18 個原版方法本體 SHA 鎖（借用、歸還、登記表的新增／移除／重建、那兩處沒拿鎖的走訪）；整個遊戲 jar 碰得到登記表的只有四處；102 個可以放進物件池的類別連同父類別都沒有自訂 `hashCode`／`equals`；手術後只差那一個改道點，`Pool` 其他方法不變；重建不等別人做完、不拿鎖、不接例外，新表放滿才換上去、最後重設計數，附負對照（不重設計數、提早換上去、多等一下）；借用那條路不寫日誌、不接例外，附負對照。
+- `PoolTableRebuildTest`（`build.ps1` [9zzzs/10]，on、logthrow、off、jar 原版共四個 JVM，自驗 argv 與 class 來源）：真 `Pool`、真 `THashSet`。每次借用後都留有一成空白格、重建次數有上限、計數等於實際數出來的格數；小表、另一個執行緒的表、另一個 `Pool`、別的執行緒歸還；借到的物件逐個和模型比，四種組態相同；off 與原版的空白格掉到一成以下（負對照）；不重設計數就每次都重建（負對照）；重建後逐格等於原版 `rehash`（含雜湊相撞、0、負數）；讀到一半出錯舊表不動；借用不開執行緒；幫手全部卡住也做得完。
+- 離線量測（`PoolTableRebuildBenchmark`，建置機、Windows、JDK 25、ZGC、2 GB；每批 36 個物件，隨機歸還到剩下「少」批、再借回「多」批，共 73 萬批）：
+  | 多↔少（批） | 表的格數 | 條件 | 輪數 | 重建次數 | 一次重建中位 | 最久 |
+  |---|---|---|---|---|---|---|
+  | 32,000↔24,000 | 3,292,489 | 高優先權 | 4 | 20 | 52.5 ms | 126.9 ms |
+  | 32,000↔24,000 | 3,292,489 | 高優先權，每次重建前先逼一次垃圾回收 | 4 | 20 | 99.1 ms | 142.4 ms |
+  | 16,000↔12,000 | 1,646,237 | 高優先權 | 6 | 60 | 24.1 ms | 47.8 ms |
+  | 16,000↔12,000 | 1,646,237 | 高優先權，每次重建前先逼一次垃圾回收 | 6 | 60 | 33.0 ms | 69.6 ms |
+  | 16,000↔12,000 | 1,646,237 | 一般優先權 | 6 | 60 | 26.8 ms | 43.0 ms |
+  | 8,000↔6,000 | 823,117 | 高優先權 | 6 | 108 | 10.4 ms | 20.8 ms |
+  | 8,000↔6,000 | 823,117 | 高優先權，每次重建前先逼一次垃圾回收 | 6 | 108 | 17.3 ms | 42.1 ms |
+  | 8,000↔6,000 | 823,117 | 一般優先權 | 6 | 108 | 12.3 ms | 32.5 ms |
+  | 4,000↔3,000 | 411,527 | 高優先權 | 6 | 156 | 7.0 ms | 21.4 ms |
+  | 4,000↔3,000 | 411,527 | 高優先權，每次重建前先逼一次垃圾回收 | 6 | 156 | 7.3 ms | 15.9 ms |
+  | 4,000↔3,000 | 411,527 | 一般優先權 | 6 | 156 | 6.0 ms | 24.4 ms |
+
+  - 沒有愈跑愈慢：73 萬批分成每 7.3 萬批一段，每批平均 13～29 微秒（4,000↔3,000）與 15～43 微秒（8,000↔6,000）。同一程式關掉開關，或換成 jar 原版：跑到 13.8～18.6 萬批時，最後一段每批已要 1,813～2,795 微秒，跑滿兩分鐘就停。
+  - 平常每次借還的成本（穩定狀態一對歸還＋借用，各 3 輪，奈秒）：1,000 個使用中，開啟 117～134、關閉 127～133、原版 114～138；10 萬個使用中，開啟 156～200、關閉 157～166、原版 152～167。
+  - 機器上別的工作把 CPU 占滿時，借用的執行緒可能排不到 CPU，那次重建會更久：前一版同一種寫法在整台 CPU 66～100% 時，一般優先權 108 次有 1 次 109.4 ms，其中執行緒自己只跑了約 31 ms。
+- 專用伺服器實測（測試機 9950X3D、Windows、6 GB、沒有玩家；伺服器主執行緒反覆借還同一份工作，表 411,527 格，滿速每分鐘 600 圈）：關掉時第 1 分鐘跑 601 圈，第 16 分鐘只剩 1 圈，1,244 秒內停住超過 1 秒 91 次、最久 68.9 秒；開啟時同樣的量 162 秒跑完，每分鐘 600～601 圈，重建 5 次，沒有停住超過 1 秒。大一倍的表（823,117 格）重建 3 次，同樣沒有停住超過 1 秒。另外兩輪逐次計時：411,527 格跑 251 秒重建 9 次，一次中位 2.6 毫秒、最久 7.9 毫秒；823,117 格跑 662 秒重建 20 次，中位 4.5 毫秒、最久 7.8 毫秒；兩輪都沒有停住超過 1 秒。
+
+**部署**：manifest 新增 `zombie/mdc/PoolTableRebuild.class`、`gnu/trove/impl/hash/MdcTHash.class` 與 `zombie/util/Pool.class`（106 個 patched class、358 個命中點、146 個 helper）。只進伺服器包。
+
+**退場**：官方恢復自動整理，或換掉這張表時，SmokeCheck 的存在理由或 SHA 鎖會轉紅，那時重估。撤刀步驟：刪 `patcher/game/zombie/mdc/PoolTableRebuild.java`、`patcher/game/gnu` 與 `patcher/tests/pool-table-rebuild`；`PatchConfig` 的 `zombie/util/Pool` ClassPatch；`build.ps1` helper 清單兩筆與 [9zzzs/10]；SmokeCheck 的 `checkPoolTableRebuild`（連呼叫點）、`poolRebuildViolations`、`poolTableViolations`、`in`、`POOL_TABLE_LOCKED`；`MainLoopWatchdog.tick` 與 `patcher/tests-listing/run.ps1` 各一處；README、`docs/catalog`（條目與開頭的三個數字）和本節。
 
 ---
 
